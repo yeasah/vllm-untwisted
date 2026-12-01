@@ -35,11 +35,44 @@ async def client(app):
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
         yield c
+        # The in-process transport never runs the app's lifespan, which is what stops an
+        # engine on shutdown -- so a test that fails with a start in flight would leave it
+        # for the event loop's own teardown to cancel, and a start cancelled mid-spawn
+        # there waits forever on a process exit that loop never delivers. Stop it here,
+        # while the loop is still serving, the way the lifespan would.
+        await c.post("/api/engine/stop")
 
 
 def fake_config(*extra: str) -> dict:
     return {"name": "fake", "options": {"model": "a-model", **options_from_args(list(extra))},
             "launcher": [sys.executable, FAKE]}
+
+
+async def start_and_settle(client: httpx.AsyncClient) -> dict:
+    """Start `fake` and return the engine state it settles in, from the event stream.
+
+    Settles on *failed* as well as ready, and fails the test there with the reason. Waiting
+    for ready alone turns a start that failed into a test that sits out its whole timeout
+    and then a server shutdown around an open stream -- a stall with nothing saying why.
+    """
+    async def watch() -> dict:
+        async with client.stream("GET", "/api/events", timeout=20.0) as stream:
+            event = None
+            async for line in stream.aiter_lines():
+                if line.startswith("event: "):
+                    event = line.removeprefix("event: ").strip()
+                elif line.startswith("data: ") and event == "engine.state":
+                    data = json.loads(line.removeprefix("data: "))
+                    if data.get("state") in ("ready", "failed"):
+                        return data
+        raise AssertionError("stream ended before the engine settled")
+
+    task = asyncio.create_task(watch())
+    await asyncio.sleep(0.3)  # subscribe before the start publishes
+    await client.post("/api/engine/start", json={"ref": "fake"})
+    data = await asyncio.wait_for(task, timeout=25)
+    assert data["state"] == "ready", f"start failed: {data.get('failure_summary')}"
+    return data
 
 
 async def test_health(client):
@@ -118,22 +151,7 @@ async def test_the_outcome_arrives_on_the_event_stream(app):
     async with running_server(app) as url, httpx.AsyncClient(base_url=url) as client:
         await client.post("/api/configs", json=fake_config())
 
-        async def watch() -> dict:
-            async with client.stream("GET", "/api/events", timeout=20.0) as stream:
-                event = None
-                async for line in stream.aiter_lines():
-                    if line.startswith("event: "):
-                        event = line.removeprefix("event: ").strip()
-                    elif line.startswith("data: ") and event == "engine.state":
-                        data = json.loads(line.removeprefix("data: "))
-                        if data.get("state") == "ready":
-                            return data
-            raise AssertionError("stream ended without a ready state")
-
-        task = asyncio.create_task(watch())
-        await asyncio.sleep(0.3)  # subscribe before the start publishes
-        await client.post("/api/engine/start", json={"ref": "fake"})
-        data = await asyncio.wait_for(task, timeout=25)
+        data = await start_and_settle(client)
         assert data["port"] and data["startup_seconds"] > 0
         await client.post("/api/engine/stop")
 
@@ -224,22 +242,7 @@ async def test_the_ready_event_carries_what_a_client_would_otherwise_poll_for(ap
     async with running_server(app) as url, httpx.AsyncClient(base_url=url) as client:
         await client.post("/api/configs", json=fake_config())
 
-        async def watch() -> dict:
-            async with client.stream("GET", "/api/events", timeout=20.0) as stream:
-                event = None
-                async for line in stream.aiter_lines():
-                    if line.startswith("event: "):
-                        event = line.removeprefix("event: ").strip()
-                    elif line.startswith("data: ") and event == "engine.state":
-                        data = json.loads(line.removeprefix("data: "))
-                        if data.get("state") == "ready":
-                            return data
-            raise AssertionError("no ready event")
-
-        task = asyncio.create_task(watch())
-        await asyncio.sleep(0.3)
-        await client.post("/api/engine/start", json={"ref": "fake"})
-        data = await asyncio.wait_for(task, timeout=25)
+        data = await start_and_settle(client)
 
         assert data["facts"]["maximum_concurrency"] == "1.00"
         assert data["compile_state"] is not None

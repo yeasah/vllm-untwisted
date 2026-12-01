@@ -1,0 +1,77 @@
+"""A per-test deadline, so a hang is a failure with a stack rather than a suite that never ends.
+
+The suite drives real processes and real sockets, and the way a test goes wrong when an
+engine start fails is often to wait for an event that is never coming. That reads as a
+silent stall, minutes long, with nothing saying where. So each phase of each test gets a
+deadline; on expiry every thread's stack is dumped and the test fails.
+
+In a conftest rather than `pytest-timeout`, because an `ini` option for a plugin that is not
+installed is only a warning -- the net would be missing without anything saying so. SIGALRM
+fires in the main thread, which is where pytest-asyncio runs the event loop, so async tests
+are interrupted too.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import faulthandler
+import signal
+import sys
+
+import pytest
+
+#: Per phase (setup, call, teardown). The whole suite takes about 15 s and the slowest
+#: test a few, so this only ever fires on a hang. Override with UNTWISTED_TEST_TIMEOUT.
+TIMEOUT = 60
+
+
+def _deadline() -> int:
+    import os
+    return int(os.environ.get("UNTWISTED_TEST_TIMEOUT", TIMEOUT))
+
+
+def _expired(signum, frame):
+    faulthandler.dump_traceback(file=sys.stderr, all_threads=True)
+    # An async hang usually shows only an idle loop in `select`; what is actually stuck is
+    # a task, so name every pending one and where it is waiting.
+    try:
+        tasks = asyncio.all_tasks(asyncio.get_running_loop())
+    except RuntimeError:
+        tasks = set()
+    for task in tasks:
+        print(f"\npending {task!r}", file=sys.stderr)
+        # Down the await chain, which `Task.print_stack` does not follow: it shows only
+        # the outermost coroutine, and the frame that is stuck is usually the innermost.
+        coro = task.get_coro()
+        while coro is not None:
+            frame = getattr(coro, "cr_frame", None) or getattr(coro, "gi_frame", None)
+            if frame is not None:
+                print(f'  File "{frame.f_code.co_filename}", line {frame.f_lineno}, '
+                      f'in {frame.f_code.co_name}', file=sys.stderr)
+            coro = getattr(coro, "cr_await", None) or getattr(coro, "gi_yieldfrom", None)
+    pytest.fail(f"test phase exceeded {_deadline()}s (stacks dumped above)", pytrace=False)
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_setup(item):
+    yield from _guarded()
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_call(item):
+    yield from _guarded()
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_teardown(item):
+    yield from _guarded()
+
+
+def _guarded():
+    previous = signal.signal(signal.SIGALRM, _expired)
+    signal.alarm(_deadline())
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
