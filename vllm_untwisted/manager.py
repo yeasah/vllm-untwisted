@@ -71,6 +71,10 @@ class Engine:
 
     @property
     def state(self) -> EngineState:
+        # Reserved and not yet launched is starting: it holds its slot from the moment it
+        # is registered, which is what makes the reservation a reservation.
+        if self.supervisor.record is None:
+            return EngineState.STARTING
         return self.supervisor.state
 
     @property
@@ -192,6 +196,11 @@ class Manager:
     async def launch(self, engine: Engine) -> Started:
         """Start a reserved engine and record the run, whatever its outcome."""
         config = self._sized(engine.entry.config, engine.slot)
+        if engine.intent is not None:
+            # Inside the engine, the model is called by the engine's id: an internal name
+            # that cannot collide, and that the router translates to and from whatever the
+            # client sent (`docs/design.md`, "Internal names never reach a client").
+            config = config.with_options(served_model_name=engine.id)
         try:
             # Asked before the start, of the interpreter this config will launch under,
             # and every time: the forks are editable in development and move under a

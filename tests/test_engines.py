@@ -124,3 +124,13 @@ async def test_a_start_cancelled_mid_way_leaves_nothing_running(manager):
     assert session.members(sid) == []
     assert manager.engines == {}
     assert manager.store.sessions() == []
+
+
+async def test_a_reserved_slot_is_taken_before_its_engine_launches(manager):
+    """Two starts in the same instant must not both find a slot free: the first holds it
+    from registration, before anything has been spawned."""
+    first = manager.reserve("a", slot="card0")
+    assert first.state is EngineState.STARTING
+    with pytest.raises(NoRoom):
+        manager.reserve("b", slot="card0")
+    await manager.launch(first)

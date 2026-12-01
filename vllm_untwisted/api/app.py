@@ -93,8 +93,59 @@ async def _lifespan(app: FastAPI):
     The server normally runs `begin_shutdown` first, before it waits for connections to
     close (`api/serve.py`); this is the backstop, and finds the work done.
     """
-    yield
-    await begin_shutdown(app)
+    releaser = asyncio.create_task(_release_idle_forever(app), name="idle-release")
+    try:
+        yield
+    finally:
+        releaser.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await releaser
+        await begin_shutdown(app)
+
+
+#: How often idle engines are looked for. Release is measured in minutes; this only
+#: bounds how late past its limit an engine is stopped.
+RELEASE_EVERY = 15.0
+
+
+async def _release_idle_forever(app: FastAPI) -> None:
+    while True:
+        await asyncio.sleep(RELEASE_EVERY)
+        with contextlib.suppress(Exception):
+            await release_idle(app)
+
+
+async def release_idle(app: FastAPI) -> list[str]:
+    """Stop engines nobody has used for longer than their limit: the intent's if it sets
+    one, the box's otherwise; 0 never. Never one with a request in flight. Returns the
+    ids stopped.
+
+    Half of why engines swap at all (`docs/design.md`): an expert-cached MoE holds host RAM
+    as well as VRAM, and an engine nobody is using should give it back without someone
+    remembering to stop it.
+    """
+    manager: Manager = app.state.manager
+    default = float(app.state.store.settings()["idle_release_minutes"])
+    released = []
+    for engine in list(manager.live()):
+        limit = default
+        if engine.intent is not None and engine.intent.idle_release_minutes is not None:
+            limit = float(engine.intent.idle_release_minutes)
+        if (limit > 0 and engine.state is EngineState.READY and engine.in_flight == 0
+                and engine.idle_for() >= limit * 60):
+            app.state.events.publish("engine.released", id=engine.id,
+                                     idle_seconds=round(engine.idle_for()))
+            await stop_engines(app, engine.id)
+            released.append(engine.id)
+    return released
+
+
+def router_for(app: FastAPI):
+    """The router, starting and stopping engines the way the API does -- so a start a
+    request caused shows on the event stream as one a person asked for does."""
+    from vllm_untwisted.router import Router
+    return Router(app.state.manager, start=lambda engine: start_in_background(app, engine),
+                  stop=lambda engine_id: stop_engines(app, engine_id))
 
 
 async def begin_shutdown(app: FastAPI) -> None:

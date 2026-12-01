@@ -1,0 +1,210 @@
+"""Requests that name an intent: resolved by handle, started on demand, switched only
+when the holder is idle, and answered in the client's own name for the model.
+
+Over real sockets, as for the relay itself. The box is one slot (no slots defined, no
+cards known), so a second intent's engine can only start by stopping the first -- the
+A-then-B pattern this exists for.
+"""
+
+import asyncio
+import json
+import sys
+import time
+from pathlib import Path
+
+import httpx
+import pytest
+
+from vllm_untwisted.api.serve import running_server
+from vllm_untwisted.engine import EngineConfig, EngineState, Supervisor
+from vllm_untwisted.manager import Manager
+from vllm_untwisted.router import Router
+from vllm_untwisted.store import Store
+
+FAKE = str(Path(__file__).parent / "fake_engine.py")
+
+
+@pytest.fixture
+def events(tmp_path) -> Path:
+    return tmp_path / "events"
+
+
+@pytest.fixture
+async def manager(tmp_path, events):
+    store = Store(tmp_path / "s.db")
+    m = Manager(store, lambda: Supervisor(start_timeout=15.0, poll_interval=0.05,
+                                          shm_root=str(tmp_path)),
+                fingerprint={}, reap_orphans=False, gpus=[])
+    for name, extra in (("a", {}), ("b", {}), ("slow", {"ready_delay": 1.5})):
+        store.add(EngineConfig(name=name, launcher=(sys.executable, FAKE), options={
+            "model": "m", "events_file": str(events), **extra}))
+    store.add_intent("Alpha, for testing", "alpha", "a", description="the first")
+    store.add_intent("Beta, for testing", "beta", "b")
+    store.add_intent("Slow to start", "slow", "slow")
+    yield m
+    await m.stop()
+    store.close()
+
+
+@pytest.fixture
+async def endpoint(manager):
+    async with running_server(Router(manager).app) as url:
+        async with httpx.AsyncClient(base_url=url, timeout=20.0) as client:
+            yield client
+
+
+def chat(model: str, **controls) -> dict:
+    return {"model": model, "messages": [{"role": "user", "content": "hi"}], **controls}
+
+
+def bodies(events: Path) -> list[dict]:
+    return [json.loads(line.removeprefix("body ")) for line in events.read_text().splitlines()
+            if line.startswith("body ")]
+
+
+async def test_models_lists_every_intent_running_or_not(endpoint):
+    data = (await endpoint.get("/v1/models")).json()["data"]
+    assert [m["id"] for m in data] == ["alpha", "beta", "slow"]
+    assert data[0]["description"] == "the first"
+
+
+async def test_a_request_starts_its_intent_and_names_nothing_internal(
+        manager, endpoint, events):
+    r = await endpoint.post("/v1/chat/completions", json=chat("alpha"))
+    assert r.status_code == 200
+    engine = next(iter(manager.engines.values()))
+    assert engine.intent.handle == "alpha"
+    # The engine knew the model by its internal name; the client only ever sees its own.
+    assert bodies(events)[-1]["model"] == engine.id
+    assert r.json()["model"] == "alpha"
+
+
+async def test_a_stream_comes_back_in_the_clients_name_and_still_streams(endpoint):
+    await endpoint.post("/v1/chat/completions", json=chat("alpha"))  # started
+    began, seen = time.monotonic(), []
+    async with endpoint.stream("POST", "/v1/chat/completions",
+                               json=chat("alpha", stream=True, chunks=5, interval=0.2)) as r:
+        async for line in r.aiter_lines():
+            if line.startswith("data: {"):
+                seen.append((time.monotonic() - began, json.loads(line[6:])["model"]))
+    assert {model for _, model in seen} == {"alpha"}
+    assert seen[0][0] < 0.6 < seen[-1][0]  # re-framed per event, not buffered
+
+
+async def test_an_alias_is_answered_in_its_own_name(manager, endpoint):
+    iid = manager.store.get_intent("Alpha, for testing").id
+    manager.store.change_handle(iid, "alpha-2", keep_old="alias")
+    r = await endpoint.post("/v1/chat/completions", json=chat("alpha"))
+    assert r.status_code == 200 and r.json()["model"] == "alpha"
+
+
+async def test_a_retired_handle_says_what_replaced_it(manager, endpoint):
+    iid = manager.store.get_intent("Alpha, for testing").id
+    manager.store.change_handle(iid, "alpha-2")
+    r = await endpoint.post("/v1/chat/completions", json=chat("alpha"))
+    assert r.status_code == 404 and r.json()["error"]["code"] == "model_not_found"
+    assert "alpha-2" in r.json()["error"]["message"]
+    assert manager.engines == {}
+
+
+async def test_an_unknown_model_or_a_name_is_not_found(manager, endpoint):
+    for model in ("nonesuch", "Alpha, for testing", "a"):  # a handle only: not a name
+        r = await endpoint.post("/v1/chat/completions", json=chat(model))
+        assert r.status_code == 404, model
+    assert manager.engines == {}
+
+
+async def test_with_on_demand_off_nothing_starts(manager, endpoint):
+    manager.store.set_setting("on_demand", False)
+    r = await endpoint.post("/v1/chat/completions", json=chat("alpha"))
+    assert r.status_code == 503 and r.json()["error"]["code"] == "engine_unavailable"
+    assert manager.engines == {}
+
+
+async def test_a_busy_engine_is_not_switched_away_from(manager, endpoint):
+    """Alpha was used a moment ago; switching to beta must wait until alpha has been idle
+    for `switch_idle_minutes`, and the refusal says who is in the way and when to retry."""
+    await endpoint.post("/v1/chat/completions", json=chat("alpha"))
+    r = await endpoint.post("/v1/chat/completions", json=chat("beta"))
+    assert r.status_code == 503 and r.json()["error"]["code"] == "engine_busy"
+    assert "'alpha'" in r.json()["error"]["message"]
+    assert 200 < int(r.headers["retry-after"]) <= 300
+    assert [e.intent.handle for e in manager.engines.values()] == ["alpha"]
+
+
+async def test_an_idle_engine_is_switched_away_from(manager, endpoint):
+    manager.store.set_setting("switch_idle_minutes", 0)
+    await endpoint.post("/v1/chat/completions", json=chat("alpha"))
+    r = await endpoint.post("/v1/chat/completions", json=chat("beta"))
+    assert r.status_code == 200 and r.json()["model"] == "beta"
+    assert [e.intent.handle for e in manager.engines.values()] == ["beta"]
+
+
+async def test_an_engine_serving_a_request_is_never_switched_away_from(manager, endpoint):
+    """Idle for long enough means nothing in flight as well: a long request is use."""
+    manager.store.set_setting("switch_idle_minutes", 0)
+    await endpoint.post("/v1/chat/completions", json=chat("alpha"))
+    long = asyncio.ensure_future(
+        endpoint.post("/v1/chat/completions", json=chat("alpha", delay=1.5)))
+    await asyncio.sleep(0.4)
+    r = await endpoint.post("/v1/chat/completions", json=chat("beta"))
+    assert r.status_code == 503 and r.json()["error"]["code"] == "engine_busy"
+    assert (await long).status_code == 200
+
+
+async def test_requests_wait_for_a_starting_engine_and_start_it_once(manager, endpoint,
+                                                                      events):
+    results = await asyncio.gather(*(endpoint.post("/v1/chat/completions", json=chat("slow"))
+                                     for _ in range(3)))
+    assert [r.status_code for r in results] == [200, 200, 200]
+    assert len(manager.store.runs("slow")) == 1
+
+
+async def test_in_flight_and_last_activity_are_tracked(manager, endpoint):
+    await endpoint.post("/v1/chat/completions", json=chat("alpha"))
+    engine = next(iter(manager.engines.values()))
+    pending = asyncio.ensure_future(
+        endpoint.post("/v1/chat/completions", json=chat("alpha", delay=0.8)))
+    await asyncio.sleep(0.3)
+    assert engine.in_flight == 1 and engine.idle_for() == 0
+    await pending
+    assert engine.in_flight == 0 and engine.idle_for() < 0.5
+
+
+@pytest.fixture
+def app(manager):
+    from vllm_untwisted.api import create_app
+    return create_app(manager.store, manager)
+
+
+async def test_an_idle_engine_is_released(app, manager, endpoint):
+    from vllm_untwisted.api.app import release_idle
+    iid = manager.store.get_intent("Alpha, for testing").id
+    manager.store.update_intent(iid, idle_release_minutes=0.005)  # 0.3 s
+    await endpoint.post("/v1/chat/completions", json=chat("alpha"))
+    assert await release_idle(app) == []  # not idle long enough yet
+    await asyncio.sleep(0.5)
+    released = await release_idle(app)
+    assert len(released) == 1 and manager.engines == {}
+
+
+async def test_an_engine_with_a_request_in_flight_is_not_released(app, manager, endpoint):
+    from vllm_untwisted.api.app import release_idle
+    manager.store.set_setting("idle_release_minutes", 0.001)
+    await endpoint.post("/v1/chat/completions", json=chat("alpha"))
+    pending = asyncio.ensure_future(
+        endpoint.post("/v1/chat/completions", json=chat("alpha", delay=1.0)))
+    await asyncio.sleep(0.4)
+    assert await release_idle(app) == []
+    assert (await pending).status_code == 200
+
+
+async def test_zero_never_releases(app, manager, endpoint):
+    from vllm_untwisted.api.app import release_idle
+    manager.store.set_setting("idle_release_minutes", 0.001)
+    iid = manager.store.get_intent("Alpha, for testing").id
+    manager.store.update_intent(iid, idle_release_minutes=0)  # the intent overrides
+    await endpoint.post("/v1/chat/completions", json=chat("alpha"))
+    await asyncio.sleep(0.2)
+    assert await release_idle(app) == []
+    assert len(manager.engines) == 1

@@ -29,7 +29,9 @@ import asyncio
 import contextlib
 import json
 import logging
-from collections.abc import Awaitable
+import math
+import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 import httpx
@@ -39,8 +41,10 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 from starlette.types import Receive, Scope, Send
 
+from vllm_untwisted import placement
 from vllm_untwisted.engine import EngineState
-from vllm_untwisted.manager import Manager
+from vllm_untwisted.manager import Engine, Manager
+from vllm_untwisted.store import Intent
 
 log = logging.getLogger(__name__)
 
@@ -98,13 +102,6 @@ HOP_BY_HOP = frozenset({
 UPSTREAM_TIMEOUT = httpx.Timeout(connect=5.0, read=None, write=30.0, pool=5.0)
 
 
-@dataclass(frozen=True, slots=True)
-class Unavailable:
-    message: str
-    code: str
-    retry_after: int | None = None
-
-
 def openai_error(status: int, message: str, *, type_: str, code: str,
                  headers: dict[str, str] | None = None) -> JSONResponse:
     """An error in the shape OpenAI clients parse, so they show the message rather than a
@@ -113,9 +110,29 @@ def openai_error(status: int, message: str, *, type_: str, code: str,
                                    "code": code}}, status_code=status, headers=headers)
 
 
+@dataclass(frozen=True, slots=True)
+class Target:
+    url: str
+    engine: Engine | None = None
+    #: (what the engine calls the model, what the client called it). Requests are
+    #: rewritten to the first and responses back to the second, so neither name crosses.
+    rename: tuple[str, str] | None = None
+
+
 class Router:
-    def __init__(self, manager: Manager) -> None:
+    def __init__(self, manager: Manager, *,
+                 start: Callable[[Engine], object] | None = None,
+                 stop: Callable[[str], Awaitable[None]] | None = None) -> None:
         self.manager = manager
+        self.store = manager.store
+        #: How an engine is started and stopped on a request's account. The management
+        #: app passes its own, which publish on the event stream as a person's would.
+        self._start = start or self._launch
+        self._launches: set[asyncio.Task] = set()
+        self._stop = stop or (lambda engine_id: manager.stop(engine_id))
+        #: Held while deciding what a request starts or stops, so two requests cannot both
+        #: find the same slot free, or both stop the same engine.
+        self._deciding = asyncio.Lock()
         self.app = Starlette(routes=[
             Route("/health", self.health, methods=["GET"]),
             # Everything, so every refusal is an OpenAI-shaped answer rather than a bare 404.
@@ -123,51 +140,174 @@ class Router:
                   methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]),
         ])
 
-    def upstream(self, request: Request) -> str | Unavailable:
-        """Where this request goes. Interim, while nothing resolves a client's model: the
-        one engine that is ready."""
-        live = self.manager.live()
-        ready = [e for e in live if e.state is EngineState.READY and e.record is not None]
-        if len(ready) == 1:
-            return f"http://127.0.0.1:{ready[0].record.port}"
-        if len(ready) > 1:
-            return Unavailable("several engines are running and nothing yet says which "
-                               "this request is for", "engine_ambiguous")
-        if any(e.state is EngineState.STARTING for e in live):
-            return Unavailable("an engine is starting", "engine_starting", retry_after=5)
-        return Unavailable("no engine is running", "engine_unavailable")
+    def _launch(self, engine: Engine) -> asyncio.Task:
+        # Held, so the task cannot be collected while it runs.
+        task = asyncio.ensure_future(self.manager.launch(engine))
+        self._launches.add(task)
+        task.add_done_callback(self._launches.discard)
+        return task
 
     async def health(self, request: Request) -> Response:
         """The router's own liveness, for a container healthcheck. Up whether or not an
-        engine is; the engine's state rides along."""
+        engine is; the engines' states ride along."""
         return JSONResponse({"status": "ok",
                              "engines": {e.id: str(e.state) for e in self.manager.live()}})
+
+    def models(self) -> Response:
+        """What a client may ask for: every intent's handle, running or not. Availability
+        is the appliance's to arrange, not something a client should have to watch."""
+        return JSONResponse({"object": "list", "data": [
+            {"id": i.handle, "object": "model", "created": 0, "owned_by": "untwisted",
+             **({"description": i.description} if i.description else {})}
+            for i in self.store.intents()]})
 
     async def relay(self, request: Request) -> Response:
         if (request.method, request.url.path) not in ALLOWED:
             return openai_error(403, f"{request.method} {request.url.path} is not available "
                                 "through this endpoint", type_="invalid_request_error",
                                 code="endpoint_not_allowed")
+        if request.url.path == "/v1/models" and self.store.intents():
+            return self.models()
         body = await request.body()
+        doc: dict = {}
         scrubbed: list[str] = []
         if request.method == "POST":
             try:
-                body, scrubbed = scrub(body)
+                doc, scrubbed = scrub(body)
             except ValueError as exc:
                 return openai_error(400, str(exc), type_="invalid_request_error",
                                     code="invalid_body")
-        target = self.upstream(request)
-        if isinstance(target, Unavailable):
-            headers = ({"Retry-After": str(target.retry_after)}
-                       if target.retry_after is not None else None)
-            return openai_error(503, target.message, type_="server_error",
-                                code=target.code, headers=headers)
+        target = await self.route(request, doc)
+        if isinstance(target, Response):
+            return target
+        if request.method == "POST":
+            if target.rename is not None:
+                doc["model"] = target.rename[0]
+            body = json.dumps(doc, ensure_ascii=False).encode()
+        engine = target.engine
+        if engine is not None:
+            engine.in_flight += 1
+        try:
+            return await self._send(request, target, body, scrubbed)
+        except BaseException:
+            _finished(engine)
+            raise
 
+    async def route(self, request: Request, doc: dict) -> Target | Response:
+        """Where this request goes, starting an engine for it if need be."""
+        if not self.store.intents():
+            # Nothing resolves by handle yet: relay to the one engine that is ready, which
+            # is how a store with only configurations, started by hand, is used.
+            return self._only_engine()
+        model = doc.get("model")
+        if not isinstance(model, str) or not model:
+            return openai_error(400, "a model is required", type_="invalid_request_error",
+                                code="model_required")
+        found = self.store.resolve(model)
+        if found is None:
+            return _not_found(f"the model {model!r} does not exist")
+        if found.via == "retired":
+            return _not_found(f"the model {model!r} has been renamed to "
+                              f"{found.intent.handle!r}")
+        engine = await self._engine_for(found.intent, request)
+        if isinstance(engine, Response):
+            return engine
+        return Target(f"http://127.0.0.1:{engine.record.port}", engine,
+                      rename=(engine.id, model))
+
+    async def _engine_for(self, intent: Intent, request: Request) -> Engine | Response:
+        async with self._deciding:
+            engine = self.manager.engine_for(intent)
+            if engine is None:
+                engine = await self._place(intent)
+                if isinstance(engine, Response):
+                    return engine
+        if engine.state is EngineState.STARTING:
+            # Hold the request while the engine starts -- watching the client, since a
+            # start is tens of seconds and a client that gives up should not be waited
+            # for. The engine starts regardless: someone asked for it.
+            async def settled() -> None:
+                while engine.state is EngineState.STARTING:
+                    await asyncio.sleep(0.05)
+            waiting = asyncio.ensure_future(settled())
+            gone = asyncio.ensure_future(_disconnected(request.receive))
+            try:
+                await asyncio.wait({waiting, gone}, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                for task in (waiting, gone):
+                    task.cancel()
+            if not waiting.done() or waiting.cancelled():
+                return Response(status_code=499)
+        if engine.state is not EngineState.READY or engine.record is None:
+            failure = engine.record.failure if engine.record else None
+            why = failure.summary if failure else str(engine.state)
+            return openai_error(503, f"{intent.handle!r} did not start: {why}",
+                                type_="server_error", code="engine_failed")
+        return engine
+
+    async def _place(self, intent: Intent) -> Engine | Response:
+        """Start an intent's engine: in a free slot, or in one whose holders have been
+        idle long enough to switch (`docs/design.md`, "Engines swap"). Called with the
+        decision lock held."""
+        settings = self.store.settings()
+        if not settings["on_demand"]:
+            return openai_error(503, f"{intent.handle!r} is not running, and starting on "
+                                "demand is off", type_="server_error",
+                                code="engine_unavailable")
+        entry = self.store.get(intent.configuration_id)
+        opts = self.manager.options(entry.config)
+        if not opts:
+            why = "; ".join(placement.reasons(placement.need(entry.config),
+                                              self.manager.slots(), self.manager.gpus))
+            return openai_error(503, f"{intent.handle!r} fits no slot: {why}",
+                                type_="server_error", code="engine_unfit")
+        chosen = next((o for o in opts if o.free), None)
+        if chosen is None:
+            threshold = float(settings["switch_idle_minutes"]) * 60
+            for option in opts:
+                holders = self._holders(option)
+                if all(_switchable(e, threshold) for e in holders):
+                    chosen = option
+                    break
+            if chosen is None:
+                holders = self._holders(opts[0])
+                waits = [threshold - e.idle_for() if _idle(e) else threshold
+                         for e in holders]
+                names = ", ".join(sorted(_name(e) for e in holders))
+                return openai_error(
+                    503, f"{intent.handle!r} needs a slot in use by {names}, which has not "
+                    f"been idle long enough to switch", type_="server_error",
+                    code="engine_busy",
+                    headers={"Retry-After": str(max(1, math.ceil(max(waits, default=1))))})
+            for holder in self._holders(chosen):
+                await self._stop(holder.id)
+        engine = self.manager.reserve(entry.id, slot=chosen.slot.id or None, intent=intent)
+        self._start(engine)
+        return engine
+
+    def _holders(self, option: placement.Option) -> list[Engine]:
+        return [e for e in self.manager.live() if e.slot.id in option.displaced]
+
+    def _only_engine(self) -> Target | Response:
+        live = self.manager.live()
+        ready = [e for e in live if e.state is EngineState.READY and e.record is not None]
+        if len(ready) == 1:
+            return Target(f"http://127.0.0.1:{ready[0].record.port}", ready[0])
+        if len(ready) > 1:
+            return _unavailable("several engines are running and no intent names which "
+                                "this request is for", "engine_ambiguous")
+        if any(e.state is EngineState.STARTING for e in live):
+            return _unavailable("an engine is starting", "engine_starting", retry_after=5)
+        return _unavailable("no engine is running", "engine_unavailable")
+
+    async def _send(self, request: Request, target: Target, body: bytes,
+                    scrubbed: list[str]) -> Response:
+        engine = target.engine
         headers = [(k, v) for k, v in request.headers.items()
                    if k.lower() not in HOP_BY_HOP]
         # One connection per request rather than a pool: closing it is how a departed
         # client is passed on, and loopback connects cost nothing worth pooling for.
-        client = httpx.AsyncClient(base_url=target, timeout=UPSTREAM_TIMEOUT)
+        client = httpx.AsyncClient(base_url=target.url, timeout=UPSTREAM_TIMEOUT)
         upstream_request = client.build_request(
             request.method, request.url.path, params=request.url.query or None,
             headers=headers, content=body)
@@ -186,20 +326,55 @@ class Router:
             with contextlib.suppress(asyncio.CancelledError, httpx.HTTPError):
                 await sending
             await client.aclose()
+            _finished(engine)
             return Response(status_code=499)  # nobody is listening for it
         try:
             upstream = sending.result()
         except httpx.HTTPError as exc:
             await client.aclose()
+            _finished(engine)
             return openai_error(503, f"the engine did not answer: {exc}",
                                 type_="server_error", code="engine_unavailable")
-        return _Relayed(upstream, client, scrubbed)
+        return _Relayed(upstream, client, scrubbed, rename=target.rename,
+                        done=lambda: _finished(engine))
 
 
-def scrub(body: bytes) -> tuple[bytes, list[str]]:
+def _finished(engine: Engine | None) -> None:
+    if engine is not None:
+        engine.in_flight = max(0, engine.in_flight - 1)
+        engine.last_active = time.monotonic()
+
+
+def _idle(engine: Engine) -> bool:
+    return engine.state is EngineState.READY and engine.in_flight == 0
+
+
+def _switchable(engine: Engine, threshold: float) -> bool:
+    """Whether a request for something else may stop this engine: serving nothing now,
+    and nothing for `threshold` seconds. A starting engine is never switchable -- someone
+    is waiting for it."""
+    return _idle(engine) and engine.idle_for() >= threshold
+
+
+def _name(engine: Engine) -> str:
+    return repr(engine.intent.handle) if engine.intent else repr(engine.entry.name)
+
+
+def _not_found(message: str) -> Response:
+    return openai_error(404, message, type_="invalid_request_error", code="model_not_found")
+
+
+def _unavailable(message: str, code: str, retry_after: int | None = None) -> Response:
+    return openai_error(503, message, type_="server_error", code=code,
+                        headers=None if retry_after is None
+                        else {"Retry-After": str(retry_after)})
+
+
+def scrub(body: bytes) -> tuple[dict, list[str]]:
     """Remove what a client may not send, and say what was removed.
 
-    The body is always re-serialized, never forwarded as received, so the engine parses
+    The body is always re-serialized from this document, never forwarded as received, so
+    the engine parses
     exactly what was checked -- a duplicate key or an encoding quirk that one JSON parser
     reads differently from another cannot carry a field past this. A body that is not a
     JSON object is refused rather than passed through unchecked.
@@ -218,16 +393,21 @@ def scrub(body: bytes) -> tuple[bytes, list[str]]:
         for k in SCRUBBED_TEMPLATE_KWARGS & kwargs.keys():
             del kwargs[k]
             removed.append(f"chat_template_kwargs.{k}")
-    return json.dumps(doc, ensure_ascii=False).encode(), removed
+    return doc, removed
 
 
 class _Relayed(Response):
-    """The engine's response, passed on byte for byte as it arrives."""
+    """The engine's response, passed on as it arrives -- byte for byte, or with the model's
+    name put back to what the client sent: an SSE stream one event at a time, so it stays
+    a stream; a JSON body whole, since it arrives whole."""
 
     def __init__(self, upstream: httpx.Response, client: httpx.AsyncClient,
-                 scrubbed: list[str]) -> None:
+                 scrubbed: list[str], *, rename: tuple[str, str] | None = None,
+                 done: Callable[[], None] = lambda: None) -> None:
         self.upstream = upstream
         self.client = client
+        self.rename = rename
+        self.done = done
         self.status_code = upstream.status_code
         self.background = None
         self.raw_headers = [(k.encode("latin-1"), v.encode("latin-1"))
@@ -240,13 +420,30 @@ class _Relayed(Response):
                                      ",".join(scrubbed).encode("latin-1")))
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        async def body(chunk: bytes) -> None:
+            await send({"type": "http.response.body", "body": chunk, "more_body": True})
+
         async def pump() -> None:
             await send({"type": "http.response.start", "status": self.status_code,
                         "headers": self.raw_headers})
-            # Raw, not decoded: the bytes and their encoding pass through untouched,
-            # and SSE framing is the engine's.
-            async for chunk in self.upstream.aiter_raw():
-                await send({"type": "http.response.body", "body": chunk, "more_body": True})
+            kind = self.upstream.headers.get("content-type", "")
+            # Rewritten only when it can be read: an encoded body passes untouched.
+            readable = "content-encoding" not in self.upstream.headers
+            if self.rename and readable and kind.startswith("text/event-stream"):
+                pending = b""
+                async for chunk in self.upstream.aiter_raw():
+                    pending += chunk
+                    while (end := pending.find(b"\n\n")) >= 0:
+                        event, pending = pending[:end + 2], pending[end + 2:]
+                        await body(rename_event(event, *self.rename))
+                if pending:
+                    await body(rename_event(pending, *self.rename))
+            elif self.rename and readable and "json" in kind:
+                await body(rename_json(await self.upstream.aread(), *self.rename))
+            else:
+                # Raw, not decoded: the bytes and their encoding pass through untouched.
+                async for chunk in self.upstream.aiter_raw():
+                    await body(chunk)
             await send({"type": "http.response.body", "body": b"", "more_body": False})
 
         try:
@@ -258,6 +455,39 @@ class _Relayed(Response):
         finally:
             await self.upstream.aclose()
             await self.client.aclose()
+            self.done()
+
+
+def _renamed(value, internal: str, external: str):
+    if isinstance(value, dict):
+        return {k: (external if k == "model" and v == internal
+                    else _renamed(v, internal, external)) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_renamed(v, internal, external) for v in value]
+    return value
+
+
+def rename_json(raw: bytes, internal: str, external: str) -> bytes:
+    """Every `model` naming the engine's internal name, anywhere in the document, put back
+    to the client's -- the Responses and Messages APIs nest theirs."""
+    try:
+        doc = json.loads(raw)
+    except ValueError:
+        return raw
+    # Compact, as vLLM writes them: the client gets what the engine sent, one name changed.
+    return json.dumps(_renamed(doc, internal, external), ensure_ascii=False,
+                      separators=(",", ":")).encode()
+
+
+def rename_event(event: bytes, internal: str, external: str) -> bytes:
+    lines = []
+    for line in event.split(b"\n"):
+        if line.startswith(b"data:"):
+            payload = line[5:].lstrip(b" ")
+            if payload and payload != b"[DONE]":
+                line = b"data: " + rename_json(payload, internal, external)
+        lines.append(line)
+    return b"\n".join(lines)
 
 
 async def _disconnected(receive: Receive) -> None:

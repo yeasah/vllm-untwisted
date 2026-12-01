@@ -38,9 +38,8 @@ interesting failures are reported rather than raised, and a supervisor that only
 watches the exit code learns nothing from them.
 
 Put the process boundary behind a thin `EngineRuntime` interface with one
-implementation. An engine record carries an id; there will now be several (see
-`engine-slots`), and the supervisor stays a one-engine object that the manager holds
-one of per slot.
+implementation. The supervisor stays a one-engine object; the manager holds one per
+running engine, and an engine's id is its run's.
 **One engine start per process, always** -- vLLM's in-process leak makes process
 reuse unavailable, and this is the layer that has to enforce it.
 
@@ -201,30 +200,27 @@ Same failure shape as the compile-cache finding in [docs/design.md](docs/design.
 development conditions differ from deployment, the difference changes behaviour, and
 nothing announces it.
 
-## `router` -- Resolve handles and apply modes
+## `router` -- Apply modes
 
-The relay exists (`vllm_untwisted/router.py`): one stable address served beside the
-management API, a coherent 503 when nothing is up, streams relayed as they arrive,
-client departures passed on before and during a response, LoRA administration blocked,
-engines on loopback only, inference endpoints only, and request fields that reach into the
-server scrubbed. What remains is the half that makes it more than a relay: it
-resolves a client's model name to an intent and a mode, rewrites the request -- LoRA
-name, sampling and reasoning defaults, the mode's chat template -- and starts the engine
-if it is not resident. Unblocks modes, swapping and API keys, all of which land here.
+The router resolves a client's model by handle (aliases answered in their own name,
+retired handles refused with the replacement named), starts the intent's engine on
+demand, holds a request while it starts, switches only from an engine idle long enough,
+and translates the model's name both ways -- the engine knows it by its id, the client
+only by what it sent, streamed chunks included. What remains is modes: `handle:mode`
+resolving to an intent and a mode, and the request rewrite that applies it -- LoRA name,
+sampling and reasoning defaults, the mode's chat template. Unblocks the catalogue's
+modes being usable at all.
 
-**Candidate approach:** grow `Router.upstream()`, which already receives the request it
-routes, from one row into the table; then the request rewrite; then on-demand start with
-`engine-slots`. That order is the candidate because each step is testable over the relay
-that already holds the transport properties, and none of them can break those.
+**Candidate approach:** resolve `handle:mode` in `Router.route()` next to the handle,
+and apply the mode to the scrubbed document before it is serialized -- defaults only
+where the client sent nothing, the template always. The candidate because both seams
+exist and are tested: resolution returns an intent today, and the document is already
+rewritten for the model name.
 
 **The template rule holds already** -- client templates are stripped -- so turning on
 `--trust-request-chat-template` for modes is safe only through the router; nothing may
-reach an engine any other way.
-
-**Names never cross it:** the `model` field resolves against intent handles and aliases
-only, and the `model` in every response, streamed chunks included, is rewritten back to
-the handle the client sent -- which means re-framing SSE events where the relay today
-passes bytes untouched. See [docs/design.md](docs/design.md) ("Identity").
+reach an engine any other way. See [docs/design.md](docs/design.md) ("The router applies
+modes", "Identity").
 
 ## `media-fetch` -- A client cannot make the appliance fetch arbitrary URLs
 
@@ -239,25 +235,6 @@ when nothing is allowed, so the refusal is an answer rather than an engine error
 because the engine-side setting is the one that cannot be routed around and the
 router-side one is the one a client can understand. See [docs/design.md](docs/design.md)
 ("What a client may reach").
-
-## `engine-slots` -- Several engines, started on demand, released when idle
-
-Named slots with fixed budgets; a request for an intent starts it in the smallest slot
-it fits, and an idle engine sleeps or unloads on a policy. Unblocks switching models
-without a manual stop and start, and giving back the host RAM an expert-cached model
-holds while nobody is using it.
-
-**Candidate approach:** one supervisor per slot under the manager, a static exclusion
-table derived from overlapping slot definitions, and idle policy as a box-wide default
-an intent may override. Static exclusion is the candidate because anything that weighs
-requests against each other is a scheduler, which is the complexity the original
-one-engine decision was right to refuse. All of it optional, since some uses cannot
-take a start in the foreground.
-
-Define a slot budget as what the engine process holds, CUDA context included, and
-derive `gpu_memory_utilization` from it -- a second engine on a card sees the first as
-missing free memory. An engine's id is its run's id, replacing `EngineRecord`'s own. See
-[docs/design.md](docs/design.md).
 
 ## `sleep-mode` -- Find out whether sleeping beats shutting down
 
@@ -278,20 +255,22 @@ sampling configurations, modes) and intents that reference it, rendering to
 configurations per slot budget. Unblocks modes, the configurator, and fitting against
 a stated requirement rather than a hand-edited command line.
 
-**Candidate approach:** both as JSON documents in the existing store with opaque ids,
-the same way configurations are kept, with derived configurations recording the intent
-and slot they were rendered for. The store is the candidate because the provenance
-fields this needs already exist there. The pre-defined catalogue is loaded from
-hand-managed YAML with references by name, ids assigned on load; a seed with real data
-is at `vllm_untwisted/catalogue/models.yaml`. Identity follows the rules in
-[docs/design.md](docs/design.md) ("Identity"): kind-prefixed ids, which the existing
-`cfg`/`run` ids adopt in the same change, as configurations' `note` becomes the common
-`description`; shipped entries matched by natural key and read-only; client handles
-supplied by the user and owned by the intent, retired with a pointer when changed. Every
+**Exists in minimal form:** an intent has its name, handle (with the identity rules:
+retire or alias on change, reuse of former handles), description, the one configuration
+it runs, and an idle-release override. What remains is the catalogue it should refer to
+instead of a hand-picked configuration, and rendering.
+
+**Candidate approach:** the catalogue as JSON documents in the existing store with
+opaque `cat_` ids, intents gaining base-model, quant and mode references, and derived
+configurations recording the intent and slot budget they were rendered for. The store is
+the candidate because the provenance fields this needs already exist there. The
+pre-defined catalogue is loaded from hand-managed YAML with references by name, ids
+assigned on load; a seed with real data is at `vllm_untwisted/catalogue/models.yaml`.
+Shipped entries are matched by natural key (`renamed_from` a list) and read-only. Every
 imported object records its source, the source's id for it and a hash of the content as
-imported, so a later re-import can tell an update from a collision. "Configuration" keeps its meaning -- a rendered
-invocation. Intents state concurrency alongside context, and an intent's modes feed
-LoRA sizing into the render. See [docs/design.md](docs/design.md).
+imported, so a later re-import can tell an update from a collision. Intents state
+concurrency alongside context, and an intent's modes feed LoRA sizing into the render.
+See [docs/design.md](docs/design.md).
 
 ## `request-progress` -- Say what a long wait is waiting on
 

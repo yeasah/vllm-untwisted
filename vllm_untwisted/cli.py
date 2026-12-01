@@ -434,8 +434,8 @@ def cmd_serve(args) -> int:
     is something to ask for (`--router-host 0.0.0.0`), not a default.
     """
     from vllm_untwisted.api import create_app
+    from vllm_untwisted.api.app import router_for
     from vllm_untwisted.api.serve import bind, by_listener, serve_listeners
-    from vllm_untwisted.router import Router
     from vllm_untwisted.store import Store
 
     if (args.host, args.port) == (args.router_host, args.router_port):
@@ -443,7 +443,7 @@ def cmd_serve(args) -> int:
               file=sys.stderr)
         return 1
     app = create_app(Store(args.store))
-    router = Router(app.state.manager)
+    router = router_for(app)
     management, routing = bind(args.host, args.port), bind(args.router_host, args.router_port)
     dispatch = by_listener(app, {routing.getsockname()[1]: router.app})
     print(f"management API on http://{args.host}:{management.getsockname()[1]}/api, "

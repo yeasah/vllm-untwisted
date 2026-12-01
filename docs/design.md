@@ -251,6 +251,36 @@ having if and only if three things hold, none of them yet measured:
 Also unmeasured and a precondition for all three: whether sleep mode works with the
 EXL3 plugin's allocations at all. See `TODO: sleep-mode`.
 
+### Built, and what it does
+
+Built 2026-12-01, with idle meaning *stop* until sleep has earned a place.
+
+- **Slots name their cards and a VRAM budget per card**; which can be occupied together
+  is arithmetic on the definitions -- the budgets on each card must fit the card. Nothing
+  above the slot names a card, and where an engine goes is one pure function
+  (`placement.py`) returning options -- free slots first, smallest first, then those that
+  would displace something -- so a runtime scheduler can replace it without touching the
+  rest. A store with no slots runs as one slot spanning every GPU.
+- **An engine is pinned and sized by its slot**: `CUDA_VISIBLE_DEVICES` with
+  `CUDA_DEVICE_ORDER=PCI_BUS_ID` (CUDA's default order is fastest-first, not
+  nvidia-smi's), and the slot's share of the card's total as `gpu_memory_utilization`
+  when the configuration does not set its own. A configuration asking for more than a
+  slot allows does not fit it, and card counts must match exactly.
+- **A request starts its intent's engine** in a free slot, or in one whose holders have
+  each served nothing for `switch_idle_minutes` -- otherwise it is refused at once,
+  naming who is in the way and when to retry. A request for an engine that is starting
+  is held until it is ready, watching the client. A start through the API never displaces
+  anything: stopping someone else's engine is not a start request's decision to make.
+- **Idle engines are released** after the intent's limit or the box's (0 never), and
+  never one with a request in flight.
+
+Through `untwisted serve` on real vLLM the same day (Llama-3.2-1B and LFM3-1.7B, EXL3,
+both 16 GiB cards): the first request for an intent started it on demand and was
+answered in 22.7 s, the next in 0.03 s; a request for the other was refused as busy until
+switching was allowed, then switched in 27.8 s; with a slot per card the two ran side by
+side, each on its own bus, at its slot's 15.5 GiB; streamed chunks named the model as the
+client had; and an interrupt left no vLLM process behind.
+
 ## One container, engines as child processes, one endpoint
 
 **Single container.** Separate per-engine containers are not merely out of scope,
@@ -788,6 +818,12 @@ untwisted chooses, and should choose from ids, so it can never collide -- and re
 the `model` field of every response back to the handle the client sent, streamed chunks
 included. Without the second half, a client that echoes or logs the response's model
 sees an internal name, and sooner or later sends it back.
+
+As built: an intent's engine is started with `served_model_name` set to its engine id,
+and every `model` naming that id, at any depth (the Responses and Messages APIs nest
+theirs), is put back to exactly what the client sent -- so an alias is answered as the
+alias. An SSE stream is re-framed one event at a time, compactly as vLLM writes it, so it
+is still a stream; a JSON body is rewritten whole, since it arrives whole.
 
 ### What each reference holds
 
