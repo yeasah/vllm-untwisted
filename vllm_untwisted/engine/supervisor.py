@@ -142,14 +142,24 @@ class Supervisor:
             await self._reap()
             raise
 
+        if record.state is EngineState.FAILED:
+            # Reaped now, not at the next stop. A start that timed out is still running
+            # and holding the GPU, and nothing requires anyone to call stop before the
+            # next start -- which would replace the handle and strand this engine with
+            # no way left to stop it. The record and its failure are kept.
+            await self._reap()
+
         return record
 
     async def stop(self, grace: float = 10.0) -> None:
-        if self.record is None or self._handle is None:
+        if self.record is None:
             return
-        if self.record.state is not EngineState.FAILED:
-            self.record.state = EngineState.STOPPING
-        await self._reap(grace)
+        # A failed start has already been reaped (see `start`), so there may be no
+        # process left; stopping still settles the state.
+        if self._handle is not None:
+            if self.record.state is not EngineState.FAILED:
+                self.record.state = EngineState.STOPPING
+            await self._reap(grace)
         self.record.state = EngineState.STOPPED
         self.record.pid = None
 

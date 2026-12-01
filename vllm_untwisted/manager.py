@@ -110,15 +110,17 @@ class Manager:
         worked" wrong.
         """
         state_before = self.supervisor.state
-        failure = self.supervisor.record.failure if self.supervisor.record else None
+        record = self.supervisor.record
+        failure = record.failure if record else None
+        served = record is not None and record.ready_at is not None
         await self.supervisor.stop()
 
         if self._run_id is not None:
             if state_before is EngineState.READY:
                 self.store.close_run(self._run_id, outcome=STOPPED)
-            elif state_before is EngineState.FAILED and failure is not None:
-                # Only meaningful if the start had succeeded; a failed start already
-                # recorded its reason.
+            elif state_before is EngineState.FAILED and failure is not None and served:
+                # Only for an engine that served and then died. A start that never came
+                # up already recorded why, and is not a death.
                 self.store.close_run(
                     self._run_id, outcome=DIED, failure_kind=str(failure.kind),
                     failure_summary=failure.summary)

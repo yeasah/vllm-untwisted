@@ -67,6 +67,8 @@ async def test_a_failed_start_records_why_and_leaves_it_a_draft(manager):
     assert entry.last_run.failure_kind == "oom"
     assert not entry.last_run.became_ready
     await manager.stop()
+    # Stopping afterwards does not rewrite it as an engine that served and then died.
+    assert manager.store.get(cid).last_run.outcome == "failed"
 
 
 async def test_a_configuration_that_stops_working_is_regressed(manager):

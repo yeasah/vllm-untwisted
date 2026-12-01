@@ -74,6 +74,21 @@ async def test_a_hang_is_a_timeout_not_a_wait_forever():
     await sup.stop()
 
 
+async def test_a_start_that_times_out_does_not_leave_its_engine_running():
+    """A timed-out engine is still alive and holding the GPU. Nothing obliges a caller to
+    stop before starting again, and a second start would replace the handle and strand
+    the first engine with no way left to stop it."""
+    sup = Supervisor(start_timeout=1.0, poll_interval=0.05)
+    record = await sup.start(cfg("--hang"))
+    assert record.failure.kind is FailureKind.START_TIMEOUT
+    with pytest.raises(ProcessLookupError):
+        os.kill(record.pid, 0)
+    # And starting again is a fresh engine, not one launched beside a survivor.
+    await sup.start(cfg())
+    assert sup.state is EngineState.READY
+    await sup.stop()
+
+
 async def test_dying_while_ready_is_a_failure_not_a_stop(sup):
     await sup.start(cfg("--die-after-ready", "0.2"))
     assert sup.state is EngineState.READY
