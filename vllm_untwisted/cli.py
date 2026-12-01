@@ -324,13 +324,29 @@ async def cmd_run(client: httpx.AsyncClient, args) -> int:
 
 
 def cmd_serve(args) -> int:
-    """Run the manager. Not an API call -- it is what serves the API."""
-    import uvicorn
+    """Run the manager. Not an API call -- it is what serves the API.
 
+    Two addresses from one process: the management API, and the router clients are
+    pointed at. Both default to loopback. The router has no API keys yet, so exposing it
+    is something to ask for (`--router-host 0.0.0.0`), not a default.
+    """
     from vllm_untwisted.api import create_app
+    from vllm_untwisted.api.serve import bind, by_listener, serve_listeners
+    from vllm_untwisted.router import Router
     from vllm_untwisted.store import Store
 
-    uvicorn.run(create_app(Store(args.store)), host=args.host, port=args.port)
+    if (args.host, args.port) == (args.router_host, args.router_port):
+        print("error: the management API and the router need different addresses",
+              file=sys.stderr)
+        return 1
+    app = create_app(Store(args.store))
+    router = Router(app.state.manager)
+    management, routing = bind(args.host, args.port), bind(args.router_host, args.router_port)
+    dispatch = by_listener(app, {routing.getsockname()[1]: router.app})
+    print(f"management API on http://{args.host}:{management.getsockname()[1]}/api, "
+          f"OpenAI endpoint on http://{args.router_host}:{routing.getsockname()[1]}/v1",
+          file=sys.stderr)
+    asyncio.run(serve_listeners(dispatch, [management, routing]))
     return 0
 
 
@@ -344,6 +360,9 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("serve", help="run the manager")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8080)
+    p.add_argument("--router-host", default="127.0.0.1",
+                   help="where clients reach the OpenAI endpoint")
+    p.add_argument("--router-port", type=int, default=8020)
     p.set_defaults(sync=cmd_serve)
 
     p = sub.add_parser("run", help="start a stored configuration")

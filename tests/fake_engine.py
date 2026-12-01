@@ -4,6 +4,12 @@
 It exists to exercise the paths that matter and are otherwise only reachable by
 breaking a real engine: exiting before health, hanging past the deadline, dying while
 serving, and leaving a child process behind.
+
+It also serves just enough of the OpenAI surface to test the router: a chat completion
+that streams or answers after a delay, as the request body asks, and `/v1/models`. Each
+completion appends `completed` or `aborted` to `--events-file`, which is how a test sees
+whether a client hanging up actually reached the engine -- the thing vLLM relies on to
+stop generating for nobody.
 """
 
 from __future__ import annotations
@@ -11,11 +17,13 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import select
+import socket
 import subprocess
 import sys
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # Real lines, lifted from tests/data/vllm-start-qwen3.8-27b.log so the fake exercises
 # the patterns the way an engine actually writes them -- including the (EngineCore pid=)
@@ -38,11 +46,69 @@ BANNER = [
 ]
 
 
-class Health(BaseHTTPRequestHandler):
+EVENTS_FILE: str | None = None
+
+
+def record(event: str) -> None:
+    if EVENTS_FILE:
+        with open(EVENTS_FILE, "a") as fh:
+            fh.write(event + "\n")
+
+
+class Engine(BaseHTTPRequestHandler):
     def do_GET(self):  # noqa: N802
-        code = 200 if self.path == "/health" else 404
-        self.send_response(code)
+        if self.path == "/v1/models":
+            self._json(200, {"object": "list", "data": [{"id": "a-model", "object": "model"}]})
+            return
+        self.send_response(200 if self.path == "/health" else 404)
         self.end_headers()
+
+    def do_POST(self):  # noqa: N802
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+        record(f"request {self.path}")
+        if self.path != "/v1/chat/completions":
+            self._json(404, {"error": {"message": "not found"}})
+            return
+        # Test controls, riding in the request body the way vLLM's own extras do.
+        if not self._wait(body.get("delay", 0.0)):
+            return record("aborted")
+        if not body.get("stream"):
+            self._json(200, {"object": "chat.completion", "model": body.get("model"),
+                             "choices": [{"message": {"role": "assistant", "content": "hi"}}]})
+            return record("completed")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        try:
+            for i in range(body.get("chunks", 3)):
+                chunk = {"object": "chat.completion.chunk", "model": body.get("model"),
+                         "choices": [{"delta": {"content": f"t{i}"}}]}
+                self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+                self.wfile.flush()
+                if not self._wait(body.get("interval", 0.0)):
+                    return record("aborted")
+            self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            return record("aborted")
+        record("completed")
+
+    def _wait(self, seconds: float) -> bool:
+        """Sleep, unless the client goes away first -- which is what vLLM watches for."""
+        deadline = time.monotonic() + seconds
+        while (left := deadline - time.monotonic()) > 0:
+            readable, _, _ = select.select([self.connection], [], [], min(left, 0.05))
+            if readable and self.connection.recv(1, socket.MSG_PEEK) == b"":
+                return False
+        return True
+
+    def _json(self, code: int, doc: dict) -> None:
+        raw = json.dumps(doc).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
 
     def log_message(self, *a):  # keep the fake's own logging out of the stream
         pass
@@ -79,6 +145,7 @@ def main() -> int:
     ap.add_argument("positional_model", nargs="?")
     ap.add_argument("--model")
     ap.add_argument("--port", type=int, required=True)
+    ap.add_argument("--events-file")
     ap.add_argument("--ready-delay", type=float, default=0.0)
     ap.add_argument("--exit-before-ready", type=int, default=None)
     ap.add_argument("--emit-oom", action="store_true")
@@ -111,7 +178,9 @@ def main() -> int:
             time.sleep(1)
 
     time.sleep(args.ready_delay)
-    server = HTTPServer(("127.0.0.1", args.port), Health)
+    global EVENTS_FILE
+    EVENTS_FILE = args.events_file
+    server = ThreadingHTTPServer(("127.0.0.1", args.port), Engine)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     print(f"INFO serving on {args.port}", flush=True)
 

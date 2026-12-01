@@ -16,10 +16,12 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import socket
 from collections.abc import AsyncIterator
 
 import uvicorn
 from fastapi import FastAPI
+from starlette.types import ASGIApp
 
 
 class _QuietServer(uvicorn.Server):
@@ -49,3 +51,36 @@ async def running_server(app: FastAPI, host: str = "127.0.0.1") -> AsyncIterator
         server.should_exit = True
         with contextlib.suppress(asyncio.CancelledError, TimeoutError):
             await asyncio.wait_for(task, timeout=10.0)
+
+
+# -- the management API and the router, from one process ----------------------------
+
+
+def bind(host: str, port: int) -> socket.socket:
+    """A listening socket, bound now so its real port is known before serving starts."""
+    family, kind, proto, _, addr = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)[0]
+    sock = socket.socket(family, kind, proto)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind(addr)
+    return sock
+
+
+def by_listener(management: ASGIApp, routes: dict[int, ASGIApp]) -> ASGIApp:
+    """One ASGI app that hands each connection to the app for the port it arrived on.
+
+    Why one server with two sockets rather than two servers: uvicorn captures SIGINT and
+    SIGTERM per server for as long as it serves, so two in one process race for the same
+    handlers and one of them never hears the shutdown. One server shuts both down, and the
+    management app's lifespan -- which is what stops the engine -- runs once.
+    """
+    async def app(scope, receive, send):
+        if scope["type"] == "lifespan":
+            return await management(scope, receive, send)
+        return await routes.get(scope["server"][1], management)(scope, receive, send)
+    return app
+
+
+async def serve_listeners(app: ASGIApp, sockets: list[socket.socket],
+                          log_level: str = "info") -> None:
+    server = uvicorn.Server(uvicorn.Config(app, lifespan="on", log_level=log_level))
+    await server.serve(sockets=sockets)

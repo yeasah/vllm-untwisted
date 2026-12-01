@@ -201,32 +201,29 @@ Same failure shape as the compile-cache finding in [docs/design.md](docs/design.
 development conditions differ from deployment, the difference changes behaviour, and
 nothing announces it.
 
-## `router` -- One endpoint that survives engine restarts, and applies modes
+## `router` -- Resolve handles and apply modes
 
-A stable OpenAI-compatible address, so client configs are not rewritten on every
-model change, and so there is somewhere to answer a coherent 503 when nothing is
-loaded. It resolves a client's model name to an engine and a mode, rewrites the request
--- LoRA name, sampling and reasoning defaults, the mode's chat template -- and starts
-the engine if it is not resident. Unblocks modes, swapping and API keys, all of which
-land here.
+The relay exists (`vllm_untwisted/router.py`): one stable address served beside the
+management API, a coherent 503 when nothing is up, streams relayed as they arrive,
+client departures passed on before and during a response, LoRA administration blocked,
+engines on loopback only. What remains is the half that makes it more than a relay: it
+resolves a client's model name to an intent and a mode, rewrites the request -- LoRA
+name, sampling and reasoning defaults, the mode's chat template -- and starts the engine
+if it is not resident. Unblocks modes, swapping and API keys, all of which land here.
 
-**Candidate approach:** a reverse proxy over a table of engines, built first with one
-row and no rewriting, then modes, then on-demand start. One row first is the candidate
-because the two transport failures below are the hard part and are independent of
-routing.
-
-Two failure modes to test for deliberately, since both pass a smoke test: buffered
-SSE, and swallowed client disconnects (vLLM aborts generation on disconnect; a proxy
-that drops it leaves requests generating for nobody).
+**Candidate approach:** grow `Router.upstream()`, which already receives the request it
+routes, from one row into the table; then the request rewrite; then on-demand start with
+`engine-slots`. That order is the candidate because each step is testable over the relay
+that already holds the transport properties, and none of them can break those.
 
 **The template rule is a requirement, not a feature:** once engines trust request
-templates, the router strips client-supplied `chat_template`, blocks LoRA load/unload,
-and is the only thing that can reach an engine port. Test the stripping as deliberately
-as the SSE cases.
+templates, the router strips client-supplied `chat_template`. Test the stripping as
+deliberately as the stream and disconnect cases were.
 
 **Names never cross it:** the `model` field resolves against intent handles and aliases
 only, and the `model` in every response, streamed chunks included, is rewritten back to
-the handle the client sent. See [docs/design.md](docs/design.md) ("Identity").
+the handle the client sent -- which means re-framing SSE events where the relay today
+passes bytes untouched. See [docs/design.md](docs/design.md) ("Identity").
 
 ## `engine-slots` -- Several engines, started on demand, released when idle
 

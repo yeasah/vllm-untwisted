@@ -93,8 +93,15 @@ class EngineConfig:
         return replace(self, options=merged)
 
     def argv(self, port: int, config_file: str | Path) -> list[str]:
-        """The process to spawn, given where `render()` was written."""
-        return [*self.launcher, "--config", str(config_file), "--port", str(port)]
+        """The process to spawn, given where `render()` was written.
+
+        Bound to loopback, always: the router is the only thing that may reach an engine
+        (`docs/design.md`, "Templates are the security boundary"), and vLLM's default is
+        every interface. On the command line rather than in the file because vLLM ranks
+        the command line above the config, so no stored configuration can undo it.
+        """
+        return [*self.launcher, "--config", str(config_file),
+                "--host", "127.0.0.1", "--port", str(port)]
 
     def render(self) -> str:
         """The configuration as a person would write it: a file `vllm serve --config`

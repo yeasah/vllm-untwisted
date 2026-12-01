@@ -111,9 +111,16 @@ def test_port_is_the_supervisors_to_assign():
         cfg("--port", "8000")
 
 
-def test_the_engine_is_handed_the_file_and_a_port_and_nothing_else():
+def test_the_engine_is_handed_the_file_loopback_and_a_port_and_nothing_else():
     assert cfg("--max-num-seqs", "1").argv(8000, "/run/c.yaml") == [
-        "vllm", "serve", "--config", "/run/c.yaml", "--port", "8000"]
+        "vllm", "serve", "--config", "/run/c.yaml", "--host", "127.0.0.1", "--port", "8000"]
+
+
+def test_a_stored_host_cannot_expose_the_engine():
+    """vLLM ranks the command line above the config file, and the loopback bind is on
+    the command line -- so a config asking for every interface does not get it."""
+    argv = cfg("--host", "0.0.0.0").argv(8000, "/run/c.yaml")
+    assert argv[argv.index("--config") + 2:] == ["--host", "127.0.0.1", "--port", "8000"]
 
 
 def test_env_is_part_of_the_configuration():

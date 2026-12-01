@@ -314,6 +314,24 @@ Two ways to get the router wrong, both of which look fine in a smoke test:
   away. A proxy that does not propagate the disconnect leaves orphaned requests
   generating on a box with no spare GPU to burn.
 
+Built 2026-12-01 (`vllm_untwisted/router.py`), and two things about doing it are not
+visible from the outside:
+
+- **Starlette's streaming response cannot be the relay.** Under ASGI 2.4 it notices a
+  departed client only when it next writes, and the silences that matter -- a long
+  prefill, a non-streamed request that sends no headers until generation ends -- write
+  nothing. So the relay watches the client connection itself for the whole request, and
+  closes the engine connection the moment the client goes. Each of the two failures above
+  has a test that a relay without that watch fails.
+- **One server, two sockets.** The router and the management API are separate addresses
+  -- clients and administration should not share one, and API keys will apply to only one
+  of them -- but they are one uvicorn server, with each connection handed to the app for
+  the socket it arrived on. Two servers in one process both capture SIGINT and SIGTERM
+  while serving, and only one of them hears a shutdown.
+
+Engines are started bound to loopback, on the command line where no stored configuration
+can override it, so the router is the only way to reach one.
+
 ## The router applies modes, and is the only gate on templates
 
 Recorded 2026-11-30. vLLM presents each loaded LoRA as a distinct model on its OpenAI
