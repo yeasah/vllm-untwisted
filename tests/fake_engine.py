@@ -9,6 +9,7 @@ serving, and leaving a child process behind.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import subprocess
 import sys
@@ -47,9 +48,36 @@ class Health(BaseHTTPRequestHandler):
         pass
 
 
+def expand_config(argv: list[str]) -> list[str]:
+    """Replace `--config FILE` with the flags it holds, as vLLM's loader does: switches for
+    true, a run of values for a list, JSON for a map, and config before the command line
+    so the command line wins (`FlexibleArgumentParser.load_config_file`)."""
+    if "--config" not in argv:
+        return argv
+    i = argv.index("--config")
+    import yaml
+    with open(argv[i + 1]) as fh:
+        config = yaml.safe_load(fh)
+    flags: list[str] = []
+    for key, value in config.items():
+        opt = "--" + key.replace("_", "-")
+        if value is True:
+            flags.append(opt)
+        elif value is False:
+            continue
+        elif isinstance(value, list):
+            flags += [opt, *map(str, value)]
+        elif isinstance(value, dict):
+            flags += [opt, json.dumps(value)]
+        else:
+            flags += [opt, str(value)]
+    return flags + argv[:i] + argv[i + 2:]
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("model")
+    ap.add_argument("positional_model", nargs="?")
+    ap.add_argument("--model")
     ap.add_argument("--port", type=int, required=True)
     ap.add_argument("--ready-delay", type=float, default=0.0)
     ap.add_argument("--exit-before-ready", type=int, default=None)
@@ -58,7 +86,10 @@ def main() -> int:
     ap.add_argument("--die-after-ready", type=float, default=None)
     ap.add_argument("--spawn-child", action="store_true",
                     help="leave a grandchild behind, as vLLM's EngineCore does")
-    args, _unknown = ap.parse_known_args()
+    args, _unknown = ap.parse_known_args(expand_config(sys.argv[1:]))
+    if not (args.positional_model or args.model):
+        print("ValueError: No model specified!", flush=True)
+        return 2
 
     for line in BANNER:
         print(line, flush=True)

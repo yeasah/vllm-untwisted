@@ -30,7 +30,7 @@ class Finding:
 
 
 def overcommitted_concurrency(entry: ConfigEntry) -> Iterable[Finding]:
-    """`--max-model-len auto` with `--max-num-seqs > 1` is overcommitted by construction.
+    """`max_model_len: auto` with `max_num_seqs > 1` is overcommitted by construction.
 
     `auto` sets `max_model_len` *to* the KV capacity, so the engine reports "Maximum
     concurrency: 1.00x" as a tautology rather than an observation -- there is exactly
@@ -38,17 +38,17 @@ def overcommitted_concurrency(entry: ConfigEntry) -> Iterable[Finding]:
     then admitting batches the configuration was never sized for, and the failure lands
     mid-session rather than at startup.
     """
-    seqs = entry.config.flag("max-num-seqs")
-    if entry.config.flag("max-model-len") == "auto" and seqs and int(seqs) > 1:
+    seqs = entry.config.option("max_num_seqs")
+    if entry.config.option("max_model_len") == "auto" and seqs and int(seqs) > 1:
         yield Finding(
             "overcommitted-concurrency", WARN,
-            f"--max-model-len auto sizes the context to the whole KV cache, so "
-            f"--max-num-seqs {seqs} is overcommitted by construction. It will not fail "
+            f"max_model_len: auto sizes the context to the whole KV cache, so "
+            f"max_num_seqs: {seqs} is overcommitted by construction. It will not fail "
             f"at startup. Pin a context length, or accept one sequence.")
 
 
 def pinned_kv_cache_memory(entry: ConfigEntry) -> Iterable[Finding]:
-    """Pinning `--kv-cache-memory` freezes a number and blinds the thing that produced it.
+    """Pinning `kv_cache_memory` freezes a number and blinds the thing that produced it.
 
     The pin suppresses the profile run, and with it all memory reporting -- so the value
     can never be revised, and nothing will notice if it becomes wrong. It is worse than
@@ -57,12 +57,12 @@ def pinned_kv_cache_memory(entry: ConfigEntry) -> Iterable[Finding]:
     recommends a smaller cache. A value captured from that start is permanently 14% short
     on the configuration where this was measured.
     """
-    pinned = entry.config.flag("kv-cache-memory")
+    pinned = entry.config.option("kv_cache_memory")
     if not pinned:
         return
     yield Finding(
         "pinned-kv-cache-memory", WARN,
-        f"--kv-cache-memory={pinned} suppresses the profile run and all memory "
+        f"kv_cache_memory: {pinned} suppresses the profile run and all memory "
         f"reporting, so this value can never be revised or checked.")
 
     # The evidence half: if this configuration has ever run, say what it actually got.

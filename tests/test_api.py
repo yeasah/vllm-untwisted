@@ -13,6 +13,7 @@ import pytest
 from vllm_untwisted.api import create_app
 from vllm_untwisted.api.events import QUEUE_DEPTH, EventBus
 from vllm_untwisted.engine import EngineConfig, Supervisor
+from vllm_untwisted.engine.config import options_from_args
 from vllm_untwisted.manager import Manager
 from vllm_untwisted.store import Store
 
@@ -37,7 +38,7 @@ async def client(app):
 
 
 def fake_config(*extra: str) -> dict:
-    return {"name": "fake", "model": "a-model", "args": list(extra),
+    return {"name": "fake", "options": {"model": "a-model", **options_from_args(list(extra))},
             "launcher": [sys.executable, FAKE]}
 
 
@@ -50,7 +51,7 @@ async def test_configurations_round_trip_over_http(client):
     assert r.status_code == 201
     body = r.json()
     assert body["status"] == "draft"
-    assert body["command_line"].endswith("--max-num-seqs 1")
+    assert "max_num_seqs: 1\n" in body["rendered"]
 
     assert (await client.get(f"/api/configs/{body['id']}")).json()["name"] == "fake"
     assert len((await client.get("/api/configs")).json()) == 1
@@ -91,7 +92,7 @@ async def test_rename_and_delete(client):
 
 async def test_lint_is_served(client):
     await client.post("/api/configs", json={
-        "name": "pinned", "model": "/m", "args": ["--kv-cache-memory=123"]})
+        "name": "pinned", "options": {"model": "/m", "kv_cache_memory": 123}})
     findings = (await client.get("/api/lint")).json()
     assert findings["pinned"][0]["rule"] == "pinned-kv-cache-memory"
 

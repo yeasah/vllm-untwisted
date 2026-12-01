@@ -21,6 +21,7 @@ import json
 from collections.abc import AsyncIterator
 from pathlib import Path
 
+import yaml
 from fastapi import APIRouter, FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
 
@@ -32,6 +33,7 @@ from vllm_untwisted.api.models import (
     FindingOut,
     ImportShIn,
     ImportShOut,
+    ImportYamlIn,
     RenameIn,
     RunOut,
     StartIn,
@@ -50,7 +52,7 @@ def _config_out(entry: ConfigEntry) -> ConfigOut:
     return ConfigOut(
         id=entry.id, name=entry.name, status=entry.status, origin=entry.origin,
         note=entry.note, run_count=entry.run_count, created_at=entry.created_at,
-        command_line=entry.config.command_line(), doc=entry.config.to_doc(),
+        rendered=entry.config.render(), doc=entry.config.to_doc(),
     )
 
 
@@ -61,6 +63,15 @@ def _run_out(run: RunRecord) -> RunOut:
         startup_seconds=run.startup_seconds, compile_state=run.compile_state,
         facts=run.facts, fingerprint=run.fingerprint,
     )
+
+
+def _add(app: FastAPI, config: EngineConfig, note: str | None) -> ConfigOut:
+    try:
+        cid = app.state.store.add(config, note=note)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    app.state.events.publish("config.added", id=cid, name=config.name)
+    return _config_out(app.state.store.get(cid))
 
 
 @contextlib.asynccontextmanager
@@ -105,14 +116,20 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
 
     @api.post("/configs", response_model=ConfigOut, status_code=201)
     def create_config(body: ConfigIn) -> ConfigOut:
-        config = EngineConfig(name=body.name, model=body.model, args=body.args,
-                              env=body.env, launcher=tuple(body.launcher))
         try:
-            cid = app.state.store.add(config, note=body.note)
+            config = EngineConfig(name=body.name, options=body.options, env=body.env,
+                                  launcher=tuple(body.launcher))
         except ValueError as exc:
-            raise HTTPException(409, str(exc)) from exc
-        app.state.events.publish("config.added", id=cid, name=body.name)
-        return _config_out(app.state.store.get(cid))
+            raise HTTPException(422, str(exc)) from exc
+        return _add(app, config, body.note)
+
+    @api.post("/configs/import-yaml", response_model=ConfigOut, status_code=201)
+    def import_yaml(body: ImportYamlIn) -> ConfigOut:
+        try:
+            config = EngineConfig.from_yaml(body.name, body.content)
+        except (ValueError, yaml.YAMLError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return _add(app, config, body.note)
 
     @api.post("/configs/import-sh", response_model=ImportShOut)
     def import_sh(body: ImportShIn) -> ImportShOut:

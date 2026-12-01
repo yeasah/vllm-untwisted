@@ -3,12 +3,14 @@
 import pytest
 
 from vllm_untwisted.engine import EngineConfig
+from vllm_untwisted.engine.config import options_from_args
 from vllm_untwisted.store import Store
 from vllm_untwisted.store.db import DRAFT, KNOWN_GOOD, REGRESSED
 
 
-def cfg(name="a", **kw) -> EngineConfig:
-    return EngineConfig(name=name, model=kw.pop("model", "/ckpt/m"), **kw)
+def cfg(name="a", args=(), **kw) -> EngineConfig:
+    options = {"model": kw.pop("model", "/ckpt/m"), **options_from_args(list(args))}
+    return EngineConfig(name=name, options=options, **kw)
 
 
 @pytest.fixture
@@ -101,7 +103,7 @@ def test_it_survives_being_closed(tmp_path):
         entry = s.get("persistent")
         assert entry.id == cid
         assert entry.status == KNOWN_GOOD
-        assert entry.config.args == ["--max-num-seqs", "1"]
+        assert entry.config.option("max_num_seqs") == 1
 
 
 def test_the_invocation_round_trips(store):
@@ -112,9 +114,11 @@ def test_the_invocation_round_trips(store):
                    env={"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"})
     cid = store.add(original)
     back = store.get(cid).config
-    assert back.args == original.args
+    assert back.options == original.options
+    assert back.options["kv_transfer_config"] == {"kv_connector": "X", "kv_role": "kv_both"}
+    assert back.options["cudagraph_capture_sizes"] == [1, 2, 4]
     assert back.env == original.env
-    assert back.command_line() == original.command_line()
+    assert back.render() == original.render()
 
 
 def test_unknown_reference_raises(store):

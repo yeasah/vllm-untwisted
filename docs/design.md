@@ -646,7 +646,17 @@ there is one syntax -- and it is the pasteable presentation in its current form.
 argument against a key/value map was an argument against flattening the scripts, not
 against a map whose values may be structured. It is also simply closer to the thing
 being configured: the yaml mirrors vLLM's own configuration, where the command line is a
-translation of it. Environment still needs its own map. See `TODO: config-yaml`.
+translation of it. Environment still needs its own map.
+
+Done 2026-12-01, with one consequence worth keeping: **the engine is handed the map as a
+file (`--config`), never flags rendered from it.** vLLM's loader turns `false` into
+`--no-<key>` only when its parser defines that option, which nothing outside the parser
+can know, so a second translation here would be subtly wrong exactly where it is hardest
+to see. Checked the same day against vLLM's own parser: all 29 invocations in
+`~/ckpt/run-*.sh`, converted and rendered, parse identically to their original flags, and
+all 20 recipe blocks re-rendered parse identically to the originals. That check also found
+an importer bug the argv form had hidden -- a flag switched off mid-line with `#`, which sh
+ignores and the importer had kept live.
 
 ### An entry that has never launched is a draft, not a configuration
 
@@ -990,12 +1000,13 @@ to report exactly what it contains -- both fork commits, every shipped plugin's
 version, torch and CUDA. This is also the only honest way to attach a measurement to
 a build. Pin by submodule commit at build time and record it in the image.
 
-**The published base does not yet record this.** It clones the plugin's branch head
-and its submodules, and keeps no record of which commits it got. vLLM's version string
-carries the fork's short hash, but exllamav3's commit and the plugin's are not
-recoverable from the image. The fix belongs in the plugin's build -- write the resolved
-commits into a manifest file and OCI labels -- and helps the plugin's own bug reports as
-much as untwisted's fingerprint.
+**The published base did not record this** until 2026-12-01. It clones the plugin's
+branch head and its submodules, and kept no record of which commits it got; vLLM's
+version string carries the fork's hash, but exllamav3's and the plugin's were not
+recoverable from the image. The plugin's build now writes
+`/usr/local/share/vllm-exl3-serve/manifest.json` and prints a one-line summary at
+startup, and the run fingerprint reads it. Not OCI labels: a label is fixed from build
+arguments before any step runs, and the commits are only known after the clone.
 
 ## What is fresh, and what might not be
 

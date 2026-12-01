@@ -66,6 +66,18 @@ def _fail(response: httpx.Response) -> int:
     return 1
 
 
+async def cmd_add(client: httpx.AsyncClient, args) -> int:
+    path = Path(args.file)
+    # Read here, parse there, as for import-sh.
+    r = await client.post("/api/configs/import-yaml",
+                          json={"name": args.name or path.stem, "content": path.read_text(),
+                                "note": args.note})
+    if r.status_code >= 400:
+        return _fail(r)
+    print(f"added  {r.json()['name']}")
+    return 0
+
+
 async def cmd_import_sh(client: httpx.AsyncClient, args) -> int:
     total = 0
     for name in args.files:
@@ -113,7 +125,7 @@ async def cmd_show(client: httpx.AsyncClient, args) -> int:
     print(f"  origin   {e['origin']}")
     print(f"  created  {e['created_at']}")
     print()
-    print(e["command_line"])
+    print(e["rendered"], end="")
     runs = (await client.get(f"/api/configs/{args.ref}/runs",
                              params={"limit": args.runs})).json()
     if runs:
@@ -347,6 +359,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("stop", help="stop the running engine")
     p.set_defaults(func=cmd_stop)
+
+    p = sub.add_parser("add", help="store a vLLM config file (what `vllm serve --config` takes)")
+    p.add_argument("file")
+    p.add_argument("name", nargs="?", help="defaults to the file's name")
+    p.add_argument("--note")
+    p.set_defaults(func=cmd_add)
 
     p = sub.add_parser("import-sh", help="read invocations out of shell scripts")
     p.add_argument("files", nargs="+")

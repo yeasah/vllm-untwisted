@@ -51,7 +51,7 @@ which it is comes before deciding. See [docs/design.md](docs/design.md).
 
 ## `config-store` -- Named configurations, and the place derived answers land
 
-Name and store a configuration -- a `vllm serve` invocation plus its environment --
+Name and store a configuration -- vLLM's config map plus its environment --
 so one model can be run in several shapes and a test matrix can be selected by name.
 Unblocks `engine-supervisor` (which needs something to launch) and every fit tier
 (which needs somewhere to put an answer that cost an engine start to produce).
@@ -61,13 +61,12 @@ Unblocks `engine-supervisor` (which needs something to launch) and every fit tie
 alternates whose intent survives only as a comment. It is unpleasant to use and rots
 silently, because a commented block records no evidence that it ever worked.
 
-**Candidate approach:** present the literal command line, store it structured -- args
-as a list, environment as a map with explicit unsets. Presentation is the candidate
-because paste-ability into a shell is what makes this a real replacement for the
-scripts; structured storage is the candidate because the fit layer has to rewrite
-individual flags, and the existing scripts already contain multi-valued flags,
-JSON-valued flags with embedded quotes, and two different syntaxes for passing a
-value -- all of which defeat text surgery on a stored line.
+**Candidate approach:** store the map `vllm serve --config` takes, and present it as
+that file. The map is the candidate because it is the form configurations are written and
+shared in, and because it answers what defeated text surgery on a stored command line --
+multi-valued flags, JSON values with embedded quotes, two syntaxes for one value -- with
+structure rather than parsing. The engine is handed the file, so vLLM's loader is the only
+translation to flags.
 
 Two properties worth having from the first version, both cheap and both expensive to
 retrofit: **every entry carries provenance** (hand-written or derived by which tier,
@@ -307,19 +306,6 @@ appliance business. Keeping them in the plugin is still attractive because the p
 used without the appliance. Settle the home before building the renderer. See
 [docs/design.md](docs/design.md).
 
-## `config-yaml` -- Store configurations as vLLM's yaml config
-
-Store and present a configuration as the map vLLM's `--config` takes, plus the
-environment map, instead of an argv list. Unblocks importing and exporting in the form
-configurations are actually shared in now, recipes included.
-
-**Candidate approach:** a map with structured values, which answers the reasons the
-argv list was chosen (multi-valued flags, quoted JSON, inconsistent syntax) more cleanly
-than the list does, and mirrors vLLM's own configuration rather than its command-line
-translation. Decided; the cost is `EngineConfig`, the shell importer and their tests.
-Do it before `intents`, which renders into this shape. See
-[docs/design.md](docs/design.md).
-
 ## `fit-shortlist` -- Answer "will it fit" without spending a launch
 
 Given a model and this box, return a ranked shortlist of candidate configurations
@@ -449,7 +435,7 @@ The base entrypoint's stale-lock sweep moves to manager start and runs exactly o
 engines in one container share the cache, and a per-engine sweep would delete a live
 build's lock.
 
-**One change belongs in the plugin first:** the base image records no plugin or
-exllamav3 commit, and the fit cache is keyed on them. Write the resolved commits into a
-manifest and OCI labels at build time. Podman and CDI are the tested path; there is no
-docker on the development box. See [docs/design.md](docs/design.md).
+The base image records the commits it was built from in
+`/usr/local/share/vllm-exl3-serve/manifest.json`, which the run fingerprint reads. Podman
+and CDI are the tested path; there is no docker on the development box. See
+[docs/design.md](docs/design.md).

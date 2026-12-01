@@ -17,6 +17,7 @@ import pytest
 
 from vllm_untwisted.engine import EngineConfig, EngineState, Supervisor
 from vllm_untwisted.engine.state import FailureKind
+from vllm_untwisted.engine.config import options_from_args
 from vllm_untwisted.engine.supervisor import EngineStartError, running
 
 FAKE = str(Path(__file__).parent / "fake_engine.py")
@@ -24,7 +25,8 @@ FAKE = str(Path(__file__).parent / "fake_engine.py")
 
 def cfg(*extra: str) -> EngineConfig:
     return EngineConfig(
-        name="fake", model="a-model", args=list(extra), launcher=(sys.executable, FAKE)
+        name="fake", options={"model": "a-model", **options_from_args(list(extra))},
+        launcher=(sys.executable, FAKE),
     )
 
 

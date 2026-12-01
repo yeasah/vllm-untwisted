@@ -6,12 +6,14 @@ front, so these describe what is actually exchanged today and are expected to mo
 
 from __future__ import annotations
 
+from typing import Any
+
 from pydantic import BaseModel, Field
 
 
 class ConfigDoc(BaseModel):
-    model: str
-    args: list[str] = Field(default_factory=list)
+    #: The map `vllm serve --config` takes, `model` included.
+    options: dict[str, Any]
     env: dict[str, str] = Field(default_factory=dict)
     launcher: list[str] = Field(default_factory=lambda: ["vllm", "serve"])
 
@@ -19,10 +21,17 @@ class ConfigDoc(BaseModel):
 class ConfigIn(BaseModel):
     name: str
     note: str | None = None
-    model: str
-    args: list[str] = Field(default_factory=list)
+    options: dict[str, Any]
     env: dict[str, str] = Field(default_factory=dict)
     launcher: list[str] = Field(default_factory=lambda: ["vllm", "serve"])
+
+
+class ImportYamlIn(BaseModel):
+    #: A vLLM config file's contents, as for `ImportShIn`: the manager cannot read the
+    #: caller's files, and reading the format stays in one place.
+    name: str
+    content: str
+    note: str | None = None
 
 
 class ConfigOut(BaseModel):
@@ -33,7 +42,9 @@ class ConfigOut(BaseModel):
     note: str | None
     run_count: int
     created_at: str
-    command_line: str
+    #: The configuration as a vLLM config file, environment in its header comments --
+    #: what a person would paste, and exactly what the engine is handed.
+    rendered: str
     doc: ConfigDoc
 
 

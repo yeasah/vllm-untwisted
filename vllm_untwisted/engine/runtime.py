@@ -15,7 +15,10 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shutil
 import signal
+import tempfile
+from pathlib import Path
 from typing import Protocol, runtime_checkable
 
 from vllm_untwisted.engine.config import EngineConfig
@@ -44,8 +47,11 @@ class EngineRuntime(Protocol):
 
 
 class SubprocessHandle:
-    def __init__(self, proc: asyncio.subprocess.Process) -> None:
+    def __init__(self, proc: asyncio.subprocess.Process,
+                 workdir: Path | None = None) -> None:
         self._proc = proc
+        #: Holds the config file the engine was handed; removed once the engine is gone.
+        self._workdir = workdir
         # Captured now: once the process is reaped, getpgid can no longer find it, and
         # the group is what we actually have to clear.
         try:
@@ -67,6 +73,13 @@ class SubprocessHandle:
         return raw.decode(errors="replace") if raw else None
 
     async def stop(self, grace: float = 10.0) -> int | None:
+        try:
+            return await self._stop(grace)
+        finally:
+            if self._workdir is not None:
+                shutil.rmtree(self._workdir, ignore_errors=True)
+
+    async def _stop(self, grace: float) -> int | None:
         if self._proc.returncode is not None:
             return self._proc.returncode
         # Signal the *group*, not the process. vLLM spawns its own children
@@ -158,12 +171,22 @@ class SubprocessRuntime:
         env = {**self.base_env, **config.env}
         if self.owner:
             env[OWNER_VAR] = self.owner
-        proc = await asyncio.create_subprocess_exec(
-            *config.argv(port),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT,  # one ordered stream; interleaving matters
-            env=env,
-            # Its own session, so the whole tree can be signalled as a unit.
-            start_new_session=True,
-        )
-        return SubprocessHandle(proc)
+        # The engine reads its configuration from a file, as a person running it by hand
+        # would: vLLM's own loader then does the translation to flags (engine/config.py).
+        # One directory per engine, so two engines never share or race on a file.
+        workdir = Path(tempfile.mkdtemp(prefix="untwisted-engine-"))
+        config_file = workdir / "config.yaml"  # vLLM insists on the extension
+        config_file.write_text(config.render())
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *config.argv(port, config_file),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT,  # one ordered stream; interleaving matters
+                env=env,
+                # Its own session, so the whole tree can be signalled as a unit.
+                start_new_session=True,
+            )
+        except BaseException:
+            shutil.rmtree(workdir, ignore_errors=True)
+            raise
+        return SubprocessHandle(proc, workdir)

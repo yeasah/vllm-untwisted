@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from vllm_untwisted.engine import EngineConfig, EngineState, Supervisor
+from vllm_untwisted.engine.config import options_from_args
 from vllm_untwisted.manager import Manager
 from vllm_untwisted.store import Store
 from vllm_untwisted.store.db import DRAFT, KNOWN_GOOD, REGRESSED
@@ -15,7 +16,7 @@ FINGERPRINT = {"gpu_models": "TestCard", "pkg.vllm": "0.28.0"}
 
 
 def cfg(name="c", *extra: str) -> EngineConfig:
-    return EngineConfig(name=name, model="a-model", args=list(extra),
+    return EngineConfig(name=name, options={"model": "a-model", **options_from_args(list(extra))},
                         launcher=(sys.executable, FAKE))
 
 

@@ -29,7 +29,7 @@ import shlex
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from vllm_untwisted.engine.config import EngineConfig
+from vllm_untwisted.engine.config import EngineConfig, options_from_args
 
 #: A banner comment: a run of #s, used in these scripts to head a group.
 BANNER = re.compile(r"^#{4,}\s*(.*)$")
@@ -166,7 +166,11 @@ def parse_text(text: str, path: str | Path) -> ImportResult:
             body = body.removeprefix("export ").strip()
 
         try:
-            tokens = shlex.split(body)
+            # `comments=True` because sh ends a command at a word starting with `#`, and
+            # the scripts use exactly that to switch off a trailing flag in place --
+            # `... --enable-expert-parallel #--speculative-config '{...}'`. Without it the
+            # disabled flag is imported live, which is the opposite of what the script did.
+            tokens = shlex.split(body, comments=True)
         except ValueError:
             if commented:
                 comment = body  # an ordinary prose comment that happens to hold a quote
@@ -218,6 +222,12 @@ def parse_text(text: str, path: str | Path) -> ImportResult:
             result.warnings.append(
                 f"{path.name}:{lineno}: dropped --port; the supervisor assigns it")
 
+        try:
+            options = {"model": model, **options_from_args(args)}
+        except ValueError as exc:
+            result.warnings.append(f"{path.name}:{lineno}: not imported: {exc}")
+            continue
+
         name = _slug(comment, f"{path.stem}-{lineno}")
         while name in seen:
             name = f"{name}-{lineno}"
@@ -229,7 +239,7 @@ def parse_text(text: str, path: str | Path) -> ImportResult:
             f"from {path.name}:{lineno}",
         ]))
         result.configs.append(Imported(
-            config=EngineConfig(name=name, model=model, args=args, env=env),
+            config=EngineConfig(name=name, options=options, env=env),
             note=note, active=not commented, source=f"{path}:{lineno}",
         ))
         comment = ""

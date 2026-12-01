@@ -60,12 +60,13 @@ def test_export_round_trips_through_json(tmp_path, capsys):
     assert run(tmp_path / "other", "import-json", str(path)) == 0
 
 
-def test_show_prints_a_pasteable_command_line(tmp_path, capsys):
+def test_show_prints_a_vllm_config_file(tmp_path, capsys):
     run(tmp_path, "import-sh", script(tmp_path))
     capsys.readouterr()
     run(tmp_path, "show", "long-context")
     out = capsys.readouterr().out
-    assert "PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True vllm serve /ckpt/qwen" in out
+    assert "# env: PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True\n" in out
+    assert "model: /ckpt/qwen\n" in out
 
 
 def test_a_missing_reference_is_an_error_not_a_traceback(tmp_path, capsys):
@@ -100,7 +101,7 @@ def test_run_leaves_nothing_behind(tmp_path, capsys):
     from pathlib import Path as _Path
 
     fake = str(_Path(__file__).parent / "fake_engine.py")
-    doc = [{"name": "fake", "model": "m", "launcher": [_sys.executable, fake], "args": []}]
+    doc = [{"name": "fake", "options": {"model": "m"}, "launcher": [_sys.executable, fake]}]
     path = tmp_path / "c.json"
     path.write_text(_json.dumps(doc))
     run(tmp_path, "import-json", str(path))

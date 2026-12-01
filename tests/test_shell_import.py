@@ -67,7 +67,7 @@ def test_a_command_prefixed_with_assignments_is_not_a_bare_assignment(tmp_path):
     fp8 = r.configs[1]
     assert fp8.config.env["EXL3_RECONSTRUCT_THRESHOLD"] == "0"
     assert fp8.config.model == "/ckpt/qwen"
-    assert fp8.config.args == ["--kv-cache-dtype", "fp8"]
+    assert fp8.config.options == {"model": "/ckpt/qwen", "kv_cache_dtype": "fp8"}
 
 
 def test_a_command_prefix_overrides_a_file_export(tmp_path):
@@ -78,7 +78,8 @@ def test_a_command_prefix_overrides_a_file_export(tmp_path):
 
 def test_json_arguments_survive(tmp_path):
     r = parse(write(tmp_path))
-    assert r.configs[2].config.args[-1] == '{"kv_connector":"X","kv_role":"kv_both"}'
+    assert r.configs[2].config.option("kv_transfer_config") == {"kv_connector": "X",
+                                                               "kv_role": "kv_both"}
 
 
 def test_unset_is_reported_because_the_store_has_no_equivalent(tmp_path):
@@ -88,7 +89,7 @@ def test_unset_is_reported_because_the_store_has_no_equivalent(tmp_path):
 def test_a_pinned_port_is_dropped(tmp_path):
     script = "# named\nvllm serve /ckpt/q --port 8000 --max-num-seqs 1\n"
     r = parse(write(tmp_path, script))
-    assert "--port" not in r.configs[0].config.args
+    assert r.configs[0].config.option("port") is None
     assert any("dropped --port" in w for w in r.warnings)
 
 
@@ -145,3 +146,12 @@ def test_a_hub_id_is_still_left_alone_without_the_disk(tmp_path):
     r = parse_text("# named\nvllm serve turboderp/gemma-4-12B-it-exl3\n", "/elsewhere/x.sh")
     assert r.configs[0].config.model == "turboderp/gemma-4-12B-it-exl3"
     assert not r.warnings
+
+
+def test_a_flag_commented_out_mid_line_is_not_imported(tmp_path):
+    """sh ends a command at a word starting with `#`, and the scripts switch off a trailing
+    flag that way. Imported live, it reached vLLM as a stray argument."""
+    script = ("# named\nvllm serve /ckpt/q --enable-expert-parallel "
+              "#--speculative-config '{\"method\":\"mtp\"}'\n")
+    c = parse(write(tmp_path, script)).configs[0].config
+    assert c.options == {"model": "/ckpt/q", "enable_expert_parallel": True}

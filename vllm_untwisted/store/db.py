@@ -36,7 +36,8 @@ from pathlib import Path
 
 from vllm_untwisted.engine.config import EngineConfig
 
-SCHEMA_VERSION = 2
+#: 3: a configuration's document holds vLLM's config map (`options`), not an argv list.
+SCHEMA_VERSION = 3
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
