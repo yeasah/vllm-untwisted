@@ -551,6 +551,12 @@ record already mean by it.
 | **intent** | what someone wants: a base model and quant, which modes to expose, options (tools, reasoning, vision), what may be offloaded and how much host RAM it may take, minimum context and concurrency, idle policy | the user, or a configurator walking them through it |
 | **configuration** | a `vllm serve` invocation and its environment, fitted to one slot budget, with its runs | hand-written, or rendered from an intent by the fit tiers |
 
+The pre-defined part of the catalogue comes from a source shipped with the manager and
+partly maintained by hand, so its format is YAML with references by name -- what a
+person editing it can keep straight -- and opaque ids are assigned when it is loaded,
+the same split as a hand-written example against the stored form below. A seed with
+real data is at `vllm_untwisted/catalogue/models.yaml`.
+
 An intent renders to one configuration per slot budget it can fit; the existing
 provenance fields say which intent and which tier produced it. The configurator is the
 piece that takes requirements, the box and the catalogue and produces an intent -- it

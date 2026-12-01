@@ -265,7 +265,9 @@ a stated requirement rather than a hand-edited command line.
 **Candidate approach:** both as JSON documents in the existing store with opaque ids,
 the same way configurations are kept, with derived configurations recording the intent
 and slot they were rendered for. The store is the candidate because the provenance
-fields this needs already exist there. "Configuration" keeps its meaning -- a rendered
+fields this needs already exist there. The pre-defined catalogue is loaded from
+hand-managed YAML with references by name, ids assigned on load; a seed with real data
+is at `vllm_untwisted/catalogue/models.yaml`. "Configuration" keeps its meaning -- a rendered
 invocation. Intents state concurrency alongside context, and an intent's modes feed
 LoRA sizing into the render. See [docs/design.md](docs/design.md).
 

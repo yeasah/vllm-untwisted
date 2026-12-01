@@ -1,0 +1,162 @@
+# The pre-defined catalogue: what is known about each base model, before anyone states an intent.
+#
+# A seed, recorded 2026-12-01 from the hand-written mock that set out the catalogue / intent /
+# configuration split (docs/design.md, "Three layers"). Nothing loads it yet, and its shape is
+# whatever the loader settles on -- this is the data, kept so it is not re-derived.
+#
+# Hand-managed, which is why it is YAML and why references inside it are by name: a person editing
+# this file should not have to keep ids straight. Names are only unique within their model and
+# their kind (a LoRA and a mode may share one). Whatever loads this assigns the opaque ids the
+# store uses, and nothing outside this file may refer to an entry by its name here.
+#
+# Conventions:
+#   quants[].revisions   a regex that must match a repository revision (branch) *in full*;
+#                        omitted means the repository's default branch
+#   modes[]              a named bundle the router applies; every field optional. Sampling and
+#                        reasoning are defaults a client may override, the chat template is not
+#                        (docs/design.md, "The router applies modes")
+#   default_reasoning    the reasoning level a mode applies when the client asks for none
+#   chat_templates[].type
+#                        hf_repo: `repo`, plus `path` within it when the repo holds several
+#                        vllm: `path` within vLLM's own source tree
+
+models:
+- model: 'Qwen/Qwen3.8-27B'
+  tool_parser: qwen3_coder
+  reasoning_parser: qwen3
+  spec_models:
+  - # built-in draft heads
+    method: 'mtp'
+    num_speculative_tokens: 3
+  - model: 'z-lab/Qwen3.8-27B-DFlash2'
+    method: 'dflash'
+    num_speculative_tokens: 7
+  chat_templates:
+  - name: 'Qwen-Sharp-Chat-Templates'
+    type: 'hf_repo'
+    repo: 'peculiar-ragdoll/Qwen-Sharp-Chat-Templates'
+    descr: 'This is a drop-in fix for any Qwen3.5, 3.6, or 3.8 model, optimizing the models for knowledge work and coding.'
+  - name: 'Qwen-Fixed-Chat-Templates'
+    type: 'hf_repo'
+    repo: 'froggeric/Qwen-Fixed-Chat-Templates'
+    descr: 'Fixed jinja chat templates for Qwen 3.5, 3.6 & 3.8 (v22.5)'
+  loras:
+  - name: 'Velocity'
+    repo: 'joycx/Qwen3.8-27B-Velocity'
+  - name: 'Swift-1.5'
+    repo: 'nchapman/Qwen3.8-27B-Swift-1.5-LoRA'
+  - name: 'Heretic'
+    repo: 'nchapman/Qwen3.8-27B-Heretic-LoRA'
+  - name: 'think-pi-adapted'
+    repo: 'harness-hub/Qwen3.8-27B-think-pi-adapted'
+  - name: 'pi-adapted'
+    repo: 'harness-hub/Qwen3.8-27B-pi-adapted'
+  - name: 'hermes-adapted'
+    repo: 'harness-hub/Qwen3.8-27B-hermes-adapted'
+  - name: 'opencode-adapted'
+    repo: 'harness-hub/Qwen3.8-27B-opencode-adapted'
+  - name: 'super-adapter'
+    repo: 'harness-hub/Qwen3.8-27B-super-adapter'
+  sampling_configs:
+  - name: 'Thinking'
+    temperature: 1.0
+    top_p: 0.95
+    top_k: 20
+    min_p: 0.0
+    presence_penalty: 0.0
+    repetition_penalty: 1.0
+  - name: 'Instruct'
+    temperature: 0.7
+    top_p: 0.80
+    top_k: 20
+    min_p: 0.0
+    presence_penalty: 1.5
+    repetition_penalty: 1.0
+  modes:
+  - name: 'Velocity-Sharp'
+    chat_template: 'Qwen-Sharp-Chat-Templates'
+    lora: 'Velocity'
+    default_reasoning: 'xhigh'
+  - name: 'pi-adapted'
+    lora: 'pi-adapted'
+    sampling_config: 'Instruct'
+    default_reasoning: 'none'
+  - name: 'opencode-adapted'
+    lora: 'opencode-adapted'
+    sampling_config: 'Instruct'
+    default_reasoning: 'none'
+  - name: 'hermes-adapted'
+    lora: 'hermes-adapted'
+    sampling_config: 'Instruct'
+    default_reasoning: 'none'
+  quants:
+  - name: 'EXL3-yeasah'
+    repo: 'yeasah/Qwen3.8-27B-exl3'
+    revisions: '[0-9.]+bpw.*'
+  - name: 'EXL3-turboderp-plain'
+    repo: 'turboderp/Qwen3.8-27B-exl3'
+    revisions: '[0-9.]+bpw'
+  - name: 'EXL3-turboderp-SCP'
+    repo: 'turboderp/Qwen3.8-27B-exl3'
+    revisions: 'SCP_[0-9.]+bpw'
+  - name: 'EXL3-turboderp-SC-QV'
+    repo: 'turboderp/Qwen3.8-27B-exl3'
+    revisions: 'SC_[0-9.]+bpw_H[0-9]_V[0-9]'
+  - name: 'EXL3-turboderp-SC'
+    repo: 'turboderp/Qwen3.8-27B-exl3'
+    revisions: 'SC_[0-9.]+bpw_H[0-9]'
+  - name: 'FP8'
+    repo: 'Qwen/Qwen3.8-27B-FP8'
+  - name: 'NVFP4'
+    repo: 'nvidia/Qwen3.8-27B-NVFP4'
+
+- model: 'google/gemma-4-26B-A4B-it'
+  tool_parser: gemma4
+  reasoning_parser: gemma4
+  spec_models:
+  - model: 'google/gemma-4-26B-A4B-it-assistant'
+    num_speculative_tokens: 4
+  - model: 'z-lab/gemma-4-26B-A4B-it-DFlash'
+    method: 'dflash'
+    num_speculative_tokens: 15
+    attention_backend: 'flash_attn'
+  chat_templates:
+  - name: 'vLLM built-in'
+    type: 'vllm'
+    path: 'examples/tool_chat_template_gemma4.jinja'
+  - name: 'Think-Effort-Chat-Template'
+    type: 'hf_repo'
+    repo: 'Richter03/Gemma-4-26B-A4B-Think-Effort-Chat-Template'
+    path: 'gemma-4-it-chat_template_think_effort_config.jinja'
+  loras:
+  - name: 'Humanlike-Chat'
+    repo: 'Carchofa/Gemma-4-26B-A4B-Humanlike-Chat'
+  - name: 'Decision'
+    repo: 'bipul22/Gemma-4-26B-A4B-Decision-LoRA'
+  - name: 'Anthropos'
+    repo: 'SubMaroon/Anthropos-LoRA-v2-EXP'
+    path: 'l07'
+  sampling_configs:
+  - name: 'Anthropos'
+    temperature: 0.85
+    min_p: 0.05
+  modes:
+  - name: 'Anthropos'
+    sampling_config: 'Anthropos'
+    lora: 'Anthropos'
+  quants:
+  - name: 'FP8'
+    repo: 'RedHatAI/gemma-4-26B-A4B-it-FP8-dynamic'
+  - name: 'EXL3'
+    repo: 'turboderp/gemma-4-26B-A4B-it-exl3'
+    revisions: '.*bpw'
+  - name: 'NVFP4'
+    repo: 'nvidia/Gemma-4-26B-A4B-NVFP4'
+
+- model: 'LiquidAI/LFM3-1.7B'
+  tool_parser: qwen3_coder
+  reasoning_parser: qwen3
+  quants:
+  - name: 'EXL3'
+    repo: 'Trisert/LFM3-1.7B-exl3'
+    revisions: '.*bpw.*'
