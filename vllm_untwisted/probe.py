@@ -1,0 +1,114 @@
+"""What software an engine will run, asked of the engine's own interpreter.
+
+Run as a script under the engine's python, never imported into it. The manager and the
+engine live in separate environments (`docs/design.md`, "Two venvs, one container"), so
+what the manager can import says nothing about what the engine will run -- in the image
+the manager would not see vLLM at all. Standard library only, because it runs where
+untwisted is not installed, and run with `-I`, so neither the working directory nor this
+file's own directory can shadow what it imports.
+
+A package version is not an identity under an editable install, which is how all three
+forks are installed in development: the version is frozen at install time and stays put
+while the checkout under it moves, and the plugin's is a constant. So an editable
+package also reports the commit its source is at and a hash of its uncommitted changes.
+In the image nothing is editable, and the image's build manifest supplies the commits.
+
+Prints one JSON object of flat strings, the shape a fingerprint is stored in.
+
+    python -I probe.py '{"packages": [...], "manifest": "/path/or/null"}'
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import platform
+import subprocess
+import sys
+from importlib import metadata
+from pathlib import Path
+from urllib.parse import unquote, urlparse
+
+
+def _git(path: Path, *args: str) -> bytes | None:
+    try:
+        return subprocess.run(["git", "-C", str(path), *args], capture_output=True,
+                              check=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def source_identity(path: Path) -> dict[str, str]:
+    """The commit a source tree is at, and a short hash of its uncommitted changes.
+
+    The hash rather than a dirty flag, because two different sets of local edits are two
+    different engines, and those are exactly the runs most likely to disagree. Tracked
+    files only: a new file nothing has added yet is not seen.
+    """
+    head = _git(path, "rev-parse", "HEAD")
+    if head is None:
+        return {}
+    out = {"commit": head.decode().strip()}
+    diff = _git(path, "diff", "HEAD")
+    if diff:
+        out["dirty"] = hashlib.sha256(diff).hexdigest()[:12]
+    return out
+
+
+def _editable_source(dist: metadata.Distribution) -> Path | None:
+    raw = dist.read_text("direct_url.json")
+    if not raw:
+        return None
+    try:
+        info = json.loads(raw)
+    except ValueError:
+        return None
+    if not info.get("dir_info", {}).get("editable"):
+        return None
+    url = urlparse(info.get("url", ""))
+    return Path(unquote(url.path)) if url.scheme == "file" else None
+
+
+def packages(names: list[str]) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for name in names:
+        try:
+            dist = metadata.distribution(name)
+        except metadata.PackageNotFoundError:
+            continue
+        out[f"pkg.{name}"] = dist.version
+        source = _editable_source(dist)
+        if source is not None:
+            out |= {f"pkg.{name}.{k}": v for k, v in source_identity(source).items()}
+    return out
+
+
+def image(manifest: Path) -> dict[str, str]:
+    """The commits an image was built from, read from its build manifest.
+
+    The plugin's serve image writes it (`docker/serve/manifest.py` there), because its
+    build clones branch heads and nothing else records which commits it got.
+    """
+    try:
+        doc = json.loads(manifest.read_text())
+    except (OSError, ValueError):
+        return {}
+    out = {"image.built": doc.get("built"),
+           "image.plugin": (doc.get("plugin") or {}).get("commit")}
+    for path, sub in (doc.get("submodules") or {}).items():
+        out[f"image.{path}"] = sub.get("commit")
+    for name, repo in (doc.get("extra") or {}).items():
+        out[f"image.{name}"] = repo.get("commit")
+    return {k: v for k, v in out.items() if isinstance(v, str)}
+
+
+def main(argv: list[str]) -> None:
+    request = json.loads(argv[1])
+    out = {"python": platform.python_version()} | packages(request["packages"])
+    if request.get("manifest"):
+        out |= image(Path(request["manifest"]))
+    json.dump(out, sys.stdout)
+
+
+if __name__ == "__main__":
+    main(sys.argv)

@@ -953,6 +953,14 @@ container makes this nearly free, and it stops FastAPI/uvicorn/frontend dependen
 from perturbing an engine environment whose resolution is already delicate and gets
 re-litigated on every vLLM bump.
 
+**Development does not split them yet** -- untwisted runs from its checkout under the
+engine's own venv -- which is the same development-versus-deployment gap as the
+filesystem one below, and it already produced one accident: the run fingerprint read
+package versions in the manager's process, which would have seen no vLLM at all in the
+image. The fingerprint now asks the engine's interpreter (resolved from the launcher)
+through a stdlib-only probe, so nothing depends on the two sharing an environment, and
+splitting them in development is one more venv rather than a code change.
+
 ### Podman is the native path here, not an alternative
 
 The development box is CentOS Stream 10 with podman and `nvidia-ctk` installed and

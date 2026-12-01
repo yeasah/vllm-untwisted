@@ -51,9 +51,12 @@ class Manager:
     ) -> None:
         self.store = store
         self.supervisor = supervisor or Supervisor()
-        #: Collected once. It describes the box, which does not change between starts,
-        #: and shelling out to nvidia-smi on every launch would be noise.
-        self.fingerprint = fp.collect() if fingerprint is None else fingerprint
+        #: A fixed fingerprint, used verbatim in place of collecting one.
+        self._fixed_fingerprint = fingerprint
+        #: The box half, collected once: it does not change between starts, and shelling
+        #: out to nvidia-smi on every launch would be noise. The software half is probed
+        #: per start (see `start`).
+        self.box = fp.box() if fingerprint is None else {}
 
         # Engines carry the store they belong to, so an engine left behind by a manager
         # that died can be recognised later without a record of it surviving anywhere.
@@ -75,6 +78,13 @@ class Manager:
         if entry is None:
             raise KeyError(f"no configuration {ref!r}")
 
+        # Asked before the start, of the interpreter this config will launch under, and
+        # every time: the forks are editable in development and move under a manager
+        # that is still running, without their versions changing.
+        fingerprint = self._fixed_fingerprint
+        if fingerprint is None:
+            fingerprint = self.box | await fp.software(entry.config.launcher)
+
         record = await self.supervisor.start(entry.config)
         failure = record.failure
         run_id = self.store.record_run(
@@ -83,7 +93,7 @@ class Manager:
             # A snapshot: the scanner's dict keeps filling, and this is what was true
             # when the start resolved.
             facts=dict(record.facts),
-            fingerprint=self.fingerprint,
+            fingerprint=fingerprint,
             failure_kind=None if failure is None else str(failure.kind),
             failure_summary=None if failure is None else failure.summary,
             startup_seconds=record.startup_seconds,

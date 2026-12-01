@@ -15,23 +15,37 @@ count matter to both, driver to both, but the software stack matters far more he
 host CPU or PCIe width matter not at all. What transfers from that tool is its actual
 innovation, which is keeping the list explicit and checkable rather than remembered.
 
+It comes in two halves collected in two places. The box -- GPUs, driver, untwisted
+itself -- is the manager's to read, once. The software an engine runs is not: the engine
+has its own environment, so `probe.py` is run under the engine's interpreter on every
+start. Every start, because the forks are editable installs in development and change
+under a manager that is still running.
+
 Deliberately partial, and honest about it: `compile_state` belongs to the run rather
 than the box, and nothing here can see whether torch's own caches were warm.
 """
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
-import platform
+import shlex
 import shutil
 import subprocess
+from collections.abc import Sequence
 from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
 
-#: Packages whose version can change a measurement. The forks first, since those are the
-#: ones that move without a release.
-TRACKED_PACKAGES = ("vllm", "vllm-untwisted", "vllm-exl3-plugin", "vllm-gguf-plugin",
-                    "vllm-virtualkv-plugin", "exllamav3", "torch")
+from vllm_untwisted import probe
+
+#: Packages in the *engine's* environment whose version can change a measurement. The
+#: forks first, since those are the ones that move without a release.
+ENGINE_PACKAGES = ("vllm", "vllm-exl3-plugin", "vllm-gguf-plugin",
+                   "vllm-virtualkv-plugin", "exllamav3", "torch")
+
+#: Where the plugin's serve image records the commits it was built from.
+IMAGE_MANIFEST = "/usr/local/share/vllm-exl3-serve/manifest.json"
 
 
 def _gpus() -> dict[str, str]:
@@ -57,22 +71,91 @@ def _gpus() -> dict[str, str]:
     }
 
 
-def _packages() -> dict[str, str]:
+def _untwisted() -> dict[str, str]:
+    """untwisted's own identity. It does not run the engine, but it writes its arguments."""
     out: dict[str, str] = {}
-    for name in TRACKED_PACKAGES:
-        try:
-            out[name] = version(name)
-        except PackageNotFoundError:
-            continue
+    try:
+        out["untwisted"] = version("vllm-untwisted")
+    except PackageNotFoundError:
+        pass
+    # Run from a checkout in development, where the version says nothing; an installed
+    # copy is not in a repository and reports no commit.
+    out |= {f"untwisted.{k}": v
+            for k, v in probe.source_identity(Path(__file__).parent).items()}
     return out
 
 
-def collect() -> dict[str, str]:
-    """The box and the software on it, as flat strings."""
-    fp: dict[str, str] = {"python": platform.python_version()}
-    fp |= _gpus()
-    fp |= {f"pkg.{k}": v for k, v in _packages().items()}
-    return fp
+def box() -> dict[str, str]:
+    """The machine and the manager, as flat strings. Collected once per manager."""
+    return _gpus() | _untwisted()
+
+
+def engine_python(launcher: Sequence[str]) -> str | None:
+    """The interpreter a launcher will run under, so the probe asks the same environment.
+
+    Either the launcher is an interpreter itself, or it is a console script whose shebang
+    names one -- directly, through `env`, or through the `/bin/sh` trampoline pip writes
+    when the interpreter's path is too long for a shebang.
+    """
+    path = shutil.which(launcher[0]) if launcher else None
+    if path is None:
+        return None
+    if Path(path).name.startswith("python"):
+        return path
+    try:
+        with open(path, "rb") as f:
+            head = [f.readline().decode(errors="replace") for _ in range(2)]
+    except OSError:
+        return None
+    if not head[0].startswith("#!"):
+        return None
+    shebang = head[0][2:].split()
+    if not shebang:
+        return None
+    if Path(shebang[0]).name == "env" and len(shebang) > 1:
+        return shutil.which(shebang[1])
+    if Path(shebang[0]).name == "sh":
+        # The trampoline's second line: '''exec' /long/path/python "$0" "$@"
+        try:
+            words = shlex.split(head[1])
+        except ValueError:
+            return None
+        return words[1] if len(words) > 1 and words[0] == "exec" else None
+    return shebang[0]
+
+
+async def software(launcher: Sequence[str], packages: Sequence[str] = ENGINE_PACKAGES,
+                   manifest: str | None = IMAGE_MANIFEST,
+                   timeout: float = 30.0) -> dict[str, str]:
+    """What the engine a launcher starts will run, asked of its own interpreter.
+
+    Never raises: a start is not refused because its provenance could not be read. A
+    failure lands in `probe.error` instead, so the run says it is unattributed rather
+    than looking attributed to nothing.
+    """
+    python = engine_python(launcher)
+    if python is None:
+        return {"probe.error": f"no interpreter found for {launcher[0] if launcher else '?'}"}
+    request = json.dumps({"packages": list(packages), "manifest": manifest})
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            python, "-I", probe.__file__, request,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    except OSError as exc:
+        return {"probe.error": str(exc)}
+    try:
+        out, err = await asyncio.wait_for(proc.communicate(), timeout)
+    except TimeoutError:
+        proc.kill()
+        await proc.wait()
+        return {"probe.error": f"timed out after {timeout:g}s"}
+    if proc.returncode != 0:
+        lines = err.decode(errors="replace").strip().splitlines()
+        return {"probe.error": lines[-1] if lines else f"exit {proc.returncode}"}
+    try:
+        return json.loads(out)
+    except ValueError:
+        return {"probe.error": "unreadable output"}
 
 
 def digest(fingerprint: dict[str, str]) -> str:
