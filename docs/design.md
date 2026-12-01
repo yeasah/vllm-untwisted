@@ -403,7 +403,10 @@ named by catalogue id, which is what the router sends; an adapter is given to vL
 local path when cached (the only way to load one from a repo subfolder), and its rank --
 which vLLM fixes at start, 16 by default -- comes from the catalogue entry or the cached
 `adapter_config.json`, or the start is refused with the reason before anything is
-spawned. On real vLLM with the EXL3 plugin the same day, `qwen:pi-adapted` (Qwen3.8-27B
+spawned. `max_loras` is left alone: it is how many adapters one batch may mix, with
+buffers that scale with it times the rank, so it is the configuration's to choose and
+vLLM's default of one otherwise -- every adapter is still served. A configuration's own
+`max_lora_rank` is raised to what the adapters need, never lowered. On real vLLM with the EXL3 plugin the same day, `qwen:pi-adapted` (Qwen3.8-27B
 EXL3 3.00bpw with harness-hub's rank-32 adapter) answered without thinking under the
 mode's Instruct sampling, and plain `qwen` thought, as the base model does.
 
@@ -479,6 +482,13 @@ is said up front, not only on refusal: `/v1/models` gives a templated mode an `e
 field, and `untwisted intent` and `untwisted catalogue` mark it. On real vLLM the same day, one engine served `qwen:sharp`
 (Velocity adapter, the Sharp template fetched by convention and pinned, `xhigh`
 reasoning) and `qwen:pi` (pi-adapted, Instruct, no reasoning) side by side.
+
+`/v1/models` gives each intent the context length a harness would read from vLLM's own:
+its engine's figure while one runs (`auto` resolved, read from the engine at ready and
+recorded with the run), otherwise what the configuration pins or the last start resolved
+-- since a harness may well ask while nothing is up. Modes are listed with `parent` set to
+their handle, as vLLM lists a LoRA under its base model. A refusal that knows when a retry
+could work says so in words as well as in `Retry-After`, which few harnesses read.
 
 ### Who may call what
 

@@ -222,6 +222,8 @@ async def test_models_lists_each_mode_beside_its_handle(endpoint):
     ids = [m["id"] for m in data]
     assert ids == ["alpha", "alpha:quick", "alpha:deep", "alpha:plain"]
     assert data[1]["description"] == "fast and terse"
+    # Listed as vLLM lists a LoRA: under the model it runs on.
+    assert {m.get("parent") for m in data[1:]} == {"alpha"} and "parent" not in data[0]
 
 
 async def test_a_mode_names_its_lora_applies_its_defaults_and_is_answered_as_sent(
@@ -246,7 +248,9 @@ async def test_the_engine_is_started_with_every_modes_adapter(manager, endpoint,
     assert loaded == {str(cache / "models--org--fast-lora/snapshots/abc123"),
                       str(cache / "models--org--deep-lora/snapshots/abc123/l07")}
     assert config["enable_lora"] is True
-    assert (config["max_loras"], config["max_lora_rank"]) == (2, 32)
+    assert config["max_lora_rank"] == 32
+    # Per-batch concurrency, and costly: the configuration's to set, not ours.
+    assert "max_loras" not in config
 
 
 async def test_a_clients_own_sampling_is_kept(endpoint, events):
@@ -289,3 +293,13 @@ async def test_an_item_on_its_own_is_a_mode_like_any_other(manager, endpoint, st
     base = store.find_entry("model", "Org/Base")
     assert sent(events)["model"] == store.find_entry("lora", "Fast", base.id).id
     assert "temperature" not in sent(events)  # nothing but the adapter
+
+
+async def test_the_configurations_own_lora_sizing_is_kept(manager, endpoint, store):
+    """max_loras is the configuration's to choose; its max_lora_rank is raised to what the
+    adapters need but never lowered."""
+    base = store.get("base")
+    store.update(base.id, base.config.with_options(max_loras=3, max_lora_rank=64))
+    await endpoint.post("/v1/chat/completions", json=chat("alpha"))
+    config = handed(manager)
+    assert (config["max_loras"], config["max_lora_rank"]) == (3, 64)

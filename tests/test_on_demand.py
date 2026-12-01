@@ -127,8 +127,12 @@ async def test_a_busy_engine_is_not_switched_away_from(manager, endpoint):
     await endpoint.post("/v1/chat/completions", json=chat("alpha"))
     r = await endpoint.post("/v1/chat/completions", json=chat("beta"))
     assert r.status_code == 503 and r.json()["error"]["code"] == "engine_busy"
-    assert "'alpha'" in r.json()["error"]["message"]
-    assert 200 < int(r.headers["retry-after"]) <= 300
+    message = r.json()["error"]["message"]
+    assert "'alpha'" in message
+    wait = int(r.headers["retry-after"])
+    assert 200 < wait <= 300
+    # The message says the same thing in words, for a harness that does not read headers.
+    assert f"it will be in {wait // 60}m {wait % 60:02d}s" in message
     assert [e.intent.handle for e in manager.engines.values()] == ["alpha"]
 
 
@@ -149,6 +153,8 @@ async def test_an_engine_serving_a_request_is_never_switched_away_from(manager, 
     await asyncio.sleep(0.4)
     r = await endpoint.post("/v1/chat/completions", json=chat("beta"))
     assert r.status_code == 503 and r.json()["error"]["code"] == "engine_busy"
+    # In use, so its idle clock has not started: a floor, said as one.
+    assert "at least" in r.json()["error"]["message"]
     assert (await long).status_code == 200
 
 
@@ -208,3 +214,25 @@ async def test_zero_never_releases(app, manager, endpoint):
     await asyncio.sleep(0.2)
     assert await release_idle(app) == []
     assert len(manager.engines) == 1
+
+
+def listed(models: dict, model: str) -> dict:
+    return {m["id"]: m for m in models["data"]}[model]
+
+
+async def test_models_says_an_intents_context_running_or_not(manager, endpoint):
+    """While running, the engine's own figure -- `auto` resolved; stopped, the last start's,
+    since a harness may well read this while nothing is up."""
+    a = manager.store.get("a")
+    manager.store.update(a.id, a.config.with_options(max_model_len="auto"))
+    assert "max_model_len" not in listed((await endpoint.get("/v1/models")).json(), "alpha")
+    await endpoint.post("/v1/chat/completions", json=chat("alpha"))
+    assert listed((await endpoint.get("/v1/models")).json(), "alpha")["max_model_len"] == 172032
+    await manager.stop()
+    assert listed((await endpoint.get("/v1/models")).json(), "alpha")["max_model_len"] == 172032
+
+
+async def test_a_pinned_context_is_known_before_anything_has_run(manager, endpoint):
+    b = manager.store.get("b")
+    manager.store.update(b.id, b.config.with_options(max_model_len=8192))
+    assert listed((await endpoint.get("/v1/models")).json(), "beta")["max_model_len"] == 8192

@@ -22,6 +22,8 @@ import asyncio
 import contextlib
 import json
 import time
+
+import httpx
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
@@ -71,6 +73,8 @@ class Engine:
     last_active: float = field(default_factory=time.monotonic)
     #: Why the launch failed before anything was spawned, if it did.
     error: str | None = None
+    #: The context length in force, as the engine itself reports it -- `auto` resolved.
+    max_model_len: int | None = None
 
     @property
     def state(self) -> EngineState:
@@ -209,7 +213,8 @@ class Manager:
                 # whatever the client sent (`docs/design.md`, "Internal names never reach
                 # a client").
                 config = config.with_options(served_model_name=engine.id,
-                                             **self._adapters(engine.intent, engine.id),
+                                             **self._adapters(engine.intent, engine.id,
+                                                              config),
                                              **trust)
         except BaseException as exc:
             # Refused -- or cancelled -- before anything is spawned: say so, and free the
@@ -239,6 +244,11 @@ class Manager:
             self._forget(engine)
             raise
         failure = record.failure
+        facts = dict(record.facts)
+        if record.state is EngineState.READY:
+            engine.max_model_len = await self._context(engine)
+            if engine.max_model_len is not None:
+                facts["max_model_len"] = str(engine.max_model_len)
         self.store.record_run(
             engine.entry.id,
             run_id=engine.id,
@@ -246,7 +256,7 @@ class Manager:
             outcome=READY if record.state is EngineState.READY else FAILED,
             # A snapshot: the scanner's dict keeps filling, and this is what was true
             # when the start resolved.
-            facts=dict(record.facts),
+            facts=facts,
             fingerprint=fingerprint,
             failure_kind=None if failure is None else str(failure.kind),
             failure_summary=None if failure is None else failure.summary,
@@ -337,6 +347,22 @@ class Manager:
         return EngineConfig(name=config.name, options=config.options,
                             launcher=config.launcher, env=env)
 
+    async def _context(self, engine: Engine) -> int | None:
+        """The engine's own account of its context length, from its `/v1/models`. Asked
+        once, at ready: it is fixed for the engine's life, and `auto` is only resolved by
+        the engine. Recorded with the run, so it is known again while the engine is not."""
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                r = await client.get(f"http://127.0.0.1:{engine.record.port}/v1/models")
+            models = r.json()["data"]
+        except (httpx.HTTPError, ValueError, KeyError, TypeError):
+            return None
+        name = engine.id if engine.intent is not None else None
+        for model in models:
+            if (name is None or model.get("id") == name) and model.get("max_model_len"):
+                return int(model["max_model_len"])
+        return None
+
     async def _templates(self, intent: Intent, launcher) -> dict:
         """Have every template the intent's modes enforce in hand, fetching any not yet
         pinned; and if there are any, the option that lets the router send them.
@@ -358,7 +384,7 @@ class Manager:
                                         fetched.get("path"))
         return {"trust_request_chat_template": True} if needed else {}
 
-    def _adapters(self, intent: Intent, engine_id: str) -> dict:
+    def _adapters(self, intent: Intent, engine_id: str, config: EngineConfig) -> dict:
         """The LoRA options for an intent's engine: every adapter its modes use, under
         its catalogue id, which is the name the router sends (`adapters.py`)."""
         loras = []
@@ -370,6 +396,10 @@ class Manager:
         if not loras:
             return {}
         located = [adapters.locate(l.doc) for l in loras]
+        # Not `max_loras`: it is how many adapters one batch may mix, a concurrency knob
+        # whose buffers scale with it times the rank -- the configuration's to choose, and
+        # vLLM's default of one otherwise. Every adapter is still served; a batch simply
+        # runs one at a time. The rank is different: too small fails the load.
         return {
             "enable_lora": True,
             # JSON strings, not maps: vLLM's config loader turns list items into strings
@@ -377,8 +407,10 @@ class Manager:
             "lora_modules": [json.dumps({"name": l.id, "path": where.path,
                                          "base_model_name": engine_id})
                              for l, where in zip(loras, located)],
-            "max_loras": len(loras),
-            "max_lora_rank": adapters.slot_rank([where.rank for where in located]),
+            # Raised to what the adapters need, never lowered below what the configuration
+            # already reserves.
+            "max_lora_rank": adapters.slot_rank(
+                [where.rank for where in located] + [int(config.option("max_lora_rank") or 1)]),
         }
 
     def _name_in(self, slot_id: str) -> str:

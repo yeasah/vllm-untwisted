@@ -167,14 +167,18 @@ class Router:
         is the appliance's to arrange, not something a client should have to watch."""
         data = []
         for intent in self.store.intents():
+            context = self._context_of(intent)
+            sized = {"max_model_len": context} if context else {}
             data.append({"id": intent.handle, "object": "model", "created": 0,
-                         "owned_by": "untwisted",
+                         "owned_by": "untwisted", **sized,
                          **({"description": intent.description}
                             if intent.description else {})})
             for link in intent.modes:
                 mode = self.store.get_entry(link.mode_id)
+                # As vLLM lists a LoRA: under the model it runs on.
                 data.append({"id": f"{intent.handle}:{link.as_}", "object": "model",
-                             "created": 0, "owned_by": "untwisted",
+                             "created": 0, "owned_by": "untwisted", "parent": intent.handle,
+                             **sized,
                              **({"description": mode.description}
                                 if mode and mode.description else {}),
                              # Said up front, not only when a request is refused: a harness
@@ -182,6 +186,24 @@ class Router:
                              **({"endpoints": sorted(TEMPLATED)}
                                 if mode and mode.doc.get("chat_template") else {})})
         return JSONResponse({"object": "list", "data": data})
+
+    def _context_of(self, intent: Intent) -> int | None:
+        """An intent's context length: its engine's, while one runs; otherwise what its
+        configuration pins, or failing that -- `auto` -- what the last start resolved it to.
+        A harness reading this may well do so while nothing is running."""
+        engine = self.manager.engine_for(intent)
+        if engine is not None and engine.max_model_len:
+            return engine.max_model_len
+        entry = self.store.get(intent.configuration_id)
+        if entry is None:
+            return None
+        pinned = entry.config.option("max_model_len")
+        if isinstance(pinned, int):
+            return pinned
+        for run in self.store.runs(entry.id, limit=20):
+            if run.facts.get("max_model_len"):
+                return int(run.facts["max_model_len"])
+        return None
 
     async def relay(self, request: Request) -> Response:
         if (request.method, request.url.path) not in ALLOWED:
@@ -332,14 +354,19 @@ class Router:
                     break
             if chosen is None:
                 holders = self._holders(opts[0])
-                waits = [threshold - e.idle_for() if _idle(e) else threshold
-                         for e in holders]
+                # Exact for a holder idle now; for one serving or starting, its idle clock
+                # has not begun, so the whole window is a floor rather than an answer.
+                exact = all(_idle(e) for e in holders)
+                wait = max([threshold - e.idle_for() if _idle(e) else threshold
+                            for e in holders], default=0.0)
+                wait = max(1, math.ceil(wait))
                 names = ", ".join(sorted(_name(e) for e in holders))
+                when = (f"it will be in {_duration(wait)}" if exact
+                        else f"that is at least {_duration(wait)} away, since it is in use")
                 return openai_error(
                     503, f"{intent.handle!r} needs a slot in use by {names}, which has not "
-                    f"been idle long enough to switch", type_="server_error",
-                    code="engine_busy",
-                    headers={"Retry-After": str(max(1, math.ceil(max(waits, default=1))))})
+                    f"been idle long enough to switch; {when}", type_="server_error",
+                    code="engine_busy", headers={"Retry-After": str(wait)})
             for holder in self._holders(chosen):
                 await self._stop(holder.id)
         engine = self.manager.reserve(entry.id, slot=chosen.slot.id or None, intent=intent)
@@ -358,7 +385,8 @@ class Router:
             return _unavailable("several engines are running and no intent names which "
                                 "this request is for", "engine_ambiguous")
         if any(e.state is EngineState.STARTING for e in live):
-            return _unavailable("an engine is starting", "engine_starting", retry_after=5)
+            return _unavailable("an engine is starting; retry in a few seconds",
+                                "engine_starting", retry_after=5)
         return _unavailable("no engine is running", "engine_unavailable")
 
     async def _send(self, request: Request, target: Target, body: bytes,
@@ -415,6 +443,12 @@ def _switchable(engine: Engine, threshold: float) -> bool:
     and nothing for `threshold` seconds. A starting engine is never switchable -- someone
     is waiting for it."""
     return _idle(engine) and engine.idle_for() >= threshold
+
+
+def _duration(seconds: float) -> str:
+    seconds = int(math.ceil(seconds))
+    minutes, seconds = divmod(seconds, 60)
+    return f"{minutes}m {seconds:02d}s" if minutes else f"{seconds}s"
 
 
 def _name(engine: Engine) -> str:

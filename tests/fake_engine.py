@@ -47,6 +47,10 @@ BANNER = [
 
 
 EVENTS_FILE: str | None = None
+SERVED: str | None = None
+#: What `max_model_len: auto` resolves to here, standing in for vLLM's KV-sized answer.
+AUTO_LEN = 172032
+MAX_LEN = 4096
 
 
 def record(event: str) -> None:
@@ -60,7 +64,9 @@ class Engine(BaseHTTPRequestHandler):
         if self.path != "/health":
             record(f"request {self.path}")
         if self.path == "/v1/models":
-            self._json(200, {"object": "list", "data": [{"id": "a-model", "object": "model"}]})
+            # As vLLM reports it: the context actually in force, `auto` resolved.
+            self._json(200, {"object": "list", "data": [
+                {"id": SERVED or "a-model", "object": "model", "max_model_len": MAX_LEN}]})
             return
         self.send_response(200 if self.path == "/health" else 404)
         self.end_headers()
@@ -149,6 +155,8 @@ def main() -> int:
     ap.add_argument("--model")
     ap.add_argument("--port", type=int, required=True)
     ap.add_argument("--events-file")
+    ap.add_argument("--served-model-name")
+    ap.add_argument("--max-model-len")
     ap.add_argument("--spawn-unmarked-child", action="store_true",
                     help="a child the owner mark cannot be seen on, as vLLM's retitled "
                          "EngineCore and workers are")
@@ -203,8 +211,11 @@ def main() -> int:
             time.sleep(1)
 
     time.sleep(args.ready_delay)
-    global EVENTS_FILE
+    global EVENTS_FILE, SERVED, MAX_LEN
     EVENTS_FILE = args.events_file
+    SERVED = args.served_model_name
+    if args.max_model_len is not None:
+        MAX_LEN = AUTO_LEN if args.max_model_len == "auto" else int(args.max_model_len)
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Engine)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     print(f"INFO serving on {args.port}", flush=True)
