@@ -272,6 +272,21 @@ imported, so a later re-import can tell an update from a collision. Intents stat
 concurrency alongside context, and an intent's modes feed LoRA sizing into the render.
 See [docs/design.md](docs/design.md).
 
+## `system-knowledge` -- What the stack can and cannot do, as data
+
+Facts true of vLLM version x GPU architecture x attention backend x model architecture
+x quant format, as entries of selector, assertions and provenance. Unblocks rendering
+configurations that work rather than ones that merely parse, and explaining a refusal.
+
+**Candidate approach:** start where it already exists -- re-express lint's two rules as
+entries, with the interpreter evaluating selectors (AND of sets and ranges over the
+fingerprint's vocabulary plus model features) and a closed set of assertion kinds, facts
+advisory until observed. Seed from the recipes' prose; add an auditor that runs in the
+engine's environment like `probe.py` and extracts what vLLM declares about itself, with a
+version diff as its main output. Lint first is the candidate because it proves the format
+against facts already paid for, with a consumer that exists. See
+[docs/design.md](docs/design.md) ("System knowledge").
+
 ## `request-progress` -- Say what a long wait is waiting on
 
 A per-request progress event on the manager's stream -- engine start phase, prefill

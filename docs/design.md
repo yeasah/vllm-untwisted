@@ -673,6 +673,75 @@ intent renderer, which is appliance business by any measure. **Open**; see
 
 How every one of these objects is identified and referred to is the next section.
 
+## System knowledge: what is true of the stack
+
+Recorded 2026-12-01, as a layer to build toward rather than now. To recommend or render a
+configuration that works, something has to know facts like *in vLLM 0.34, architecture X
+supports only fp8 and bf16 KV caches*. Those are not about a model, so they are not the
+catalogue's, and not about this box, so they are not run evidence; they are true of a
+**stack** -- vLLM version, GPU architecture, attention backend, model architecture, quant
+format -- wherever it runs. The three kinds of knowledge then are:
+
+| kind | says | example |
+|---|---|---|
+| catalogue | what exists for a model, and what someone recommends | its quants, LoRAs, templates, modes |
+| system knowledge | what the stack can and cannot do | KV dtypes an architecture supports on a backend |
+| box and run evidence | what this machine did | fingerprints, runs, logscan facts |
+
+A renderer combines them -- intent, catalogue, system knowledge and box give candidate
+configurations, which the fit tiers measure. Lint is already a small hand-coded instance:
+its two rules are system facts written as Python, and become this layer's first consumer
+rather than a separate mechanism.
+
+**An entry is a selector, assertions, and provenance.**
+
+- **The selector's vocabulary is the fingerprint's.** A fact applies to the same
+  coordinates a measurement is taken on -- vLLM and plugin versions, GPU architecture,
+  driver -- so "does this fact hold here" and "is this result stale" are one comparison.
+  Beyond the fingerprint it needs the quant format and **model features** (MoE, multimodal
+  kind, heterogeneous head dimensions), read from `config.json` and the tensor manifest as
+  tier 0's survey tools already do.
+- **Some coordinates are derived, not given.** The attention backend is usually vLLM's
+  choice from the architecture, the card and the head dimensions -- the Gemma 4 recipe's
+  chain is heterogeneous head dimensions, so TRITON_ATTN forced, so KV dtypes limited. So
+  entries produce derived facts as well as consume them, and the interpreter evaluates to
+  a fixed point: model facts, then backend, then constraints. A small derivation graph,
+  deliberately not a general rules engine.
+- **Assertions come in a few kinds**, all visible in the recipes already: allowed values
+  (KV dtype in {fp8, bf16}), implications (vision enabled, so `max_num_batched_tokens` at
+  least 2496), forbidden combinations (`max_model_len: auto` with `max_num_seqs` above
+  one), required environment (`expandable_segments` for vision loads), and costs (KV bytes
+  per token). A closed set the interpreter understands is what keeps the rest data. **If it
+  changes with a vLLM bump, it is data; if it is how to reason about the data, it is
+  code.**
+- **Selectors start as AND of sets and ranges**, with OR as separate entries, which covers
+  every fact in the recipes; an expression language waits for a fact that cannot be said
+  that way -- the rule lint already follows, rules added when a trap costs someone
+  something.
+- **Provenance carries confidence**: *declared* (read from docs or source), *probed*
+  (extracted by an auditor), or *observed* (a run on these coordinates showed it), and when.
+  Observed outranks declared, and a run that succeeds with a combination a fact forbids
+  marks the fact stale rather than being ignored.
+
+**Much of it can be extracted rather than written.** An auditor in the shape of
+`probe.py` -- run in the engine's environment, no GPU -- can import the installed vLLM and
+read its argparse choices, its model registry, and its attention backends' own
+declarations of supported dtypes and head sizes. What needs hardware falls to tier-2
+launches. The most useful output is the **diff between versions**: "this bump changes
+these facts" is what is wanted before a vLLM upgrade.
+
+**Risks designed against from the start.**
+
+- **A stale fact refusing a configuration that works** is worse than a missing one, so
+  facts begin advisory -- lint warnings that say why -- and become hard constraints once
+  observed. A user can override one, with a reason, and the override is recorded.
+- **Opacity.** Every refusal or choice a renderer makes traces to the entries that made
+  it; "why can I not pick fp8" has an answer.
+- **Where it lives** repeats the recipe question: facts specific to EXL3 are arguably the
+  plugin's to own, facts about the stack the appliance's. The recipes are downstream here
+  too -- their prose is full of these facts -- and so are the natural seed, as the mock was
+  for the catalogue. See `TODO: system-knowledge`.
+
 ## Identity: ids for the machine, names for people, handles for clients
 
 Recorded 2026-12-01, before anything beyond configurations and runs is stored, because
