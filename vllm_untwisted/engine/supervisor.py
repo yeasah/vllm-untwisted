@@ -76,6 +76,10 @@ class Supervisor:
         self.record: EngineRecord | None = None
         self._handle: EngineHandle | None = None
         self._stopping = asyncio.Lock()
+        #: Called with each engine's handle the moment it is spawned -- before weight
+        #: loading, which is when an engine is hardest to kill and a crash of whatever is
+        #: watching it is most likely to leave it behind.
+        self.on_spawn: Callable[[EngineHandle], None] | None = None
         self._scanner = LogScanner()
         self._log: deque[str] = deque(maxlen=LOG_TAIL_LINES)
         self._pump: asyncio.Task[None] | None = None
@@ -135,6 +139,8 @@ class Supervisor:
 
         self._handle = await self.runtime.spawn(config, port)
         record.pid = self._handle.pid
+        if self.on_spawn is not None:
+            self.on_spawn(self._handle)
         self._pump = asyncio.create_task(self._pump_log(), name=f"log-{record.id}")
 
         try:

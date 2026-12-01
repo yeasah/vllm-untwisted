@@ -68,10 +68,27 @@ class Manager:
         # Reclaim before anything else. A previous manager that was killed rather than
         # stopped left its engine running and holding the GPU, and the next start would
         # otherwise fail in a way that reads as a memory regression.
-        self.reclaimed_orphans = [] if not reap_orphans else orphans.reap(self.owner)
+        self.reclaimed_orphans = [] if not reap_orphans else [
+            *orphans.reap(self.owner),
+            *orphans.reap_recorded(store.sessions(), forget=store.forget_session)]
+
+        # Every engine's session goes into the store as it is spawned, and comes out when
+        # it is gone -- so a manager that dies in between leaves the next one a record.
+        self._session = None
+        self.supervisor.on_spawn = self._spawned
 
         self._run_id: str | None = None
         self._entry: ConfigEntry | None = None
+
+    def _spawned(self, handle) -> None:
+        self._session = handle.session
+        if self._session is not None:
+            self.store.record_session(self._session)
+
+    def _forget_session(self) -> None:
+        if self._session is not None:
+            self.store.forget_session(self._session)
+            self._session = None
 
     async def start(self, ref: str) -> Started:
         entry = self.store.get(ref)
@@ -100,6 +117,8 @@ class Manager:
             compile_state=self.supervisor.compile_state,
         )
         self._run_id, self._entry = run_id, entry
+        if record.state is not EngineState.READY:
+            self._forget_session()  # a failed start is reaped before it returns
         return Started(entry=entry, record=record, run_id=run_id)
 
     async def stop(self) -> None:
@@ -125,6 +144,7 @@ class Manager:
                     self._run_id, outcome=DIED, failure_kind=str(failure.kind),
                     failure_summary=failure.summary)
         self._run_id, self._entry = None, None
+        self._forget_session()
 
     @property
     def running(self) -> ConfigEntry | None:

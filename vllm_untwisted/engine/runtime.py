@@ -14,6 +14,7 @@ the manager be the thing that notices.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import shutil
 import signal
@@ -21,6 +22,7 @@ import tempfile
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
+from vllm_untwisted.engine import session
 from vllm_untwisted.engine.config import EngineConfig
 from vllm_untwisted.engine.orphans import OWNER_VAR
 
@@ -45,6 +47,10 @@ class EngineHandle(Protocol):
         """Insist now, without waiting out the grace. Synchronous and safe to call from a
         signal handler, since that is where an impatient second interrupt arrives."""
 
+    @property
+    def session(self) -> session.Recorded | None:
+        """The session the engine runs in, for recording against a later crash."""
+
 
 class EngineRuntime(Protocol):
     async def spawn(self, config: EngineConfig, port: int) -> EngineHandle: ...
@@ -62,6 +68,10 @@ class SubprocessHandle:
             self._pgid: int | None = os.getpgid(proc.pid)
         except ProcessLookupError:
             self._pgid = None
+        #: The engine's session, which is what actually holds all of it: spawned with
+        #: `start_new_session`, so the session id is the engine's pid, and it outlasts
+        #: retitled processes, `setpgrp`, and the leader's own death (`session.py`).
+        self.session = session.Recorded.of(proc.pid)
 
     @property
     def pid(self) -> int | None:
@@ -85,6 +95,13 @@ class SubprocessHandle:
 
     async def _stop(self, grace: float) -> int | None:
         if self._proc.returncode is not None:
+            # The leader is gone, but that is not the engine gone: an API server that dies
+            # during weight loading leaves EngineCore and the workers loading, holding the
+            # GPUs. Whatever is left of the session is cleared exactly as it would be
+            # behind a leader that went politely.
+            if self._anything_left():
+                self._signal_group(signal.SIGTERM)
+                await self._drain_group(grace)
             return self._proc.returncode
         # Signal the *group*, not the process. vLLM spawns its own children
         # (EngineCore among them); terminating only the parent orphans them still
@@ -103,15 +120,9 @@ class SubprocessHandle:
         return code
 
     async def _drain_group(self, grace: float) -> None:
-        if self._pgid is None:
-            return
         deadline = asyncio.get_running_loop().time() + grace
         escalated = False
-        while True:
-            try:
-                os.killpg(self._pgid, 0)  # signal 0 only probes
-            except (ProcessLookupError, PermissionError):
-                return
+        while self._anything_left():
             now = asyncio.get_running_loop().time()
             if now >= deadline:
                 return
@@ -120,19 +131,33 @@ class SubprocessHandle:
                 escalated = True
             await asyncio.sleep(0.05)
 
+    def _anything_left(self) -> bool:
+        if self.session is not None and session.members(
+                self.session.sid, started_since=self.session.leader_start):
+            return True
+        if self._pgid is not None:
+            try:
+                os.killpg(self._pgid, 0)  # signal 0 only probes
+                return True
+            except (ProcessLookupError, PermissionError):
+                pass
+        return False
+
     def kill(self) -> None:
-        if self._proc.returncode is None:
-            self._signal_group(signal.SIGKILL)
+        # Not conditional on the leader: it may be the one part already gone.
+        self._signal_group(signal.SIGKILL)
 
     def _signal_group(self, sig: int) -> None:
-        try:
-            os.killpg(os.getpgid(self._proc.pid), sig)
-        except (ProcessLookupError, PermissionError):
-            # Already gone, or not ours to signal. Fall back to the process itself.
-            try:
+        """The group, then everything else in the session -- whatever has left the group
+        (`setpgrp`) or outlived the leader the group was found through."""
+        if self._pgid is not None:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(self._pgid, sig)
+        if self.session is not None:
+            session.signal_all(self.session.sid, sig, started_since=self.session.leader_start)
+        if self._proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
                 self._proc.send_signal(sig)
-            except ProcessLookupError:
-                pass
 
 
 #: Namespaces the engine stack reads as *configuration*. Anything here that untwisted did

@@ -149,6 +149,12 @@ def main() -> int:
     ap.add_argument("--model")
     ap.add_argument("--port", type=int, required=True)
     ap.add_argument("--events-file")
+    ap.add_argument("--spawn-unmarked-child", action="store_true",
+                    help="a child the owner mark cannot be seen on, as vLLM's retitled "
+                         "EngineCore and workers are")
+    ap.add_argument("--spawn-child-own-group", action="store_true",
+                    help="a child that leaves the process group, as a data-parallel "
+                         "server does with setpgrp")
     ap.add_argument("--ignore-sigterm", action="store_true",
                     help="take the stop's whole grace period, as a slow vLLM exit does")
     ap.add_argument("--ready-delay", type=float, default=0.0)
@@ -175,6 +181,16 @@ def main() -> int:
         # the parent would strand it, still holding its resources.
         subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)"])
         print("INFO spawned EngineCore child", flush=True)
+
+    if args.spawn_unmarked_child:
+        env = {k: v for k, v in os.environ.items() if k != "UNTWISTED_ENGINE_OWNER"}
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)"],
+                                 env=env)
+        print(f"INFO spawned unmarked child pid {child.pid}", flush=True)
+    if args.spawn_child_own_group:
+        child = subprocess.Popen([sys.executable, "-c",
+                                  "import os, time; os.setpgrp(); time.sleep(300)"])
+        print(f"INFO spawned own-group child pid {child.pid}", flush=True)
 
     if args.emit_oom:
         print("ERROR torch.cuda.OutOfMemoryError: CUDA out of memory. Tried to "

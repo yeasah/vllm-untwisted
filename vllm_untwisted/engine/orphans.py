@@ -31,8 +31,11 @@ from __future__ import annotations
 
 import os
 import signal
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+
+from vllm_untwisted.engine import session
 
 #: Set in every engine's environment. Its value is the owning manager's store.
 OWNER_VAR = "UNTWISTED_ENGINE_OWNER"
@@ -101,6 +104,9 @@ def reap(owner: str, dry_run: bool = False) -> list[Orphan]:
     reclaimed: list[Orphan] = []
     for orphan in find(owner):
         if not dry_run:
+            # The whole session, not only the group: what has left the group, or is the
+            # only part of the engine still running, is still in it (`session.py`).
+            sid = (session.stat(orphan.pid) or session.Stat(0, 0, 0, 0, "", 0)).sid
             try:
                 os.killpg(os.getpgid(orphan.pid), signal.SIGKILL)
             except (ProcessLookupError, PermissionError):
@@ -108,5 +114,28 @@ def reap(owner: str, dry_run: bool = False) -> list[Orphan]:
                     os.kill(orphan.pid, signal.SIGKILL)
                 except (ProcessLookupError, PermissionError):
                     continue
+            if sid:
+                session.signal_all(sid, signal.SIGKILL)
         reclaimed.append(orphan)
+    return reclaimed
+
+
+def reap_recorded(records: list[session.Recorded],
+                  forget: Callable[[session.Recorded], None]) -> list[Orphan]:
+    """Reap engine sessions a manager wrote down and never got to remove.
+
+    The mark-based `reap` finds an engine only through a process that can still be seen to
+    carry the mark -- and the processes holding the GPUs are retitled, which hides it. A
+    recorded session needs nothing from the processes: what is left in it is the engine.
+    The same rule applies as for the mark: a leader whose manager is alive is supervised,
+    and left alone.
+    """
+    reclaimed: list[Orphan] = []
+    for rec in records:
+        if rec.leader_supervised():
+            continue
+        for pid in session.kill(rec):
+            reclaimed.append(Orphan(pid, f"session {rec.sid}",
+                                    _read(str(pid), "cmdline").replace("\0", " ")))
+        forget(rec)
     return reclaimed

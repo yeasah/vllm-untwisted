@@ -35,6 +35,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from vllm_untwisted.engine.config import EngineConfig
+from vllm_untwisted.engine.session import Recorded
 
 #: 3: a configuration's document holds vLLM's config map (`options`), not an argv list.
 SCHEMA_VERSION = 3
@@ -74,6 +75,16 @@ CREATE TABLE IF NOT EXISTS runs (
 );
 CREATE INDEX IF NOT EXISTS runs_by_config ON runs (config_id, started_at DESC);
 CREATE INDEX IF NOT EXISTS runs_by_outcome ON runs (config_id, outcome);
+-- Engines that may still be running, written down the moment each is spawned and removed
+-- once it is stopped. What a manager starting after a crash reaps by, because nothing in
+-- a running engine can be relied on to identify it from outside (engine/session.py).
+CREATE TABLE IF NOT EXISTS engine_sessions (
+    sid          INTEGER NOT NULL,
+    leader_start INTEGER NOT NULL,
+    boot         TEXT NOT NULL,
+    recorded_at  TEXT NOT NULL,
+    PRIMARY KEY (sid, leader_start, boot)
+);
 """
 
 #: A configuration that has never started successfully. Most of the cure for the rot the
@@ -316,6 +327,25 @@ class Store:
             "SELECT * FROM runs WHERE config_id = ? ORDER BY started_at DESC, rowid DESC"
             " LIMIT ?", (entry.id, limit)).fetchall()
         return [self._run(r) for r in rows]
+
+    # -- engine sessions ----------------------------------------------------------
+
+    @_locked
+    def record_session(self, rec: Recorded) -> None:
+        self.db.execute("INSERT OR IGNORE INTO engine_sessions VALUES (?,?,?,?)",
+                        (rec.sid, rec.leader_start, rec.boot, _now()))
+        self.db.commit()
+
+    @_locked
+    def forget_session(self, rec: Recorded) -> None:
+        self.db.execute("DELETE FROM engine_sessions WHERE sid = ? AND leader_start = ?"
+                        " AND boot = ?", (rec.sid, rec.leader_start, rec.boot))
+        self.db.commit()
+
+    @_locked
+    def sessions(self) -> list[Recorded]:
+        return [Recorded(r["sid"], r["leader_start"], r["boot"])
+                for r in self.db.execute("SELECT * FROM engine_sessions").fetchall()]
 
     # -- internals --------------------------------------------------------------
 

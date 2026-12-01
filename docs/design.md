@@ -992,6 +992,48 @@ Reclaimed orphans are reported rather than quietly killed, for the same reason r
 shared memory is: an engine that outlived its manager means the manager died badly, and
 that is worth knowing when the next thing goes wrong.
 
+### The mark cannot be seen where it matters; an engine is its session
+
+Checked against real vLLM on 2026-12-01 -- a TP=2 engine (Qwen3.8-27B EXL3 6.00bpw,
+both 16 GiB cards) stopped half a second into weight loading -- and the mark above turned
+out to be the wrong handle:
+
+- **The processes holding the GPUs do not visibly carry it.** vLLM retitles EngineCore and
+  its workers (`VLLM::EngineCore`, `VLLM::Worker_TP0`) with setproctitle, which overwrites
+  the memory `/proc/<pid>/environ` is read from. The mark is in their environment; nothing
+  outside can see it. Only the API server and a multiprocessing resource tracker show it.
+- **Killing the API server does not stop the rest.** With the API server SIGKILLed
+  mid-load, EngineCore and both workers carried on loading, reparented to init, for as
+  long as they were watched (20 s) -- the experience of watching workers keep printing
+  progress after the server has been killed. Their own signal handlers explain why polite
+  signals do little then: a worker raises `SystemExit` once, from a handler Python runs only
+  between bytecodes, and loading lives in long native calls; EngineCore only sets a flag
+  until it has finished constructing.
+- The reaper did catch that case -- but only through the resource tracker, a helper vLLM
+  is not obliged to start, whose group happened to hold everything.
+
+So an engine is identified by its **session**: spawned as a session leader, everything it
+starts stays in that session through retitling, `setpgrp` (which data-parallel servers
+call), and the leader's death; only an explicit `setsid` leaves, and vLLM does not call
+it. A stop signals the group and every process in the session, and is not finished while
+anything live remains in it -- including when the leader is already gone, which used to
+end a stop immediately and leave the rest running. Each session is **recorded in the store
+when it is spawned** (with the leader's start time and the boot id, so a reused pid is
+never mistaken for it) and removed once it is gone, and a manager starting up reaps
+recorded sessions whose leader is unsupervised. The mark-based reaper stays, now killing
+by session, as a second net.
+
+Against the same real engine afterwards: a supervised stop mid-load cleared all five
+processes in 5.6 s (SIGTERM ignored by the loading workers, SIGKILL at half the grace);
+with the API server killed first, the stop cleared the survivors in 2.2 s; and with every
+visibly marked process killed and the manager abandoned, a new manager reclaimed EngineCore
+and both workers from the recorded session -- the state in which the reaper had nothing
+left to find. `tests/test_sessions.py` plays each shape with the fake engine.
+
+One consequence worth noting rather than acting on yet: during weight loading the polite
+half of a stop is spent waiting for processes that will not listen. Stopping straight to
+SIGKILL when the log says loading is in progress would save most of those 5 s.
+
 ### Every signal takes the engine with it, and none waits for ever
 
 Reaping orphans is the backstop for a manager that is killed. A manager that is merely
