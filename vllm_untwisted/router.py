@@ -41,10 +41,10 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 from starlette.types import Receive, Scope, Send
 
-from vllm_untwisted import placement
+from vllm_untwisted import modes, placement
 from vllm_untwisted.engine import EngineState
 from vllm_untwisted.manager import Engine, Manager
-from vllm_untwisted.store import Intent
+from vllm_untwisted.store import CatalogueEntry, Intent
 
 log = logging.getLogger(__name__)
 
@@ -117,6 +117,8 @@ class Target:
     #: (what the engine calls the model, what the client called it). Requests are
     #: rewritten to the first and responses back to the second, so neither name crosses.
     rename: tuple[str, str] | None = None
+    #: The mode the client named, whose defaults apply.
+    mode: CatalogueEntry | None = None
 
 
 class Router:
@@ -145,6 +147,9 @@ class Router:
         task = asyncio.ensure_future(self.manager.launch(engine))
         self._launches.add(task)
         task.add_done_callback(self._launches.discard)
+        # A failed launch is reported by the engine's state to whoever is waiting on it;
+        # retrieved here so it is not also reported as an exception nobody looked at.
+        task.add_done_callback(lambda t: t.cancelled() or t.exception())
         return task
 
     async def health(self, request: Request) -> Response:
@@ -156,10 +161,19 @@ class Router:
     def models(self) -> Response:
         """What a client may ask for: every intent's handle, running or not. Availability
         is the appliance's to arrange, not something a client should have to watch."""
-        return JSONResponse({"object": "list", "data": [
-            {"id": i.handle, "object": "model", "created": 0, "owned_by": "untwisted",
-             **({"description": i.description} if i.description else {})}
-            for i in self.store.intents()]})
+        data = []
+        for intent in self.store.intents():
+            data.append({"id": intent.handle, "object": "model", "created": 0,
+                         "owned_by": "untwisted",
+                         **({"description": intent.description}
+                            if intent.description else {})})
+            for link in intent.modes:
+                mode = self.store.get_entry(link.mode_id)
+                data.append({"id": f"{intent.handle}:{link.as_}", "object": "model",
+                             "created": 0, "owned_by": "untwisted",
+                             **({"description": mode.description}
+                                if mode and mode.description else {})})
+        return JSONResponse({"object": "list", "data": data})
 
     async def relay(self, request: Request) -> Response:
         if (request.method, request.url.path) not in ALLOWED:
@@ -180,15 +194,18 @@ class Router:
         target = await self.route(request, doc)
         if isinstance(target, Response):
             return target
+        applied: list[str] = []
         if request.method == "POST":
             if target.rename is not None:
                 doc["model"] = target.rename[0]
+            if target.mode is not None:
+                applied = self._apply(target.mode, doc, request.url.path)
             body = json.dumps(doc, ensure_ascii=False).encode()
         engine = target.engine
         if engine is not None:
             engine.in_flight += 1
         try:
-            return await self._send(request, target, body, scrubbed)
+            return await self._send(request, target, body, scrubbed, applied)
         except BaseException:
             _finished(engine)
             raise
@@ -209,11 +226,27 @@ class Router:
         if found.via == "retired":
             return _not_found(f"the model {model!r} has been renamed to "
                               f"{found.intent.handle!r}")
+        mode = None
+        if found.mode is not None:
+            mode = self.store.get_entry(found.mode.mode_id)
+            if mode is None:
+                return _not_found(f"the mode in {model!r} no longer exists")
         engine = await self._engine_for(found.intent, request)
         if isinstance(engine, Response):
             return engine
+        # A mode with a LoRA names the adapter, which the engine was started with under
+        # its catalogue id; otherwise the base model, served under the engine's id.
+        internal = mode.doc["lora"] if mode is not None and mode.doc.get("lora") else engine.id
         return Target(f"http://127.0.0.1:{engine.record.port}", engine,
-                      rename=(engine.id, model))
+                      rename=(internal, model), mode=mode)
+
+    def _apply(self, mode: CatalogueEntry, doc: dict, path: str) -> list[str]:
+        sampling = None
+        if mode.doc.get("sampling"):
+            entry = self.store.get_entry(mode.doc["sampling"])
+            sampling = entry.doc if entry is not None else None
+        return modes.apply(doc, path, sampling=sampling,
+                           reasoning=mode.doc.get("default_reasoning"))
 
     async def _engine_for(self, intent: Intent, request: Request) -> Engine | Response:
         async with self._deciding:
@@ -240,7 +273,7 @@ class Router:
                 return Response(status_code=499)
         if engine.state is not EngineState.READY or engine.record is None:
             failure = engine.record.failure if engine.record else None
-            why = failure.summary if failure else str(engine.state)
+            why = engine.error or (failure.summary if failure else str(engine.state))
             return openai_error(503, f"{intent.handle!r} did not start: {why}",
                                 type_="server_error", code="engine_failed")
         return engine
@@ -301,7 +334,7 @@ class Router:
         return _unavailable("no engine is running", "engine_unavailable")
 
     async def _send(self, request: Request, target: Target, body: bytes,
-                    scrubbed: list[str]) -> Response:
+                    scrubbed: list[str], applied: list[str]) -> Response:
         engine = target.engine
         headers = [(k, v) for k, v in request.headers.items()
                    if k.lower() not in HOP_BY_HOP]
@@ -336,7 +369,7 @@ class Router:
             return openai_error(503, f"the engine did not answer: {exc}",
                                 type_="server_error", code="engine_unavailable")
         return _Relayed(upstream, client, scrubbed, rename=target.rename,
-                        done=lambda: _finished(engine))
+                        applied=applied, done=lambda: _finished(engine))
 
 
 def _finished(engine: Engine | None) -> None:
@@ -403,6 +436,7 @@ class _Relayed(Response):
 
     def __init__(self, upstream: httpx.Response, client: httpx.AsyncClient,
                  scrubbed: list[str], *, rename: tuple[str, str] | None = None,
+                 applied: list[str] = (),
                  done: Callable[[], None] = lambda: None) -> None:
         self.upstream = upstream
         self.client = client
@@ -418,6 +452,10 @@ class _Relayed(Response):
             # was not used, rather than wondering why the output ignores it.
             self.raw_headers.append((b"x-untwisted-scrubbed",
                                      ",".join(scrubbed).encode("latin-1")))
+        if applied:
+            # Likewise what the mode filled in, so a surprising temperature has a source.
+            self.raw_headers.append((b"x-untwisted-applied",
+                                     ",".join(applied).encode("latin-1")))
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         async def body(chunk: bytes) -> None:

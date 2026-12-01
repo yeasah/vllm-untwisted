@@ -206,6 +206,16 @@ class Slot:
 
 
 @dataclass(frozen=True, slots=True)
+class ModeLink:
+    """A mode an intent exposes, and the part of the client's model that names it -- kept
+    here, not read from the catalogue, so a catalogue rename never changes what a client
+    sends (`docs/design.md`, "Client handles are the contract")."""
+    mode_id: str
+    #: The text after the colon in `handle:mode`.
+    as_: str
+
+
+@dataclass(frozen=True, slots=True)
 class Intent:
     id: str
     name: str
@@ -217,6 +227,12 @@ class Intent:
     #: 0 to never release.
     idle_release_minutes: float | None
     origin: str
+    #: The catalogue's base model this runs, which its modes must belong to.
+    model_id: str | None = None
+    modes: tuple[ModeLink, ...] = ()
+
+    def mode(self, part: str) -> ModeLink | None:
+        return next((m for m in self.modes if m.as_ == part), None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -239,6 +255,8 @@ class Resolved:
     refusal can name what replaced it."""
     intent: Intent
     via: str  # "handle", "alias", or "retired"
+    #: The mode named after the colon, if any.
+    mode: ModeLink | None = None
 
 
 #: Box-wide policy and its defaults. `on_demand`: start an intent's engine when a request
@@ -509,10 +527,13 @@ class Store:
     def add_intent(self, name: str, handle: str, configuration: str, *,
                    description: str | None = None,
                    idle_release_minutes: float | None = None,
+                   model: str | None = None,
+                   modes: list[tuple[str, str | None]] | None = None,
                    origin: str = "authored") -> str:
         ids.check_name(name)
         ids.check_handle(handle)
         config = self._require(configuration)
+        model_id, links = self._modes(model, modes or [])
         iid = ids.mint(ids.INTENT)
         now = _now()
         self._claim_handle(handle)
@@ -521,7 +542,9 @@ class Store:
                 "INSERT INTO intents VALUES (?,?,?,?,?,?,?,?,?)",
                 (iid, name, handle, ids.handle_key(handle), description,
                  json.dumps({"configuration": config.id,
-                             "idle_release_minutes": idle_release_minutes}),
+                             "idle_release_minutes": idle_release_minutes,
+                             "model": model_id,
+                             "modes": [{"mode": m.mode_id, "as": m.as_} for m in links]}),
                  origin, now, now))
         except sqlite3.IntegrityError as exc:
             self.db.rollback()
@@ -543,11 +566,21 @@ class Store:
     def update_intent(self, ref: str, *, name: str | None = None,
                       description: str | None = None, configuration: str | None = None,
                       idle_release_minutes: float | None = None,
-                      clear_idle_release: bool = False) -> None:
-        """Everything but the handle, which changes only through `change_handle`."""
+                      clear_idle_release: bool = False,
+                      model: str | None = None,
+                      modes: list[tuple[str, str | None]] | None = None) -> None:
+        """Everything but the handle, which changes only through `change_handle`. Modes,
+        when given, replace the intent's; a new base model needs its modes to match."""
         intent = self._require_intent(ref)
         doc = {"configuration": intent.configuration_id,
-               "idle_release_minutes": intent.idle_release_minutes}
+               "idle_release_minutes": intent.idle_release_minutes,
+               "model": intent.model_id,
+               "modes": [{"mode": m.mode_id, "as": m.as_} for m in intent.modes]}
+        if model is not None or modes is not None:
+            keep = [(m.mode_id, m.as_) for m in intent.modes] if modes is None else modes
+            model_id, links = self._modes(model or intent.model_id, keep)
+            doc["model"] = model_id
+            doc["modes"] = [{"mode": m.mode_id, "as": m.as_} for m in links]
         if configuration is not None:
             doc["configuration"] = self._require(configuration).id
         if idle_release_minutes is not None or clear_idle_release:
@@ -607,17 +640,50 @@ class Store:
 
     @_locked
     def resolve(self, model: str) -> Resolved | None:
-        """What a client's model names. Handles only: never an id, never a name."""
-        row = self.db.execute("SELECT * FROM intents WHERE handle = ?", (model,)).fetchone()
+        """What a client's model names: `handle` or `handle:mode`. Handles only -- never
+        an id, never a name -- and a mode only one the intent exposes."""
+        handle, colon, part = model.partition(":")
+        found = self._resolve_handle(handle)
+        if found is None or not colon:
+            return found
+        link = found.intent.mode(part)
+        return None if link is None else Resolved(found.intent, found.via, link)
+
+    def _resolve_handle(self, handle: str) -> Resolved | None:
+        row = self.db.execute("SELECT * FROM intents WHERE handle = ?", (handle,)).fetchone()
         if row is not None:
             return Resolved(self._intent(row), "handle")
         former = self.db.execute("SELECT * FROM former_handles WHERE handle = ?",
-                                 (model,)).fetchone()
+                                 (handle,)).fetchone()
         if former is not None:
             intent = self.get_intent(former["intent_id"])
             if intent is not None:
                 return Resolved(intent, "alias" if former["kind"] == "alias" else "retired")
         return None
+
+    def _modes(self, model: str | None,
+               modes: list[tuple[str, str | None]]) -> tuple[str | None, list[ModeLink]]:
+        """Resolve a base model and the modes to expose from it, by id or by name."""
+        if model is None:
+            if modes:
+                raise ValueError("modes belong to a base model; name one")
+            return None, []
+        base = self.get_entry(model) or self.find_entry("model", model)
+        if base is None or base.kind != "model":
+            raise KeyError(f"no base model {model!r} in the catalogue")
+        links: list[ModeLink] = []
+        for ref, as_ in modes:
+            mode = self.get_entry(ref) or self.find_entry("mode", ref, base.id)
+            if mode is None or mode.kind != "mode" or mode.parent != base.id:
+                raise KeyError(f"{base.name} has no mode {ref!r}")
+            part = as_ or mode.name
+            if not ids.HANDLE.fullmatch(part):
+                raise ValueError(f"{part!r} cannot follow a colon in a model name: letters, "
+                                 f"digits, '.', '_' and '-', at most 64")
+            if any(l.as_ == part for l in links):
+                raise ValueError(f"two modes would both be {part!r}")
+            links.append(ModeLink(mode.id, part))
+        return base.id, links
 
     @_locked
     def delete_intent(self, ref: str) -> None:
@@ -652,7 +718,9 @@ class Store:
     def _intent(row: sqlite3.Row) -> Intent:
         doc = json.loads(row["doc"])
         return Intent(row["id"], row["name"], row["handle"], doc["configuration"],
-                      row["description"], doc.get("idle_release_minutes"), row["origin"])
+                      row["description"], doc.get("idle_release_minutes"), row["origin"],
+                      doc.get("model"),
+                      tuple(ModeLink(m["mode"], m["as"]) for m in doc.get("modes", [])))
 
     # -- catalogue -----------------------------------------------------------------
 

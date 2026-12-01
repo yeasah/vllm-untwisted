@@ -200,27 +200,23 @@ Same failure shape as the compile-cache finding in [docs/design.md](docs/design.
 development conditions differ from deployment, the difference changes behaviour, and
 nothing announces it.
 
-## `router` -- Apply modes
+## `router` -- The template gate
 
-The router resolves a client's model by handle (aliases answered in their own name,
-retired handles refused with the replacement named), starts the intent's engine on
-demand, holds a request while it starts, switches only from an engine idle long enough,
-and translates the model's name both ways -- the engine knows it by its id, the client
-only by what it sent, streamed chunks included. What remains is modes: `handle:mode`
-resolving to an intent and a mode, and the request rewrite that applies it -- LoRA name,
-sampling and reasoning defaults, the mode's chat template. Unblocks the catalogue's
-modes being usable at all.
+Modes resolve, apply their sampling and reasoning defaults, and name their LoRAs; what
+remains is a mode's chat template, enforced on every request that names the mode. Unblocks
+the modes whose point is the template (`Velocity-Sharp`), and adapters that ship the
+template they were trained on -- harness-hub's do, as `chat_template.jinja`.
 
-**Candidate approach:** resolve `handle:mode` in `Router.route()` next to the handle,
-and apply the mode to the scrubbed document before it is serialized -- defaults only
-where the client sent nothing, the template always. The candidate because both seams
-exist and are tested: resolution returns an intent today, and the document is already
-rewritten for the model name.
-
-**The template rule holds already** -- client templates are stripped -- so turning on
-`--trust-request-chat-template` for modes is safe only through the router; nothing may
-reach an engine any other way. See [docs/design.md](docs/design.md) ("The router applies
-modes", "Identity").
+**Candidate approach:** the appliance fetches and caches a template's text (an
+`hf_repo` file, or a file from vLLM's own tree, which only the engine's environment can
+read -- so through a probe in `probe.py`'s shape), engines start with
+`--trust-request-chat-template` only when one of their modes has a template, and the
+router sets `chat_template` on the scrubbed document after the client's has been removed.
+The candidate because the scrub already removes the client's, so the injection lands on a
+document known not to carry one. Two things to settle in it: the seed's Qwen template
+entries name a repo but not a file, and a template fetched once must be pinned (by
+revision) so it cannot change under a running mode. See
+[docs/design.md](docs/design.md) ("Templates are the security boundary").
 
 ## `media-fetch` -- A client cannot make the appliance fetch arbitrary URLs
 

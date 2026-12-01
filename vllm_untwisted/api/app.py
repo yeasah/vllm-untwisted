@@ -346,7 +346,12 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
             description=intent.description,
             idle_release_minutes=intent.idle_release_minutes, origin=intent.origin,
             former_handles=[{"handle": h, "kind": k}
-                            for h, k in app.state.store.former_handles(intent.id)])
+                            for h, k in app.state.store.former_handles(intent.id)],
+            model=(app.state.store.get_entry(intent.model_id).name
+                   if intent.model_id else None),
+            modes=[{"id": link.mode_id,
+                    "mode": getattr(app.state.store.get_entry(link.mode_id), "name", None),
+                    "as": link.as_} for link in intent.modes])
 
     def _or_404(thing, kind: str, ref: str):
         if thing is None:
@@ -385,7 +390,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
         try:
             iid = app.state.store.add_intent(
                 body.name, body.handle, body.configuration, description=body.description,
-                idle_release_minutes=body.idle_release_minutes)
+                idle_release_minutes=body.idle_release_minutes, model=body.model,
+                modes=[(m.mode, m.as_) for m in body.modes])
         except KeyError as exc:
             raise HTTPException(404, str(exc)) from exc
         except ValueError as exc:
@@ -406,7 +412,9 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
                 configuration=body.configuration,
                 idle_release_minutes=body.idle_release_minutes,
                 clear_idle_release="idle_release_minutes" in body.model_fields_set
-                and body.idle_release_minutes is None)
+                and body.idle_release_minutes is None,
+                model=body.model,
+                modes=None if body.modes is None else [(m.mode, m.as_) for m in body.modes])
             if body.handle is not None:
                 app.state.store.change_handle(intent.id, body.handle,
                                               keep_old=body.keep_old)

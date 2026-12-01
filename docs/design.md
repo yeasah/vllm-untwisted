@@ -387,6 +387,21 @@ Two rules settle what the rewrite means:
   memory (`max_loras`, `max_lora_rank`), so the set of modes an intent exposes changes
   the configuration it renders to.
 
+Built 2026-12-01, all but the template. An intent names a catalogue base model and the
+modes it exposes, each with the text clients send after the colon, stored in the intent.
+Sampling fields apply only on endpoints that take them, and reasoning only where the client
+said nothing about reasoning -- `reasoning_effort` on chat completions, which vLLM also
+turns into the template's `enable_thinking`, so a client's own `enable_thinking` counts;
+`reasoning.effort` on the Responses API. What a mode filled in is named in an
+`x-untwisted-applied` header. An intent's engine starts with every adapter its modes use,
+named by catalogue id, which is what the router sends; an adapter is given to vLLM by
+local path when cached (the only way to load one from a repo subfolder), and its rank --
+which vLLM fixes at start, 16 by default -- comes from the catalogue entry or the cached
+`adapter_config.json`, or the start is refused with the reason before anything is
+spawned. On real vLLM with the EXL3 plugin the same day, `qwen:pi-adapted` (Qwen3.8-27B
+EXL3 3.00bpw with harness-hub's rank-32 adapter) answered without thinking under the
+mode's Instruct sampling, and plain `qwen` thought, as the base model does.
+
 ### Templates are the security boundary, and the router is the only gate
 
 To apply a named template per request, the engine has to accept templates in requests,

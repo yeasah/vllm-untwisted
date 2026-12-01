@@ -104,7 +104,8 @@ async def cmd_intent(client: httpx.AsyncClient, args) -> int:
         r = await client.post("/api/intents", json={
             "name": args.name, "handle": args.handle, "configuration": args.config,
             "description": args.description,
-            "idle_release_minutes": args.idle_release})
+            "idle_release_minutes": args.idle_release, "model": args.model,
+            "modes": [dict(zip(("mode", "as"), m.split("=", 1))) for m in args.mode]})
     elif args.action == "handle":
         r = await client.patch(f"/api/intents/{args.name}", json={
             "handle": args.handle, "keep_old": "alias" if args.alias else "retired"})
@@ -115,6 +116,9 @@ async def cmd_intent(client: httpx.AsyncClient, args) -> int:
         if r.status_code < 400:
             for i in r.json():
                 print(f"{i['handle']:<24} {i['name']:<36} -> {i['configuration']}")
+                for m in i["modes"]:
+                    print(f"  {i['handle']}:{m['as']:<{22 - len(i['handle'])}} "
+                          f"mode {m['mode']}")
             return 0
     if r.status_code >= 400:
         return _fail(r)
@@ -524,6 +528,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--handle", help="what clients send as the model")
     p.add_argument("--config", help="the configuration it runs")
     p.add_argument("--description")
+    p.add_argument("--model", help="the catalogue base model it runs (repository id)")
+    p.add_argument("--mode", action="append", default=[],
+                   help="a catalogue mode to expose, NAME or NAME=AS; repeatable")
     p.add_argument("--idle-release", type=float, dest="idle_release",
                    help="minutes idle before its engine is stopped (0 never)")
     p.add_argument("--alias", action="store_true",

@@ -20,12 +20,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
+from vllm_untwisted import adapters, placement
 from vllm_untwisted import fingerprint as fp
-from vllm_untwisted import placement
 from vllm_untwisted.engine import EngineConfig, EngineState, Supervisor, orphans
 from vllm_untwisted.engine.session import Recorded
 from vllm_untwisted.engine.state import EngineRecord
@@ -68,9 +69,13 @@ class Engine:
     in_flight: int = 0
     #: Monotonic time of the last request to finish, or of becoming ready.
     last_active: float = field(default_factory=time.monotonic)
+    #: Why the launch failed before anything was spawned, if it did.
+    error: str | None = None
 
     @property
     def state(self) -> EngineState:
+        if self.error is not None:
+            return EngineState.FAILED
         # Reserved and not yet launched is starting: it holds its slot from the moment it
         # is registered, which is what makes the reservation a reservation.
         if self.supervisor.record is None:
@@ -195,12 +200,20 @@ class Manager:
 
     async def launch(self, engine: Engine) -> Started:
         """Start a reserved engine and record the run, whatever its outcome."""
-        config = self._sized(engine.entry.config, engine.slot)
-        if engine.intent is not None:
-            # Inside the engine, the model is called by the engine's id: an internal name
-            # that cannot collide, and that the router translates to and from whatever the
-            # client sent (`docs/design.md`, "Internal names never reach a client").
-            config = config.with_options(served_model_name=engine.id)
+        try:
+            config = self._sized(engine.entry.config, engine.slot)
+            if engine.intent is not None:
+                # Inside the engine, the model is called by the engine's id: an internal
+                # name that cannot collide, and that the router translates to and from
+                # whatever the client sent (`docs/design.md`, "Internal names never reach
+                # a client").
+                config = config.with_options(served_model_name=engine.id,
+                                             **self._adapters(engine.intent, engine.id))
+        except adapters.AdapterError as exc:
+            # Refused before anything is spawned: say so, and free the slot.
+            engine.error = str(exc)
+            self.engines.pop(engine.id, None)
+            raise
         try:
             # Asked before the start, of the interpreter this config will launch under,
             # and every time: the forks are editable in development and move under a
@@ -318,6 +331,29 @@ class Manager:
         env["CUDA_VISIBLE_DEVICES"] = ",".join(map(str, slot.gpus))
         return EngineConfig(name=config.name, options=config.options,
                             launcher=config.launcher, env=env)
+
+    def _adapters(self, intent: Intent, engine_id: str) -> dict:
+        """The LoRA options for an intent's engine: every adapter its modes use, under
+        its catalogue id, which is the name the router sends (`adapters.py`)."""
+        loras = []
+        for link in intent.modes:
+            mode = self.store.get_entry(link.mode_id)
+            lora_id = mode.doc.get("lora") if mode is not None else None
+            if lora_id and lora_id not in [l.id for l in loras]:
+                loras.append(self.store.get_entry(lora_id))
+        if not loras:
+            return {}
+        located = [adapters.locate(l.doc) for l in loras]
+        return {
+            "enable_lora": True,
+            # JSON strings, not maps: vLLM's config loader turns list items into strings
+            # with str(), and a dict's str() is not JSON.
+            "lora_modules": [json.dumps({"name": l.id, "path": where.path,
+                                         "base_model_name": engine_id})
+                             for l, where in zip(loras, located)],
+            "max_loras": len(loras),
+            "max_lora_rank": adapters.slot_rank([where.rank for where in located]),
+        }
 
     def _name_in(self, slot_id: str) -> str:
         for engine in self.live():

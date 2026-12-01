@@ -134,6 +134,13 @@ class SlotOut(BaseModel):
     description: str | None
 
 
+class ModeIn(BaseModel):
+    #: The catalogue mode, by id or by its name within the intent's base model.
+    mode: str
+    #: What follows the colon in `handle:mode`; the mode's name if not given.
+    as_: str | None = Field(default=None, alias="as")
+
+
 class IntentIn(BaseModel):
     name: str
     #: Supplied, never derived from the name: the person typing it into clients is the
@@ -142,6 +149,9 @@ class IntentIn(BaseModel):
     configuration: str
     description: str | None = None
     idle_release_minutes: float | None = None
+    #: The catalogue's base model, by id or repository id. Needed for modes.
+    model: str | None = None
+    modes: list[ModeIn] = Field(default_factory=list)
 
 
 class IntentPatch(BaseModel):
@@ -149,6 +159,9 @@ class IntentPatch(BaseModel):
     description: str | None = None
     configuration: str | None = None
     idle_release_minutes: float | None = None
+    model: str | None = None
+    #: Replaces the intent's modes.
+    modes: list[ModeIn] | None = None
     #: Set to change the handle; the old one is retired unless `keep_old` is "alias".
     handle: str | None = None
     keep_old: Literal["retired", "alias"] = "retired"
@@ -169,3 +182,6 @@ class IntentOut(BaseModel):
     idle_release_minutes: float | None
     origin: str
     former_handles: list[FormerHandle]
+    model: str | None = None
+    #: Each as {"id", "mode", "as"}: the catalogue mode and what clients send for it.
+    modes: list[dict] = Field(default_factory=list)
