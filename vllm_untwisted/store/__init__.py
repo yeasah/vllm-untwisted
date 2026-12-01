@@ -1,4 +1,5 @@
 from vllm_untwisted.store.db import (
+    CatalogueEntry,
     ConfigEntry,
     Intent,
     Resolved,
@@ -7,4 +8,4 @@ from vllm_untwisted.store.db import (
     Store,
 )
 
-__all__ = ["Store", "ConfigEntry", "RunRecord", "Slot", "Intent", "Resolved"]
+__all__ = ["Store", "CatalogueEntry", "ConfigEntry", "RunRecord", "Slot", "Intent", "Resolved"]

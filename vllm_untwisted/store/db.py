@@ -111,6 +111,25 @@ CREATE TABLE IF NOT EXISTS former_handles (
     kind        TEXT NOT NULL CHECK (kind IN ('retired', 'alias')),
     replaced_at TEXT NOT NULL
 );
+-- The catalogue: what is known about base models and what someone recommends for them
+-- (docs/design.md, "Three layers"). One row per entry; a base model's quants, LoRAs,
+-- templates, sampling configurations and modes have it as `parent` ('' for a model).
+-- Shipped entries are matched on reload by natural key -- kind, parent, name -- and are
+-- read-only; one that leaves the shipped file is withdrawn, never deleted, since intents
+-- may still point at it.
+CREATE TABLE IF NOT EXISTS catalogue (
+    id          TEXT PRIMARY KEY,
+    kind        TEXT NOT NULL,
+    parent      TEXT NOT NULL DEFAULT '',
+    name        TEXT NOT NULL,
+    description TEXT,
+    doc         TEXT NOT NULL,
+    origin      TEXT NOT NULL,
+    withdrawn   INTEGER NOT NULL DEFAULT 0,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    UNIQUE (kind, parent, name)
+);
 -- Box-wide policy, one JSON value per key.
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
@@ -198,6 +217,20 @@ class Intent:
     #: 0 to never release.
     idle_release_minutes: float | None
     origin: str
+
+
+@dataclass(frozen=True, slots=True)
+class CatalogueEntry:
+    id: str
+    #: model, quant, lora, chat_template, sampling or mode.
+    kind: str
+    #: The base model's id, or '' for a base model.
+    parent: str
+    name: str
+    description: str | None
+    doc: dict
+    origin: str
+    withdrawn: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -620,6 +653,90 @@ class Store:
         doc = json.loads(row["doc"])
         return Intent(row["id"], row["name"], row["handle"], doc["configuration"],
                       row["description"], doc.get("idle_release_minutes"), row["origin"])
+
+    # -- catalogue -----------------------------------------------------------------
+
+    @_locked
+    def upsert_shipped(self, kind: str, parent: str, name: str, doc: dict,
+                       description: str | None = None,
+                       renamed_from: list[str] | tuple[str, ...] = ()) -> str:
+        """Load one shipped entry, keeping its id across reloads.
+
+        Matched by natural key -- this name, or any it had before (`renamed_from`) -- so a
+        rename moves the row instead of withdrawing one entry and adding another, and every
+        reference held to it stays good. Shipped rows are replaced wholesale: nothing a
+        user did lives in one, so a reload is never a merge.
+        """
+        row = None
+        for candidate in (name, *renamed_from):
+            row = self.db.execute(
+                "SELECT * FROM catalogue WHERE kind = ? AND parent = ? AND name = ?"
+                " AND origin = 'shipped'", (kind, parent, candidate)).fetchone()
+            if row is not None:
+                break
+        now = _now()
+        if row is None:
+            eid = ids.mint(ids.CATALOGUE)
+            self.db.execute("INSERT INTO catalogue VALUES (?,?,?,?,?,?,?,0,?,?)",
+                            (eid, kind, parent, name, description, json.dumps(doc),
+                             "shipped", now, now))
+        else:
+            eid = row["id"]
+            self.db.execute(
+                "UPDATE catalogue SET name = ?, description = ?, doc = ?, withdrawn = 0,"
+                " updated_at = ? WHERE id = ?",
+                (name, description, json.dumps(doc), now, eid))
+        return eid
+
+    @_locked
+    def withdraw_shipped(self, keep: set[str]) -> list[str]:
+        """Withdraw every shipped entry not in `keep`: gone from the shipped file, so it
+        cannot be newly chosen, while anything already pointing at it keeps working."""
+        gone = [r["id"] for r in self.db.execute(
+            "SELECT id FROM catalogue WHERE origin = 'shipped' AND withdrawn = 0")
+            if r["id"] not in keep]
+        self.db.executemany("UPDATE catalogue SET withdrawn = 1 WHERE id = ?",
+                            [(i,) for i in gone])
+        return gone
+
+    def commit(self) -> None:
+        with self._lock:
+            self.db.commit()
+
+    @_locked
+    def catalogue(self, kind: str | None = None, parent: str | None = None,
+                  withdrawn: bool = False) -> list[CatalogueEntry]:
+        sql, args = "SELECT * FROM catalogue WHERE 1=1", []
+        if kind is not None:
+            sql += " AND kind = ?"
+            args.append(kind)
+        if parent is not None:
+            sql += " AND parent = ?"
+            args.append(parent)
+        if not withdrawn:
+            sql += " AND withdrawn = 0"
+        return [self._entry_of(r) for r in
+                self.db.execute(sql + " ORDER BY kind, name", args).fetchall()]
+
+    @_locked
+    def get_entry(self, ref: str) -> CatalogueEntry | None:
+        row = self.db.execute("SELECT * FROM catalogue WHERE id = ?", (ref,)).fetchone()
+        return None if row is None else self._entry_of(row)
+
+    @_locked
+    def find_entry(self, kind: str, name: str, parent: str = "") -> CatalogueEntry | None:
+        """By name, for people: a base model by its repository id, anything else by its
+        name within its base model."""
+        row = self.db.execute(
+            "SELECT * FROM catalogue WHERE kind = ? AND parent = ? AND name = ?"
+            " ORDER BY withdrawn", (kind, parent, name)).fetchone()
+        return None if row is None else self._entry_of(row)
+
+    @staticmethod
+    def _entry_of(row: sqlite3.Row) -> CatalogueEntry:
+        return CatalogueEntry(row["id"], row["kind"], row["parent"], row["name"],
+                              row["description"], json.loads(row["doc"]), row["origin"],
+                              bool(row["withdrawn"]))
 
     # -- settings ------------------------------------------------------------------
 

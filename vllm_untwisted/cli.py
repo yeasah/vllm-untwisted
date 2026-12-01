@@ -124,6 +124,24 @@ async def cmd_intent(client: httpx.AsyncClient, args) -> int:
     return 0
 
 
+async def cmd_catalogue(client: httpx.AsyncClient, args) -> int:
+    r = await client.get("/api/catalogue")
+    if r.status_code >= 400:
+        return _fail(r)
+    for model in r.json():
+        if args.model and args.model.lower() not in model["name"].lower():
+            continue
+        e = model["entries"]
+        print(f"{model['name']}  [{model['id']}]")
+        print(f"  quants     {', '.join(q['name'] for q in e['quant']) or '-'}")
+        print(f"  loras      {', '.join(q['name'] for q in e['lora']) or '-'}")
+        print(f"  templates  {', '.join(q['name'] for q in e['chat_template']) or '-'}")
+        for mode in e["mode"]:
+            parts = [f"{k}={mode[k]}" for k in ("default_reasoning",) if mode.get(k)]
+            print(f"  mode       {mode['name']}  {' '.join(parts)}")
+    return 0
+
+
 async def cmd_import_sh(client: httpx.AsyncClient, args) -> int:
     total = 0
     for name in args.files:
@@ -511,6 +529,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--alias", action="store_true",
                    help="with `handle`: keep the old handle working rather than retiring it")
     p.set_defaults(func=cmd_intent)
+
+    p = sub.add_parser("catalogue", help="what is known about base models")
+    p.add_argument("model", nargs="?", help="only models whose repo id contains this")
+    p.set_defaults(func=cmd_catalogue)
 
     p = sub.add_parser("import-sh", help="read invocations out of shell scripts")
     p.add_argument("files", nargs="+")

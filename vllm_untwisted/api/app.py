@@ -26,6 +26,7 @@ from fastapi import APIRouter, FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
 
 from vllm_untwisted.api.events import CLOSED, EventBus
+from vllm_untwisted.catalogue import load_shipped
 from vllm_untwisted.api.models import (
     ConfigIn,
     ConfigOut,
@@ -232,6 +233,9 @@ async def stop_engines(app: FastAPI, engine_id: str | None = None, *,
 def create_app(store: Store | None = None, manager: Manager | None = None) -> FastAPI:
     app = FastAPI(title="vllm-untwisted", version="0.0.1", lifespan=_lifespan)
     app.state.store = store or Store(_default_store())
+    # Every start: a new image's catalogue reaches a store that outlived the old one, and
+    # loading is idempotent -- ids kept, renames followed, removals withdrawn.
+    load_shipped(app.state.store)
     app.state.manager = manager or Manager(app.state.store)
     app.state.events = EventBus()
     for orphan in app.state.manager.reclaimed_orphans:
@@ -423,6 +427,19 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
         """Drop a retired handle or an alias."""
         app.state.store.forget_handle(handle)
 
+    @api.get("/catalogue")
+    def catalogue() -> list[dict]:
+        """Base models, each with what is known and recommended for it. Read-only: a
+        shipped entry is changed by copying it, never in place."""
+        store = app.state.store
+        out = []
+        for model in store.catalogue(kind="model"):
+            children = store.catalogue(parent=model.id)
+            out.append({**_entry_out(model), "entries": {
+                kind: [_entry_out(e) for e in children if e.kind == kind]
+                for kind in ("quant", "lora", "chat_template", "sampling", "mode")}})
+        return out
+
     @api.get("/settings")
     def get_settings() -> dict:
         return app.state.store.settings()
@@ -563,6 +580,11 @@ def _engine_out(engine: Engine) -> EngineOut:
         facts=event["facts"], reclaimed_shm=event["reclaimed_shm"],
         in_flight=engine.in_flight, idle_seconds=round(engine.idle_for(), 1),
     )
+
+
+def _entry_out(entry) -> dict:
+    return {"id": entry.id, "name": entry.name, "description": entry.description,
+            "origin": entry.origin, **entry.doc}
 
 
 def _default_store() -> Path:
