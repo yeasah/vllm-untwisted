@@ -458,6 +458,21 @@ it from the server -- a client can make the appliance request any address it can
 its own network included. vLLM's `allowed_media_domains` and the router are both places
 to close it. See `TODO: media-fetch`.
 
+Built 2026-12-01. A mode's template is fetched once, in the engine's environment (which
+has `huggingface_hub` and vLLM's own files; the manager's has neither), and pinned in the
+store with the path and revision it was read at -- re-read only when asked, so a template
+cannot change under a running mode. Hugging Face's convention finds a repo's template when
+the entry names no file: a root `chat_template.jinja` is it, which matters because both
+seed repos keep dozens of archived versions beside it. An engine trusts request templates
+only if one of its modes has a template; the router sets the mode's on a document the
+client's has already been scrubbed from, and never serves the mode without it. **Only
+`/v1/chat/completions` can carry a request template in this vLLM** -- the Responses API
+renders with the engine's default, and the Messages API has no field for one -- so a
+templated mode on those endpoints is refused before anything starts rather than served
+under the wrong template. On real vLLM the same day, one engine served `qwen:sharp`
+(Velocity adapter, the Sharp template fetched by convention and pinned, `xhigh`
+reasoning) and `qwen:pi` (pi-adapted, Instruct, no reasoning) side by side.
+
 ### Who may call what
 
 API keys carry scopes: admin, or a set of intents. A scope on an intent covers its

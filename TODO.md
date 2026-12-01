@@ -200,23 +200,19 @@ Same failure shape as the compile-cache finding in [docs/design.md](docs/design.
 development conditions differ from deployment, the difference changes behaviour, and
 nothing announces it.
 
-## `router` -- The template gate
+## `mode-endpoints` -- Templated modes beyond chat completions
 
-Modes resolve, apply their sampling and reasoning defaults, and name their LoRAs; what
-remains is a mode's chat template, enforced on every request that names the mode. Unblocks
-the modes whose point is the template (`Velocity-Sharp`), and adapters that ship the
-template they were trained on -- harness-hub's do, as `chat_template.jinja`.
+A mode whose template is its point is refused on the Responses and Messages APIs, because
+in this vLLM only chat completions can carry a request template. Clients that speak only
+those APIs -- coding agents, increasingly -- cannot use such a mode at all. Unblocks them.
 
-**Candidate approach:** the appliance fetches and caches a template's text (an
-`hf_repo` file, or a file from vLLM's own tree, which only the engine's environment can
-read -- so through a probe in `probe.py`'s shape), engines start with
-`--trust-request-chat-template` only when one of their modes has a template, and the
-router sets `chat_template` on the scrubbed document after the client's has been removed.
-The candidate because the scrub already removes the client's, so the injection lands on a
-document known not to carry one. Two things to settle in it: the seed's Qwen template
-entries name a repo but not a file, and a template fetched once must be pinned (by
-revision) so it cannot change under a running mode. See
-[docs/design.md](docs/design.md) ("Templates are the security boundary").
+**Candidate approach:** where every templated mode an engine serves uses the same
+template, start the engine with it as its default (`chat_template`), which every endpoint
+renders with -- and refuse only the case that genuinely conflicts, two templates on one
+engine. The candidate because it needs nothing from vLLM and is exact where it applies; the
+alternative, carrying a request template on those APIs, is a vLLM change worth proposing
+upstream separately. See [docs/design.md](docs/design.md) ("Templates are the security
+boundary").
 
 ## `media-fetch` -- A client cannot make the appliance fetch arbitrary URLs
 

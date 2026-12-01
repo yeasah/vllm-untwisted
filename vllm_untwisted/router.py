@@ -65,6 +65,10 @@ ALLOWED = frozenset({
     ("POST", "/v1/embeddings"),
 })
 
+#: Endpoints a request can carry a chat template on in this vLLM. The Responses API renders
+#: with the engine's default only, and the Messages API has no field for one.
+TEMPLATED = frozenset({"/v1/chat/completions"})
+
 #: Request fields removed before an engine sees them, and why. The rule: a field that
 #: reaches past the request into the server -- code it would run, data it would
 #: deserialize, hosts it would contact, memory it would commit -- is the appliance's to
@@ -231,9 +235,21 @@ class Router:
             mode = self.store.get_entry(found.mode.mode_id)
             if mode is None:
                 return _not_found(f"the mode in {model!r} no longer exists")
+            if mode.doc.get("chat_template") and request.url.path not in TEMPLATED:
+                # Refused rather than served under the engine's own template, which would
+                # be the mode in name only. Before anything is started for it.
+                return openai_error(
+                    400, f"{model!r} is applied through its chat template, which only "
+                    f"{', '.join(sorted(TEMPLATED))} can carry", type_="invalid_request_error",
+                    code="template_unsupported")
         engine = await self._engine_for(found.intent, request)
         if isinstance(engine, Response):
             return engine
+        if mode is not None and mode.doc.get("chat_template") and \
+                self.store.template(mode.doc["chat_template"]) is None:
+            # Never served without it: that would be the mode in name only.
+            return openai_error(503, f"the template {model!r} is applied through is not "
+                                "available", type_="server_error", code="template_missing")
         # A mode with a LoRA names the adapter, which the engine was started with under
         # its catalogue id; otherwise the base model, served under the engine's id.
         internal = mode.doc["lora"] if mode is not None and mode.doc.get("lora") else engine.id
@@ -245,8 +261,16 @@ class Router:
         if mode.doc.get("sampling"):
             entry = self.store.get_entry(mode.doc["sampling"])
             sampling = entry.doc if entry is not None else None
-        return modes.apply(doc, path, sampling=sampling,
-                           reasoning=mode.doc.get("default_reasoning"))
+        applied = modes.apply(doc, path, sampling=sampling,
+                              reasoning=mode.doc.get("default_reasoning"))
+        if mode.doc.get("chat_template"):
+            # Enforced, not a default: set on a document the client's template has already
+            # been scrubbed from, so this is the only template the engine sees.
+            pinned = self.store.template(mode.doc["chat_template"])
+            if pinned is not None:
+                doc["chat_template"] = pinned["text"]
+                applied.append("chat_template")
+        return applied
 
     async def _engine_for(self, intent: Intent, request: Request) -> Engine | Response:
         async with self._deciding:

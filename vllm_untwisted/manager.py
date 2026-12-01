@@ -25,7 +25,7 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
-from vllm_untwisted import adapters, placement
+from vllm_untwisted import adapters, placement, templates
 from vllm_untwisted import fingerprint as fp
 from vllm_untwisted.engine import EngineConfig, EngineState, Supervisor, orphans
 from vllm_untwisted.engine.session import Recorded
@@ -203,15 +203,20 @@ class Manager:
         try:
             config = self._sized(engine.entry.config, engine.slot)
             if engine.intent is not None:
+                trust = await self._templates(engine.intent, config.launcher)
                 # Inside the engine, the model is called by the engine's id: an internal
                 # name that cannot collide, and that the router translates to and from
                 # whatever the client sent (`docs/design.md`, "Internal names never reach
                 # a client").
                 config = config.with_options(served_model_name=engine.id,
-                                             **self._adapters(engine.intent, engine.id))
-        except adapters.AdapterError as exc:
-            # Refused before anything is spawned: say so, and free the slot.
-            engine.error = str(exc)
+                                             **self._adapters(engine.intent, engine.id),
+                                             **trust)
+        except BaseException as exc:
+            # Refused -- or cancelled -- before anything is spawned: say so, and free the
+            # slot, since nothing else will.
+            engine.error = (str(exc) if isinstance(exc, (adapters.AdapterError,
+                                                         templates.TemplateError))
+                            else "cancelled before it started")
             self.engines.pop(engine.id, None)
             raise
         try:
@@ -331,6 +336,27 @@ class Manager:
         env["CUDA_VISIBLE_DEVICES"] = ",".join(map(str, slot.gpus))
         return EngineConfig(name=config.name, options=config.options,
                             launcher=config.launcher, env=env)
+
+    async def _templates(self, intent: Intent, launcher) -> dict:
+        """Have every template the intent's modes enforce in hand, fetching any not yet
+        pinned; and if there are any, the option that lets the router send them.
+
+        The engine trusts request templates only then. With it on, the router is the only
+        thing between a client and that trust -- which holds, since engines listen on
+        loopback and the router strips a client's template before setting the mode's.
+        """
+        needed = []
+        for link in intent.modes:
+            mode = self.store.get_entry(link.mode_id)
+            if mode is not None and mode.doc.get("chat_template"):
+                needed.append(mode.doc["chat_template"])
+        for entry_id in dict.fromkeys(needed):
+            if self.store.template(entry_id) is None:
+                entry = self.store.get_entry(entry_id)
+                fetched = await templates.fetch(entry.doc, launcher)
+                self.store.put_template(entry_id, fetched["text"], fetched.get("revision"),
+                                        fetched.get("path"))
+        return {"trust_request_chat_template": True} if needed else {}
 
     def _adapters(self, intent: Intent, engine_id: str) -> dict:
         """The LoRA options for an intent's engine: every adapter its modes use, under

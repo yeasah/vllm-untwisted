@@ -24,8 +24,9 @@ only when a field is promoted, which is the point at which one is warranted anyw
 
 from __future__ import annotations
 
-import json
 import functools
+import hashlib
+import json
 import sqlite3
 import threading
 from collections.abc import Iterator
@@ -129,6 +130,16 @@ CREATE TABLE IF NOT EXISTS catalogue (
     created_at  TEXT NOT NULL,
     updated_at  TEXT NOT NULL,
     UNIQUE (kind, parent, name)
+);
+-- Chat templates as fetched for the catalogue's template entries: the text, and the
+-- revision it was read at. Pinned: re-read only when asked (templates.py).
+CREATE TABLE IF NOT EXISTS templates (
+    entry_id   TEXT PRIMARY KEY,
+    text       TEXT NOT NULL,
+    revision   TEXT,
+    path       TEXT,
+    sha256     TEXT NOT NULL,
+    fetched_at TEXT NOT NULL
 );
 -- Box-wide policy, one JSON value per key.
 CREATE TABLE IF NOT EXISTS settings (
@@ -805,6 +816,26 @@ class Store:
         return CatalogueEntry(row["id"], row["kind"], row["parent"], row["name"],
                               row["description"], json.loads(row["doc"]), row["origin"],
                               bool(row["withdrawn"]))
+
+    @_locked
+    def put_template(self, entry_id: str, text: str, revision: str | None = None,
+                     path: str | None = None) -> None:
+        self.db.execute("INSERT OR REPLACE INTO templates VALUES (?,?,?,?,?,?)",
+                        (entry_id, text, revision, path,
+                         hashlib.sha256(text.encode()).hexdigest(), _now()))
+        self.db.commit()
+
+    @_locked
+    def template(self, entry_id: str) -> dict | None:
+        row = self.db.execute("SELECT * FROM templates WHERE entry_id = ?",
+                              (entry_id,)).fetchone()
+        return None if row is None else dict(row)
+
+    @_locked
+    def forget_template(self, entry_id: str) -> None:
+        """Drop a pinned template, so the next engine that needs it fetches it afresh."""
+        self.db.execute("DELETE FROM templates WHERE entry_id = ?", (entry_id,))
+        self.db.commit()
 
     # -- settings ------------------------------------------------------------------
 
