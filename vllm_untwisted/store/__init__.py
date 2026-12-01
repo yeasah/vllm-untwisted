@@ -1,3 +1,10 @@
-from vllm_untwisted.store.db import ConfigEntry, RunRecord, Store
+from vllm_untwisted.store.db import (
+    ConfigEntry,
+    Intent,
+    Resolved,
+    RunRecord,
+    Slot,
+    Store,
+)
 
-__all__ = ["Store", "ConfigEntry", "RunRecord"]
+__all__ = ["Store", "ConfigEntry", "RunRecord", "Slot", "Intent", "Resolved"]

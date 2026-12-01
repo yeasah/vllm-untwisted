@@ -258,3 +258,32 @@ async def test_the_ready_event_carries_what_a_client_would_otherwise_poll_for(ap
         assert data["compile_state"] is not None
         assert "reclaimed_shm" in data
         await client.post("/api/engine/stop")
+
+
+async def test_intents_and_slots_over_http(client):
+    await client.post("/api/configs", json=fake_config())
+    slot = await client.post("/api/slots", json={"name": "card0", "gpus": [0],
+                                                 "vram_gib": 15.5})
+    assert slot.status_code == 201 and slot.json()["id"].startswith("slot_")
+
+    r = await client.post("/api/intents", json={"name": "Fake, for testing",
+                                                "handle": "fake", "configuration": "fake"})
+    assert r.status_code == 201
+    assert r.json()["configuration"] == "fake" and r.json()["id"].startswith("int_")
+    iid = r.json()["id"]
+    assert (await client.post("/api/intents", json={
+        "name": "other", "handle": "FAKE", "configuration": "fake"})).status_code == 409
+
+    # Administration refers by id or name; a handle is the clients' and only theirs.
+    assert (await client.get("/api/intents/fake")).status_code == 404
+    r = await client.patch(f"/api/intents/{iid}", json={"handle": "fake2"})
+    assert r.json()["former_handles"] == [{"handle": "fake", "kind": "retired"}]
+    # The configuration an intent runs cannot be pulled out from under it.
+    assert (await client.delete("/api/configs/fake")).status_code == 409
+
+
+async def test_settings_over_http(client):
+    assert (await client.get("/api/settings")).json()["switch_idle_minutes"] == 5.0
+    r = await client.patch("/api/settings", json={"idle_release_minutes": 10})
+    assert r.json()["idle_release_minutes"] == 10
+    assert (await client.patch("/api/settings", json={"on_demand": "x"})).status_code == 422

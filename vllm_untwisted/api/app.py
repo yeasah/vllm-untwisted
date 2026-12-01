@@ -34,6 +34,11 @@ from vllm_untwisted.api.models import (
     ImportShIn,
     ImportShOut,
     ImportYamlIn,
+    IntentIn,
+    IntentOut,
+    IntentPatch,
+    SlotIn,
+    SlotOut,
     RenameIn,
     RunOut,
     StartIn,
@@ -51,7 +56,7 @@ from vllm_untwisted.store.shell import parse_text
 def _config_out(entry: ConfigEntry) -> ConfigOut:
     return ConfigOut(
         id=entry.id, name=entry.name, status=entry.status, origin=entry.origin,
-        note=entry.note, run_count=entry.run_count, created_at=entry.created_at,
+        description=entry.description, run_count=entry.run_count, created_at=entry.created_at,
         rendered=entry.config.render(), doc=entry.config.to_doc(),
     )
 
@@ -65,10 +70,10 @@ def _run_out(run: RunRecord) -> RunOut:
     )
 
 
-def _add(app: FastAPI, config: EngineConfig, note: str | None,
+def _add(app: FastAPI, config: EngineConfig, description: str | None,
          origin: str = "authored") -> ConfigOut:
     try:
-        cid = app.state.store.add(config, note=note, origin=origin)
+        cid = app.state.store.add(config, description=description, origin=origin)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
     app.state.events.publish("config.added", id=cid, name=config.name)
@@ -150,7 +155,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
                                   launcher=tuple(body.launcher))
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
-        return _add(app, config, body.note, body.origin)
+        return _add(app, config, body.description, body.origin)
 
     @api.post("/configs/import-yaml", response_model=ConfigOut, status_code=201)
     def import_yaml(body: ImportYamlIn) -> ConfigOut:
@@ -160,7 +165,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
             raise HTTPException(422, str(exc)) from exc
         # Imported: a later import of the same thing has to know this one did not start
         # here (docs/design.md, "Where a thing came from").
-        return _add(app, config, body.note, origin="imported")
+        return _add(app, config, body.description, origin="imported")
 
     @api.post("/configs/import-sh", response_model=ImportShOut)
     def import_sh(body: ImportShIn) -> ImportShOut:
@@ -171,7 +176,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
                 skipped.append(item.config.name)
                 continue
             if not body.dry_run:
-                app.state.store.add(item.config, note=item.note, origin="imported")
+                app.state.store.add(item.config, description=item.description,
+                                    origin="imported")
             added.append(item.config.name)
         if added and not body.dry_run:
             app.state.events.publish("config.added", names=added)
@@ -194,7 +200,10 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
     @api.delete("/configs/{ref}", status_code=204)
     def delete_config(ref: str) -> None:
         entry = _require(app, ref)
-        app.state.store.delete(entry.id)
+        try:
+            app.state.store.delete(entry.id)
+        except ValueError as exc:  # an intent still runs it
+            raise HTTPException(409, str(exc)) from exc
         app.state.events.publish("config.deleted", id=entry.id, name=entry.name)
 
     @api.get("/configs/{ref}/runs", response_model=list[RunOut])
@@ -210,6 +219,117 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
             if findings:
                 out[entry.name] = [FindingOut(**asdict(f)) for f in findings]
         return out
+
+    # -- slots, intents, settings ---------------------------------------------------
+
+    def _slot_out(slot) -> SlotOut:
+        return SlotOut(id=slot.id, name=slot.name, gpus=list(slot.gpus),
+                       vram_gib=slot.vram_gib, description=slot.description)
+
+    def _intent_out(intent) -> IntentOut:
+        config = app.state.store.get(intent.configuration_id)
+        return IntentOut(
+            id=intent.id, name=intent.name, handle=intent.handle,
+            configuration_id=intent.configuration_id,
+            configuration=config.name if config else None,
+            description=intent.description,
+            idle_release_minutes=intent.idle_release_minutes, origin=intent.origin,
+            former_handles=[{"handle": h, "kind": k}
+                            for h, k in app.state.store.former_handles(intent.id)])
+
+    def _or_404(thing, kind: str, ref: str):
+        if thing is None:
+            raise HTTPException(404, f"no {kind} {ref!r}")
+        return thing
+
+    @api.get("/slots", response_model=list[SlotOut])
+    def list_slots() -> list[SlotOut]:
+        return [_slot_out(s) for s in app.state.store.slots()]
+
+    @api.post("/slots", response_model=SlotOut, status_code=201)
+    def create_slot(body: SlotIn) -> SlotOut:
+        try:
+            sid = app.state.store.add_slot(body.name, body.gpus, body.vram_gib,
+                                           body.description)
+        except ValueError as exc:
+            raise HTTPException(409 if "already exists" in str(exc) else 422,
+                                str(exc)) from exc
+        return _slot_out(app.state.store.get_slot(sid))
+
+    @api.get("/slots/{ref}", response_model=SlotOut)
+    def get_slot(ref: str) -> SlotOut:
+        return _slot_out(_or_404(app.state.store.get_slot(ref), "slot", ref))
+
+    @api.delete("/slots/{ref}", status_code=204)
+    def delete_slot(ref: str) -> None:
+        _or_404(app.state.store.get_slot(ref), "slot", ref)
+        app.state.store.delete_slot(ref)
+
+    @api.get("/intents", response_model=list[IntentOut])
+    def list_intents() -> list[IntentOut]:
+        return [_intent_out(i) for i in app.state.store.intents()]
+
+    @api.post("/intents", response_model=IntentOut, status_code=201)
+    def create_intent(body: IntentIn) -> IntentOut:
+        try:
+            iid = app.state.store.add_intent(
+                body.name, body.handle, body.configuration, description=body.description,
+                idle_release_minutes=body.idle_release_minutes)
+        except KeyError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(409 if "taken" in str(exc) or "exists" in str(exc)
+                                else 422, str(exc)) from exc
+        return _intent_out(app.state.store.get_intent(iid))
+
+    @api.get("/intents/{ref}", response_model=IntentOut)
+    def get_intent(ref: str) -> IntentOut:
+        return _intent_out(_or_404(app.state.store.get_intent(ref), "intent", ref))
+
+    @api.patch("/intents/{ref}", response_model=IntentOut)
+    def patch_intent(ref: str, body: IntentPatch) -> IntentOut:
+        intent = _or_404(app.state.store.get_intent(ref), "intent", ref)
+        try:
+            app.state.store.update_intent(
+                intent.id, name=body.name, description=body.description,
+                configuration=body.configuration,
+                idle_release_minutes=body.idle_release_minutes,
+                clear_idle_release="idle_release_minutes" in body.model_fields_set
+                and body.idle_release_minutes is None)
+            if body.handle is not None:
+                app.state.store.change_handle(intent.id, body.handle,
+                                              keep_old=body.keep_old)
+        except KeyError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(409 if "taken" in str(exc) or "exists" in str(exc)
+                                else 422, str(exc)) from exc
+        return _intent_out(app.state.store.get_intent(intent.id))
+
+    @api.delete("/intents/{ref}", status_code=204)
+    def delete_intent(ref: str) -> None:
+        intent = _or_404(app.state.store.get_intent(ref), "intent", ref)
+        app.state.store.delete_intent(intent.id)
+
+    @api.delete("/handles/{handle}", status_code=204)
+    def forget_handle(handle: str) -> None:
+        """Drop a retired handle or an alias."""
+        app.state.store.forget_handle(handle)
+
+    @api.get("/settings")
+    def get_settings() -> dict:
+        return app.state.store.settings()
+
+    @api.patch("/settings")
+    def patch_settings(body: dict) -> dict:
+        try:
+            for key, value in body.items():
+                app.state.store.set_setting(key, value)
+        except KeyError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return app.state.store.settings()
 
     # -- engine -----------------------------------------------------------------
 

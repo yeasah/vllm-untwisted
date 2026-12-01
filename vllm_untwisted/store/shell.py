@@ -39,7 +39,7 @@ ASSIGNMENT = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
 @dataclass
 class Imported:
     config: EngineConfig
-    note: str
+    description: str
     active: bool
     source: str
 
@@ -233,14 +233,14 @@ def parse_text(text: str, path: str | Path) -> ImportResult:
             name = f"{name}-{lineno}"
         seen.add(name)
 
-        note = " | ".join(filter(None, [
+        description = " | ".join(filter(None, [
             comment, f"section: {banner}" if banner else "",
             "commented out in source" if commented else "active in source",
             f"from {path.name}:{lineno}",
         ]))
         result.configs.append(Imported(
             config=EngineConfig(name=name, options=options, env=env),
-            note=note, active=not commented, source=f"{path}:{lineno}",
+            description=description, active=not commented, source=f"{path}:{lineno}",
         ))
         comment = ""
 

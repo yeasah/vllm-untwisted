@@ -41,8 +41,8 @@ def test_commented_invocations_are_imported_as_inactive(tmp_path):
 
 def test_the_banner_becomes_provenance(tmp_path):
     r = parse(write(tmp_path))
-    assert "verified on 9/7/2026" in r.configs[0].note
-    assert "prior testing, unverified" in r.configs[2].note
+    assert "verified on 9/7/2026" in r.configs[0].description
+    assert "prior testing, unverified" in r.configs[2].description
 
 
 def test_export_applies_to_everything_below_it(tmp_path):

@@ -20,7 +20,7 @@ class ConfigDoc(BaseModel):
 
 class ConfigIn(BaseModel):
     name: str
-    note: str | None = None
+    description: str | None = None
     #: Where it came from. Defaults to authored; set when restoring an export, so a
     #: restore keeps what the original said rather than claiming everything was typed in.
     origin: Literal["authored", "imported", "derived"] = "authored"
@@ -34,7 +34,7 @@ class ImportYamlIn(BaseModel):
     #: caller's files, and reading the format stays in one place.
     name: str
     content: str
-    note: str | None = None
+    description: str | None = None
 
 
 class ConfigOut(BaseModel):
@@ -42,7 +42,7 @@ class ConfigOut(BaseModel):
     name: str
     status: str
     origin: str
-    note: str | None
+    description: str | None
     run_count: int
     created_at: str
     #: The configuration as a vLLM config file, environment in its header comments --
@@ -111,3 +111,55 @@ class EngineOut(BaseModel):
     reclaimed_shm: list[str] = Field(default_factory=list)
     #: Engines a previous manager left running and this one killed at startup.
     reclaimed_orphans: list[str] = Field(default_factory=list)
+
+
+class SlotIn(BaseModel):
+    name: str
+    gpus: list[int]
+    vram_gib: float
+    description: str | None = None
+
+
+class SlotOut(BaseModel):
+    id: str
+    name: str
+    gpus: list[int]
+    vram_gib: float
+    description: str | None
+
+
+class IntentIn(BaseModel):
+    name: str
+    #: Supplied, never derived from the name: the person typing it into clients is the
+    #: one who knows what will be recognizable there.
+    handle: str
+    configuration: str
+    description: str | None = None
+    idle_release_minutes: float | None = None
+
+
+class IntentPatch(BaseModel):
+    name: str | None = None
+    description: str | None = None
+    configuration: str | None = None
+    idle_release_minutes: float | None = None
+    #: Set to change the handle; the old one is retired unless `keep_old` is "alias".
+    handle: str | None = None
+    keep_old: Literal["retired", "alias"] = "retired"
+
+
+class FormerHandle(BaseModel):
+    handle: str
+    kind: str
+
+
+class IntentOut(BaseModel):
+    id: str
+    name: str
+    handle: str
+    configuration_id: str
+    configuration: str | None
+    description: str | None
+    idle_release_minutes: float | None
+    origin: str
+    former_handles: list[FormerHandle]

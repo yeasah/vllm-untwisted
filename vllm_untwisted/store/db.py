@@ -28,17 +28,18 @@ import json
 import functools
 import sqlite3
 import threading
-import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
 from vllm_untwisted.engine.config import EngineConfig
+from vllm_untwisted.store import ids
 from vllm_untwisted.engine.session import Recorded
 
 #: 3: a configuration's document holds vLLM's config map (`options`), not an argv list.
-SCHEMA_VERSION = 3
+#: 4: kind-prefixed ids; `note` is `description`; slots, intents, handles, settings.
+SCHEMA_VERSION = 4
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -52,7 +53,7 @@ CREATE TABLE IF NOT EXISTS configs (
     origin       TEXT NOT NULL,
     derived_by   TEXT,
     derived_from TEXT REFERENCES configs(id) ON DELETE SET NULL,
-    note         TEXT,
+    description  TEXT,
     created_at   TEXT NOT NULL,
     updated_at   TEXT NOT NULL
 );
@@ -71,10 +72,50 @@ CREATE TABLE IF NOT EXISTS runs (
     -- ends `stopped`, and every configuration would revert to a draft on shutdown.
     became_ready    INTEGER NOT NULL DEFAULT 0,
     facts           TEXT NOT NULL,
-    fingerprint     TEXT NOT NULL
+    fingerprint     TEXT NOT NULL,
+    -- The slot it ran in. Null for the whole-box slot a store with none defined uses.
+    slot_id         TEXT
 );
 CREATE INDEX IF NOT EXISTS runs_by_config ON runs (config_id, started_at DESC);
 CREATE INDEX IF NOT EXISTS runs_by_outcome ON runs (config_id, outcome);
+-- A slot: a fixed budget of named GPUs and VRAM per card (docs/design.md, "Slots are
+-- fixed budgets"). The doc holds {"gpus": [...], "vram_gib": n}.
+CREATE TABLE IF NOT EXISTS slots (
+    id          TEXT PRIMARY KEY,
+    name        TEXT NOT NULL UNIQUE,
+    description TEXT,
+    doc         TEXT NOT NULL,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+-- An intent: what someone wants, and the client handle that names it. Minimal for now:
+-- the configuration it runs, and its idle policy. The catalogue and modes extend it.
+CREATE TABLE IF NOT EXISTS intents (
+    id          TEXT PRIMARY KEY,
+    name        TEXT NOT NULL UNIQUE,
+    handle      TEXT NOT NULL,
+    -- Unique with case ignored; matching stays exact (store/ids.py).
+    handle_key  TEXT NOT NULL UNIQUE,
+    description TEXT,
+    doc         TEXT NOT NULL,
+    origin      TEXT NOT NULL,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+-- Handles an intent no longer goes by: retired (refused, naming the replacement) or kept
+-- as an alias (still resolves). Reusing one for something else removes the row.
+CREATE TABLE IF NOT EXISTS former_handles (
+    handle_key  TEXT PRIMARY KEY,
+    handle      TEXT NOT NULL,
+    intent_id   TEXT NOT NULL REFERENCES intents(id) ON DELETE CASCADE,
+    kind        TEXT NOT NULL CHECK (kind IN ('retired', 'alias')),
+    replaced_at TEXT NOT NULL
+);
+-- Box-wide policy, one JSON value per key.
+CREATE TABLE IF NOT EXISTS settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 -- Engines that may still be running, written down the moment each is spawned and removed
 -- once it is stopped. What a manager starting after a crash reaps by, because nothing in
 -- a running engine can be relied on to identify it from outside (engine/session.py).
@@ -131,6 +172,51 @@ class RunRecord:
     #: which fields belong in it is a fit question, and putting the policy in the schema
     #: would freeze an answer this project has not finished arguing about.
     fingerprint: dict[str, str]
+    slot_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Slot:
+    """A fixed budget: these GPUs, this much VRAM on each. What a configuration is fitted
+    against, and what an engine runs in."""
+    id: str
+    name: str
+    gpus: tuple[int, ...]
+    vram_gib: float
+    description: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Intent:
+    id: str
+    name: str
+    #: What a client sends as its model. Owned here, never derived from the name.
+    handle: str
+    configuration_id: str
+    description: str | None
+    #: Minutes of no requests before the engine is stopped; None for the box default,
+    #: 0 to never release.
+    idle_release_minutes: float | None
+    origin: str
+
+
+@dataclass(frozen=True, slots=True)
+class Resolved:
+    """What a client's model resolved to, and how. A retired handle resolves only so the
+    refusal can name what replaced it."""
+    intent: Intent
+    via: str  # "handle", "alias", or "retired"
+
+
+#: Box-wide policy and its defaults. `on_demand`: start an intent's engine when a request
+#: names it. `switch_idle_minutes`: how long an engine must have been idle before a request
+#: for something else may stop it. `idle_release_minutes`: stop an engine nobody has used
+#: for this long (0 never).
+SETTINGS_DEFAULTS: dict[str, object] = {
+    "on_demand": True,
+    "switch_idle_minutes": 5.0,
+    "idle_release_minutes": 30.0,
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -141,7 +227,7 @@ class ConfigEntry:
     origin: str
     derived_by: str | None
     derived_from: str | None
-    note: str | None
+    description: str | None
     created_at: str
     updated_at: str
     status: str
@@ -215,17 +301,18 @@ class Store:
         origin: str = "authored",
         derived_by: str | None = None,
         derived_from: str | None = None,
-        note: str | None = None,
+        description: str | None = None,
     ) -> str:
         """Store a configuration and return its id. The name must be free."""
-        cid = uuid.uuid4().hex[:12]
+        ids.check_name(config.name)
+        cid = ids.mint(ids.CONFIGURATION)
         now = _now()
         try:
             self.db.execute(
                 "INSERT INTO configs (id, name, doc, origin, derived_by, derived_from,"
-                " note, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                " description, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
                 (cid, config.name, json.dumps(config.to_doc()), origin, derived_by,
-                 derived_from, note, now, now),
+                 derived_from, description, now, now),
             )
         except sqlite3.IntegrityError as exc:
             raise ValueError(f"a configuration named {config.name!r} already exists") from exc
@@ -248,6 +335,7 @@ class Store:
     @_locked
     def rename(self, ref: str, new_name: str) -> None:
         """The reason identity is not the name."""
+        ids.check_name(new_name)
         entry = self._require(ref)
         try:
             self.db.execute("UPDATE configs SET name = ?, updated_at = ? WHERE id = ?",
@@ -270,6 +358,10 @@ class Store:
     @_locked
     def delete(self, ref: str) -> None:
         entry = self._require(ref)
+        users = [i.name for i in self.intents() if i.configuration_id == entry.id]
+        if users:
+            raise ValueError(f"{entry.name!r} is the configuration of intent(s) "
+                             f"{', '.join(map(repr, users))}")
         self.db.execute("DELETE FROM configs WHERE id = ?", (entry.id,))
         self.db.commit()
 
@@ -287,16 +379,20 @@ class Store:
         failure_summary: str | None = None,
         startup_seconds: float | None = None,
         compile_state: str | None = None,
+        run_id: str | None = None,
+        slot_id: str | None = None,
     ) -> str:
+        """Record a start. `run_id` when the id was minted earlier -- an engine's id is
+        its run's, and the engine exists before its start has an outcome."""
         entry = self._require(ref)
-        rid = uuid.uuid4().hex[:12]
+        rid = run_id or ids.mint(ids.RUN)
         self.db.execute(
             "INSERT INTO runs (id, config_id, started_at, outcome, failure_kind,"
             " failure_summary, startup_seconds, compile_state, became_ready, facts,"
-            " fingerprint) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            " fingerprint, slot_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
             (rid, entry.id, _now(), outcome, failure_kind, failure_summary,
              startup_seconds, compile_state, int(outcome == "ready"),
-             json.dumps(facts or {}), json.dumps(fingerprint or {})),
+             json.dumps(facts or {}), json.dumps(fingerprint or {}), slot_id),
         )
         self.db.commit()
         return rid
@@ -328,6 +424,224 @@ class Store:
             " LIMIT ?", (entry.id, limit)).fetchall()
         return [self._run(r) for r in rows]
 
+    # -- slots ------------------------------------------------------------------
+
+    @_locked
+    def add_slot(self, name: str, gpus: list[int], vram_gib: float,
+                 description: str | None = None) -> str:
+        ids.check_name(name)
+        if not gpus or len(set(gpus)) != len(gpus) or any(g < 0 for g in gpus):
+            raise ValueError("a slot names one or more distinct GPUs by index")
+        if vram_gib <= 0:
+            raise ValueError("a slot's VRAM budget must be positive")
+        sid = ids.mint(ids.SLOT)
+        now = _now()
+        try:
+            self.db.execute(
+                "INSERT INTO slots VALUES (?,?,?,?,?,?)",
+                (sid, name, description,
+                 json.dumps({"gpus": list(gpus), "vram_gib": vram_gib}), now, now))
+        except sqlite3.IntegrityError as exc:
+            raise ValueError(f"a slot named {name!r} already exists") from exc
+        self.db.commit()
+        return sid
+
+    @_locked
+    def slots(self) -> list[Slot]:
+        return [self._slot(r) for r in
+                self.db.execute("SELECT * FROM slots ORDER BY name").fetchall()]
+
+    @_locked
+    def get_slot(self, ref: str) -> Slot | None:
+        row = self._by_id_or_name("slots", ref)
+        return None if row is None else self._slot(row)
+
+    @_locked
+    def delete_slot(self, ref: str) -> None:
+        slot = self.get_slot(ref)
+        if slot is None:
+            raise KeyError(f"no slot {ref!r}")
+        self.db.execute("DELETE FROM slots WHERE id = ?", (slot.id,))
+        self.db.commit()
+
+    @staticmethod
+    def _slot(row: sqlite3.Row) -> Slot:
+        doc = json.loads(row["doc"])
+        return Slot(row["id"], row["name"], tuple(doc["gpus"]), float(doc["vram_gib"]),
+                    row["description"])
+
+    # -- intents ------------------------------------------------------------------
+
+    @_locked
+    def add_intent(self, name: str, handle: str, configuration: str, *,
+                   description: str | None = None,
+                   idle_release_minutes: float | None = None,
+                   origin: str = "authored") -> str:
+        ids.check_name(name)
+        ids.check_handle(handle)
+        config = self._require(configuration)
+        iid = ids.mint(ids.INTENT)
+        now = _now()
+        self._claim_handle(handle)
+        try:
+            self.db.execute(
+                "INSERT INTO intents VALUES (?,?,?,?,?,?,?,?,?)",
+                (iid, name, handle, ids.handle_key(handle), description,
+                 json.dumps({"configuration": config.id,
+                             "idle_release_minutes": idle_release_minutes}),
+                 origin, now, now))
+        except sqlite3.IntegrityError as exc:
+            self.db.rollback()
+            raise ValueError(self._clash(name, handle)) from exc
+        self.db.commit()
+        return iid
+
+    @_locked
+    def intents(self) -> list[Intent]:
+        return [self._intent(r) for r in
+                self.db.execute("SELECT * FROM intents ORDER BY name").fetchall()]
+
+    @_locked
+    def get_intent(self, ref: str) -> Intent | None:
+        row = self._by_id_or_name("intents", ref)
+        return None if row is None else self._intent(row)
+
+    @_locked
+    def update_intent(self, ref: str, *, name: str | None = None,
+                      description: str | None = None, configuration: str | None = None,
+                      idle_release_minutes: float | None = None,
+                      clear_idle_release: bool = False) -> None:
+        """Everything but the handle, which changes only through `change_handle`."""
+        intent = self._require_intent(ref)
+        doc = {"configuration": intent.configuration_id,
+               "idle_release_minutes": intent.idle_release_minutes}
+        if configuration is not None:
+            doc["configuration"] = self._require(configuration).id
+        if idle_release_minutes is not None or clear_idle_release:
+            doc["idle_release_minutes"] = idle_release_minutes
+        if name is not None:
+            ids.check_name(name)
+        try:
+            self.db.execute(
+                "UPDATE intents SET name = ?, description = ?, doc = ?, updated_at = ?"
+                " WHERE id = ?",
+                (name if name is not None else intent.name,
+                 description if description is not None else intent.description,
+                 json.dumps(doc), _now(), intent.id))
+        except sqlite3.IntegrityError as exc:
+            raise ValueError(f"an intent named {name!r} already exists") from exc
+        self.db.commit()
+
+    @_locked
+    def change_handle(self, ref: str, handle: str, *, keep_old: str = "retired") -> None:
+        """Give an intent a new handle. The old one is `retired` -- refused, with a message
+        naming its replacement -- unless kept as an `alias` that still resolves
+        (`docs/design.md`, "Client handles are the contract")."""
+        if keep_old not in ("retired", "alias"):
+            raise ValueError("the old handle is kept as 'retired' or 'alias'")
+        ids.check_handle(handle)
+        intent = self._require_intent(ref)
+        if handle == intent.handle:
+            return
+        self._claim_handle(handle, for_intent=intent.id)
+        try:
+            self.db.execute(
+                "UPDATE intents SET handle = ?, handle_key = ?, updated_at = ? WHERE id = ?",
+                (handle, ids.handle_key(handle), _now(), intent.id))
+        except sqlite3.IntegrityError as exc:
+            self.db.rollback()
+            raise ValueError(f"the handle {handle!r} is taken") from exc
+        if ids.handle_key(handle) != ids.handle_key(intent.handle):
+            self.db.execute(
+                "INSERT OR REPLACE INTO former_handles VALUES (?,?,?,?,?)",
+                (ids.handle_key(intent.handle), intent.handle, intent.id, keep_old, _now()))
+        self.db.commit()
+
+    @_locked
+    def former_handles(self, ref: str) -> list[tuple[str, str]]:
+        intent = self._require_intent(ref)
+        return [(r["handle"], r["kind"]) for r in self.db.execute(
+            "SELECT * FROM former_handles WHERE intent_id = ? ORDER BY replaced_at",
+            (intent.id,)).fetchall()]
+
+    @_locked
+    def forget_handle(self, handle: str) -> None:
+        """Drop a retired handle or an alias, so it neither resolves nor names a
+        replacement."""
+        self.db.execute("DELETE FROM former_handles WHERE handle_key = ?",
+                        (ids.handle_key(handle),))
+        self.db.commit()
+
+    @_locked
+    def resolve(self, model: str) -> Resolved | None:
+        """What a client's model names. Handles only: never an id, never a name."""
+        row = self.db.execute("SELECT * FROM intents WHERE handle = ?", (model,)).fetchone()
+        if row is not None:
+            return Resolved(self._intent(row), "handle")
+        former = self.db.execute("SELECT * FROM former_handles WHERE handle = ?",
+                                 (model,)).fetchone()
+        if former is not None:
+            intent = self.get_intent(former["intent_id"])
+            if intent is not None:
+                return Resolved(intent, "alias" if former["kind"] == "alias" else "retired")
+        return None
+
+    @_locked
+    def delete_intent(self, ref: str) -> None:
+        intent = self._require_intent(ref)
+        self.db.execute("DELETE FROM intents WHERE id = ?", (intent.id,))
+        self.db.commit()
+
+    def _claim_handle(self, handle: str, for_intent: str | None = None) -> None:
+        """A handle is free if no intent has it now. A former handle -- retired or an
+        alias -- can be reused, and reuse removes it from where it was."""
+        key = ids.handle_key(handle)
+        current = self.db.execute("SELECT id, handle FROM intents WHERE handle_key = ?",
+                                  (key,)).fetchone()
+        if current is not None and current["id"] != for_intent:
+            raise ValueError(f"the handle {handle!r} is taken"
+                             + (f" (as {current['handle']!r}, which differs only in case)"
+                                if current["handle"] != handle else ""))
+        self.db.execute("DELETE FROM former_handles WHERE handle_key = ?", (key,))
+
+    def _clash(self, name: str, handle: str) -> str:
+        if self.db.execute("SELECT 1 FROM intents WHERE name = ?", (name,)).fetchone():
+            return f"an intent named {name!r} already exists"
+        return f"the handle {handle!r} is taken"
+
+    def _require_intent(self, ref: str) -> Intent:
+        intent = self.get_intent(ref)
+        if intent is None:
+            raise KeyError(f"no intent {ref!r}")
+        return intent
+
+    @staticmethod
+    def _intent(row: sqlite3.Row) -> Intent:
+        doc = json.loads(row["doc"])
+        return Intent(row["id"], row["name"], row["handle"], doc["configuration"],
+                      row["description"], doc.get("idle_release_minutes"), row["origin"])
+
+    # -- settings ------------------------------------------------------------------
+
+    @_locked
+    def settings(self) -> dict[str, object]:
+        out = dict(SETTINGS_DEFAULTS)
+        for row in self.db.execute("SELECT * FROM settings").fetchall():
+            out[row["key"]] = json.loads(row["value"])
+        return out
+
+    @_locked
+    def set_setting(self, key: str, value: object) -> None:
+        if key not in SETTINGS_DEFAULTS:
+            raise KeyError(f"no setting {key!r}; there are {', '.join(SETTINGS_DEFAULTS)}")
+        if type(value) is not type(SETTINGS_DEFAULTS[key]) and not (
+                isinstance(SETTINGS_DEFAULTS[key], float) and isinstance(value, int)
+                and not isinstance(value, bool)):
+            raise ValueError(f"{key} takes a {type(SETTINGS_DEFAULTS[key]).__name__}")
+        self.db.execute("INSERT OR REPLACE INTO settings VALUES (?, ?)",
+                        (key, json.dumps(value)))
+        self.db.commit()
+
     # -- engine sessions ----------------------------------------------------------
 
     @_locked
@@ -348,6 +662,12 @@ class Store:
                 for r in self.db.execute("SELECT * FROM engine_sessions").fetchall()]
 
     # -- internals --------------------------------------------------------------
+
+    def _by_id_or_name(self, table: str, ref: str) -> sqlite3.Row | None:
+        """Ids win, though a name can no longer be shaped like one (store/ids.py)."""
+        row = self.db.execute(f"SELECT * FROM {table} WHERE id = ?", (ref,)).fetchone()
+        return row or self.db.execute(f"SELECT * FROM {table} WHERE name = ?",
+                                      (ref,)).fetchone()
 
     def _require(self, ref: str) -> ConfigEntry:
         entry = self.get(ref)
@@ -374,7 +694,7 @@ class Store:
             id=row["id"], name=row["name"],
             config=EngineConfig.from_doc(row["name"], json.loads(row["doc"])),
             origin=row["origin"], derived_by=row["derived_by"],
-            derived_from=row["derived_from"], note=row["note"],
+            derived_from=row["derived_from"], description=row["description"],
             created_at=row["created_at"], updated_at=row["updated_at"],
             status=status, run_count=total["c"] or 0,
             last_run=None if last is None else self._run(last),
@@ -389,6 +709,7 @@ class Store:
             startup_seconds=row["startup_seconds"], compile_state=row["compile_state"],
             became_ready=bool(row["became_ready"]),
             facts=json.loads(row["facts"]), fingerprint=json.loads(row["fingerprint"]),
+            slot_id=row["slot_id"],
         )
 
     def __iter__(self) -> Iterator[ConfigEntry]:

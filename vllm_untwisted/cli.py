@@ -71,10 +71,56 @@ async def cmd_add(client: httpx.AsyncClient, args) -> int:
     # Read here, parse there, as for import-sh.
     r = await client.post("/api/configs/import-yaml",
                           json={"name": args.name or path.stem, "content": path.read_text(),
-                                "note": args.note})
+                                "description": args.description})
     if r.status_code >= 400:
         return _fail(r)
     print(f"added  {r.json()['name']}")
+    return 0
+
+
+async def cmd_slot(client: httpx.AsyncClient, args) -> int:
+    if args.action == "add":
+        r = await client.post("/api/slots", json={
+            "name": args.name, "gpus": [int(g) for g in args.gpus.split(",")],
+            "vram_gib": args.vram, "description": args.description})
+    elif args.action == "rm":
+        r = await client.delete(f"/api/slots/{args.name}")
+    else:
+        r = await client.get("/api/slots")
+        if r.status_code < 400:
+            for s in r.json():
+                gpus = ",".join(map(str, s["gpus"]))
+                print(f"{s['name']:<20} gpus {gpus:<6} {s['vram_gib']:>6.1f} GiB each  {s['id']}")
+            return 0
+    if r.status_code >= 400:
+        return _fail(r)
+    if r.content:
+        print(f"{args.action:<6} {r.json()['name']}")
+    return 0
+
+
+async def cmd_intent(client: httpx.AsyncClient, args) -> int:
+    if args.action == "add":
+        r = await client.post("/api/intents", json={
+            "name": args.name, "handle": args.handle, "configuration": args.config,
+            "description": args.description,
+            "idle_release_minutes": args.idle_release})
+    elif args.action == "handle":
+        r = await client.patch(f"/api/intents/{args.name}", json={
+            "handle": args.handle, "keep_old": "alias" if args.alias else "retired"})
+    elif args.action == "rm":
+        r = await client.delete(f"/api/intents/{args.name}")
+    else:
+        r = await client.get("/api/intents")
+        if r.status_code < 400:
+            for i in r.json():
+                print(f"{i['handle']:<24} {i['name']:<36} -> {i['configuration']}")
+            return 0
+    if r.status_code >= 400:
+        return _fail(r)
+    if r.content:
+        body = r.json()
+        print(f"{args.action:<6} {body['name']}  (clients send model={body['handle']!r})")
     return 0
 
 
@@ -120,8 +166,8 @@ async def cmd_show(client: httpx.AsyncClient, args) -> int:
         return _fail(r)
     e = r.json()
     print(f"{e['name']}  [{e['id']}]  {e['status']}")
-    if e["note"]:
-        print(f"  note     {e['note']}")
+    if e["description"]:
+        print(f"  about    {e['description']}")
     print(f"  origin   {e['origin']}")
     print(f"  created  {e['created_at']}")
     print()
@@ -161,7 +207,7 @@ async def cmd_export(client: httpx.AsyncClient, args) -> int:
         if not entries:
             print(f"error: no configuration {args.ref!r}", file=sys.stderr)
             return 1
-    print(json.dumps([{"name": e["name"], "note": e["note"], "origin": e["origin"],
+    print(json.dumps([{"name": e["name"], "description": e["description"], "origin": e["origin"],
                        **e["doc"]} for e in entries],
                      indent=2))
     return 0
@@ -414,8 +460,28 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("add", help="store a vLLM config file (what `vllm serve --config` takes)")
     p.add_argument("file")
     p.add_argument("name", nargs="?", help="defaults to the file's name")
-    p.add_argument("--note")
+    p.add_argument("--description")
     p.set_defaults(func=cmd_add)
+
+    p = sub.add_parser("slot", help="the GPU budgets engines run in")
+    p.add_argument("action", choices=["ls", "add", "rm"], nargs="?", default="ls")
+    p.add_argument("name", nargs="?")
+    p.add_argument("--gpus", help="GPU indices, e.g. 0 or 0,1")
+    p.add_argument("--vram", type=float, help="GiB on each of those GPUs")
+    p.add_argument("--description")
+    p.set_defaults(func=cmd_slot)
+
+    p = sub.add_parser("intent", help="what clients ask for, by handle")
+    p.add_argument("action", choices=["ls", "add", "handle", "rm"], nargs="?", default="ls")
+    p.add_argument("name", nargs="?")
+    p.add_argument("--handle", help="what clients send as the model")
+    p.add_argument("--config", help="the configuration it runs")
+    p.add_argument("--description")
+    p.add_argument("--idle-release", type=float, dest="idle_release",
+                   help="minutes idle before its engine is stopped (0 never)")
+    p.add_argument("--alias", action="store_true",
+                   help="with `handle`: keep the old handle working rather than retiring it")
+    p.set_defaults(func=cmd_intent)
 
     p = sub.add_parser("import-sh", help="read invocations out of shell scripts")
     p.add_argument("files", nargs="+")
