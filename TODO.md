@@ -222,7 +222,11 @@ that drops it leaves requests generating for nobody).
 **The template rule is a requirement, not a feature:** once engines trust request
 templates, the router strips client-supplied `chat_template`, blocks LoRA load/unload,
 and is the only thing that can reach an engine port. Test the stripping as deliberately
-as the SSE cases. See [docs/design.md](docs/design.md).
+as the SSE cases.
+
+**Names never cross it:** the `model` field resolves against intent handles and aliases
+only, and the `model` in every response, streamed chunks included, is rewritten back to
+the handle the client sent. See [docs/design.md](docs/design.md) ("Identity").
 
 ## `engine-slots` -- Several engines, started on demand, released when idle
 
@@ -240,7 +244,8 @@ take a start in the foreground.
 
 Define a slot budget as what the engine process holds, CUDA context included, and
 derive `gpu_memory_utilization` from it -- a second engine on a card sees the first as
-missing free memory. See [docs/design.md](docs/design.md).
+missing free memory. An engine's id is its run's id, replacing `EngineRecord`'s own. See
+[docs/design.md](docs/design.md).
 
 ## `sleep-mode` -- Find out whether sleeping beats shutting down
 
@@ -266,21 +271,13 @@ the same way configurations are kept, with derived configurations recording the 
 and slot they were rendered for. The store is the candidate because the provenance
 fields this needs already exist there. The pre-defined catalogue is loaded from
 hand-managed YAML with references by name, ids assigned on load; a seed with real data
-is at `vllm_untwisted/catalogue/models.yaml`. "Configuration" keeps its meaning -- a rendered
+is at `vllm_untwisted/catalogue/models.yaml`. Identity follows the rules in
+[docs/design.md](docs/design.md) ("Identity"): kind-prefixed ids, which the existing
+`cfg`/`run` ids adopt in the same change, as configurations' `note` becomes the common
+`description`; shipped entries matched by natural key and read-only; client handles
+supplied by the user and owned by the intent, retired with a pointer when changed. "Configuration" keeps its meaning -- a rendered
 invocation. Intents state concurrency alongside context, and an intent's modes feed
 LoRA sizing into the render. See [docs/design.md](docs/design.md).
-
-## `identity` -- IDs and references, settled before anything is stored
-
-Every new object -- catalogue entry, intent, mode, slot, API key -- has an opaque id and
-a mutable unique name; references hold ids. Unblocks storing intents and modes at all,
-since a reference scheme is the expensive thing to change after the fact.
-
-**Candidate approach:** the store's existing rule extended everywhere, with one
-exception designed deliberately: the client-visible model name, which is a contract
-written into other people's configs. It needs a namespacing rule (two intents may expose
-modes of the same name) and probably aliases so a rename does not break clients. See
-[docs/design.md](docs/design.md).
 
 ## `request-progress` -- Say what a long wait is waiting on
 

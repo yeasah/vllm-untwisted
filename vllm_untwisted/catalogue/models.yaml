@@ -19,6 +19,12 @@
 #   chat_templates[].type
 #                        hf_repo: `repo`, plus `path` within it when the repo holds several
 #                        vllm: `path` within vLLM's own source tree
+#   description          optional free text on any named entry
+#   renamed_from         a list of an entry's earlier names, so a store loaded under one of
+#                        them keeps the entry's id instead of losing it. Removing an entry
+#                        withdraws it rather than deleting it: an intent still using it
+#                        keeps working, and it cannot be newly chosen
+#                        (docs/design.md, "Identity")
 
 models:
 - model: 'Qwen/Qwen3.8-27B'
@@ -35,11 +41,11 @@ models:
   - name: 'Qwen-Sharp-Chat-Templates'
     type: 'hf_repo'
     repo: 'peculiar-ragdoll/Qwen-Sharp-Chat-Templates'
-    descr: 'This is a drop-in fix for any Qwen3.5, 3.6, or 3.8 model, optimizing the models for knowledge work and coding.'
+    description: 'This is a drop-in fix for any Qwen3.5, 3.6, or 3.8 model, optimizing the models for knowledge work and coding.'
   - name: 'Qwen-Fixed-Chat-Templates'
     type: 'hf_repo'
     repo: 'froggeric/Qwen-Fixed-Chat-Templates'
-    descr: 'Fixed jinja chat templates for Qwen 3.5, 3.6 & 3.8 (v22.5)'
+    description: 'Fixed jinja chat templates for Qwen 3.5, 3.6 & 3.8 (v22.5)'
   loras:
   - name: 'Velocity'
     repo: 'joycx/Qwen3.8-27B-Velocity'
