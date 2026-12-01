@@ -124,11 +124,16 @@ class Router:
         ])
 
     def upstream(self, request: Request) -> str | Unavailable:
-        """Where this request goes. One engine today, so the request is not consulted."""
-        supervisor = self.manager.supervisor
-        if supervisor.state is EngineState.READY and supervisor.record is not None:
-            return f"http://127.0.0.1:{supervisor.record.port}"
-        if supervisor.state is EngineState.STARTING:
+        """Where this request goes. Interim, while nothing resolves a client's model: the
+        one engine that is ready."""
+        live = self.manager.live()
+        ready = [e for e in live if e.state is EngineState.READY and e.record is not None]
+        if len(ready) == 1:
+            return f"http://127.0.0.1:{ready[0].record.port}"
+        if len(ready) > 1:
+            return Unavailable("several engines are running and nothing yet says which "
+                               "this request is for", "engine_ambiguous")
+        if any(e.state is EngineState.STARTING for e in live):
             return Unavailable("an engine is starting", "engine_starting", retry_after=5)
         return Unavailable("no engine is running", "engine_unavailable")
 
@@ -136,7 +141,7 @@ class Router:
         """The router's own liveness, for a container healthcheck. Up whether or not an
         engine is; the engine's state rides along."""
         return JSONResponse({"status": "ok",
-                             "engine": str(self.manager.supervisor.state)})
+                             "engines": {e.id: str(e.state) for e in self.manager.live()}})
 
     async def relay(self, request: Request) -> Response:
         if (request.method, request.url.path) not in ALLOWED:

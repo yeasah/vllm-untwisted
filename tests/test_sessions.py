@@ -110,14 +110,15 @@ async def test_a_crashed_managers_engine_is_found_by_its_recorded_session(
         store, owner, supervisor):
     """Nothing left in the engine carries a visible mark -- the leader is dead and the
     survivor is retitled -- so only the session written down at spawn can find it."""
-    first = Manager(store, supervisor(), fingerprint={}, owner=owner, reap_orphans=False)
+    first = Manager(store, supervisor, fingerprint={}, owner=owner, reap_orphans=False,
+                    gpus=[])
     store.add(cfg("--spawn-unmarked-child"))
-    await first.start("fake")
-    child = child_pid(first.supervisor, "unmarked")
-    os.kill(first.supervisor.record.pid, signal.SIGKILL)  # and `first` never stops it
+    started = await first.start("fake")
+    child = child_pid(started.engine.supervisor, "unmarked")
+    os.kill(started.record.pid, signal.SIGKILL)  # and `first` never stops it
     await asyncio.sleep(0.5)
 
-    second = Manager(store, supervisor(), fingerprint={}, owner=owner)
+    second = Manager(store, supervisor, fingerprint={}, owner=owner, gpus=[])
     assert child in [o.pid for o in second.reclaimed_orphans]
     assert await gone(child)
     assert store.sessions() == []
@@ -127,12 +128,13 @@ async def test_a_supervised_engine_is_not_reaped_by_a_second_manager(
         store, owner, supervisor):
     """The CLI's embedded server starting beside a serving manager must not take its
     engine: a leader whose parent is alive is being looked after."""
-    first = Manager(store, supervisor(), fingerprint={}, owner=owner, reap_orphans=False)
+    first = Manager(store, supervisor, fingerprint={}, owner=owner, reap_orphans=False,
+                    gpus=[])
     store.add(cfg())
-    await first.start("fake")
-    second = Manager(store, supervisor(), fingerprint={}, owner=owner)
+    started = await first.start("fake")
+    second = Manager(store, supervisor, fingerprint={}, owner=owner, gpus=[])
     assert second.reclaimed_orphans == []
-    assert alive(first.supervisor.record.pid)
+    assert alive(started.record.pid)
     await first.stop()
     assert store.sessions() == []
 

@@ -244,28 +244,44 @@ async def cmd_api(client: httpx.AsyncClient, args) -> int:
 
 
 async def cmd_ps(client: httpx.AsyncClient, args) -> int:
-    engine = (await client.get("/api/engine")).json()
-    if engine["state"] == "stopped" and not engine["config"]:
-        print("no engine running", file=sys.stderr)
-        return 0
-    started = f"{engine['startup_seconds']:.1f}s" if engine["startup_seconds"] else "-"
-    print(f"{engine['id'] or '-':<10} {engine['config'] or '-':<34} {engine['state']:<9} "
-          f"port {engine['port'] or '-'}  started in {started}")
-    for reclaimed in engine["reclaimed_orphans"]:
+    engines = (await client.get("/api/engines")).json()
+    if not engines:
+        print("no engines running", file=sys.stderr)
+    for e in engines:
+        started = f"{e['startup_seconds']:.1f}s" if e["startup_seconds"] else "-"
+        print(f"{e['id']:<18} {e['intent'] or e['config']:<30} {e['state']:<9} "
+              f"{e['slot']:<14} port {e['port'] or '-':<6} started in {started}")
+    for reclaimed in (await client.get("/api/box")).json()["reclaimed_orphans"]:
         print(f"reclaimed orphaned engine: {reclaimed}", file=sys.stderr)
     return 0
 
 
 async def cmd_stop(client: httpx.AsyncClient, args) -> int:
-    r = await client.post("/api/engine/stop")
+    """Stop one engine by id, or all of them. With neither, the only one -- several
+    running is a question this will not guess the answer to."""
+    if args.id:
+        r = await client.post(f"/api/engines/{args.id}/stop")
+        if r.status_code >= 400:
+            return _fail(r)
+        print(f"stopped {args.id}")
+        return 0
+    engines = (await client.get("/api/engines")).json()
+    if len(engines) > 1 and not args.all:
+        print("several engines are running; name one, or --all:", file=sys.stderr)
+        for e in engines:
+            print(f"  {e['id']}  {e['intent'] or e['config']}", file=sys.stderr)
+        return 1
+    r = await client.post("/api/engines/stop")
     if r.status_code >= 400:
         return _fail(r)
-    print(f"engine {r.json()['state']}")
+    for e in r.json():
+        print(f"stopped {e['id']}")
     return 0
 
 
-async def _watch_engine(client: httpx.AsyncClient, args) -> int:
-    """Consume the event stream until the engine settles.
+async def _watch_engine(client: httpx.AsyncClient, args, engine_id: str) -> int:
+    """Consume the event stream until this engine settles. Others may be running and
+    starting too; their events are not this command's.
 
     No polling. `docs/design.md` says a client that polls for state is a sign the state
     belongs on the stream, so the ready event carries everything worth printing and this
@@ -281,6 +297,8 @@ async def _watch_engine(client: httpx.AsyncClient, args) -> int:
             if not line.startswith("data: "):
                 continue
             data = json.loads(line.removeprefix("data: "))
+            if data.get("id") != engine_id:
+                continue
 
             if event == "engine.log":
                 if args.verbose:
@@ -335,9 +353,17 @@ async def cmd_run(client: httpx.AsyncClient, args) -> int:
               "is part of this command and exits with it", file=sys.stderr)
         return 2
 
-    r = await client.post("/api/engine/start", json={"ref": args.ref})
+    # A configuration by that name or id, or else an intent, which runs its own.
+    body: dict = {"slot": args.slot}
+    if (await client.get(f"/api/configs/{args.ref}")).status_code == 200:
+        body["ref"] = args.ref
+    else:
+        body["intent"] = args.ref
+    r = await client.post("/api/engines", json=body)
     if r.status_code >= 400:
         return _fail(r)
+    engine_id = r.json()["id"]
+    stop_url = f"/api/engines/{engine_id}/stop"
 
     interrupted = asyncio.Event()
     stopping = False
@@ -352,7 +378,7 @@ async def cmd_run(client: httpx.AsyncClient, args) -> int:
             interrupted.set()
             return
         task = asyncio.ensure_future(
-            client.post("/api/engine/stop", params={"force": True}, timeout=30.0))
+            client.post(stop_url, params={"force": True}, timeout=30.0))
         escalations.add(task)
         task.add_done_callback(escalations.discard)
 
@@ -365,7 +391,7 @@ async def cmd_run(client: httpx.AsyncClient, args) -> int:
             loop.add_signal_handler(sig, on_signal)
             installed.append(sig)
 
-    watcher = asyncio.create_task(_watch_engine(client, args))
+    watcher = asyncio.create_task(_watch_engine(client, args, engine_id))
     waiter = asyncio.create_task(interrupted.wait())
     outcome = 1
     try:
@@ -390,7 +416,7 @@ async def cmd_run(client: httpx.AsyncClient, args) -> int:
                     print("stopping the engine (interrupt again to stop waiting for it)",
                           file=sys.stderr)
             with contextlib.suppress(Exception):
-                await client.post("/api/engine/stop", timeout=60.0)
+                await client.post(stop_url, timeout=60.0)
         for task in list(escalations):
             with contextlib.suppress(Exception):
                 await task
@@ -442,8 +468,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--router-port", type=int, default=8020)
     p.set_defaults(sync=cmd_serve)
 
-    p = sub.add_parser("run", help="start a stored configuration")
-    p.add_argument("ref")
+    p = sub.add_parser("run", help="start a configuration, or an intent's")
+    p.add_argument("ref", help="a configuration, or else an intent, by name or id")
+    p.add_argument("--slot", help="the slot to start it in; otherwise the smallest free fit")
     p.add_argument("--once", action="store_true",
                    help="stop as soon as it is healthy (a warmup or measurement pass)")
     p.add_argument("-d", "--detach", action="store_true",
@@ -454,7 +481,9 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("ps", help="show the running engine")
     p.set_defaults(func=cmd_ps)
 
-    p = sub.add_parser("stop", help="stop the running engine")
+    p = sub.add_parser("stop", help="stop an engine, or all of them")
+    p.add_argument("id", nargs="?")
+    p.add_argument("--all", action="store_true")
     p.set_defaults(func=cmd_stop)
 
     p = sub.add_parser("add", help="store a vLLM config file (what `vllm serve --config` takes)")

@@ -31,8 +31,9 @@ def events(tmp_path) -> Path:
 @pytest.fixture
 async def manager(tmp_path, events):
     store = Store(tmp_path / "s.db")
-    sup = Supervisor(start_timeout=15.0, poll_interval=0.05, shm_root=str(tmp_path))
-    manager = Manager(store, sup, fingerprint={"test": "1"}, reap_orphans=False)
+    manager = Manager(store, lambda: Supervisor(start_timeout=15.0, poll_interval=0.05,
+                                                shm_root=str(tmp_path)),
+                      fingerprint={"test": "1"}, reap_orphans=False, gpus=[])
     store.add(EngineConfig(name="fake", options={"model": "a-model",
                                                  "events_file": str(events)},
                            launcher=(sys.executable, FAKE)))
@@ -190,15 +191,13 @@ async def test_a_body_that_cannot_be_checked_is_refused(manager, endpoint, event
 async def test_the_address_survives_an_engine_restart(manager, endpoint):
     """The point of the router: clients keep one address while engines come and go,
     each on a port of its own."""
-    await manager.start("fake")
-    first_port = manager.supervisor.record.port
+    first_port = (await manager.start("fake")).record.port
     assert (await endpoint.post("/v1/chat/completions", json=chat())).status_code == 200
 
     await manager.stop()
     assert (await endpoint.post("/v1/chat/completions", json=chat())).status_code == 503
 
-    await manager.start("fake")
-    assert manager.supervisor.record.port != first_port
+    assert (await manager.start("fake")).record.port != first_port
     assert (await endpoint.post("/v1/chat/completions", json=chat())).status_code == 200
 
 
@@ -245,4 +244,4 @@ async def test_one_process_serves_the_management_api_and_the_router_apart(manage
 
     server.should_exit = True
     await serving
-    assert manager.supervisor.state is EngineState.STOPPED
+    assert manager.engines == {}

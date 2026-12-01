@@ -23,8 +23,9 @@ def cfg(name="c", *extra: str) -> EngineConfig:
 @pytest.fixture
 def manager(tmp_path):
     store = Store(tmp_path / "s.db")
-    sup = Supervisor(start_timeout=15.0, poll_interval=0.05, shm_root=str(tmp_path))
-    yield Manager(store, sup, fingerprint=FINGERPRINT)
+    yield Manager(store, lambda: Supervisor(start_timeout=15.0, poll_interval=0.05,
+                                            shm_root=str(tmp_path)),
+                  fingerprint=FINGERPRINT, gpus=[])
     store.close()
 
 
@@ -85,10 +86,10 @@ async def test_a_configuration_that_stops_working_is_regressed(manager):
 async def test_one_start_is_one_run_even_when_the_engine_dies(manager):
     """Recording the death separately would double-count every start."""
     cid = manager.store.add(cfg("c", "--die-after-ready", "0.2"))
-    await manager.start(cid)
+    started = await manager.start(cid)
     import asyncio
     await asyncio.sleep(1.0)
-    assert manager.supervisor.state is EngineState.FAILED
+    assert started.engine.state is EngineState.FAILED
     await manager.stop()
 
     runs = manager.store.runs(cid)

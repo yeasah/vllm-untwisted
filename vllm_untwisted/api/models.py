@@ -90,7 +90,11 @@ class ImportShOut(BaseModel):
 
 
 class StartIn(BaseModel):
-    ref: str
+    #: A configuration to start; or name an intent instead, which runs its own.
+    ref: str | None = None
+    intent: str | None = None
+    #: A slot to start it in. Otherwise the smallest free one that fits.
+    slot: str | None = None
 
 
 class EngineOut(BaseModel):
@@ -109,8 +113,10 @@ class EngineOut(BaseModel):
     failure_summary: str | None = None
     facts: dict[str, str] = Field(default_factory=dict)
     reclaimed_shm: list[str] = Field(default_factory=list)
-    #: Engines a previous manager left running and this one killed at startup.
-    reclaimed_orphans: list[str] = Field(default_factory=list)
+    slot: str | None = None
+    intent: str | None = None
+    in_flight: int = 0
+    idle_seconds: float = 0.0
 
 
 class SlotIn(BaseModel):

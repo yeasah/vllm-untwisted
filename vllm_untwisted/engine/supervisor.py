@@ -108,7 +108,8 @@ class Supervisor:
 
     # -- lifecycle --------------------------------------------------------------
 
-    async def start(self, config: EngineConfig, port: int | None = None) -> EngineRecord:
+    async def start(self, config: EngineConfig, port: int | None = None,
+                    engine_id: str | None = None) -> EngineRecord:
         if self.state in (EngineState.STARTING, EngineState.READY, EngineState.STOPPING):
             raise EngineStartError(f"engine is {self.state}; stop it first")
 
@@ -128,7 +129,8 @@ class Supervisor:
 
         port = port or pick_free_port()
         record = EngineRecord(
-            id=uuid.uuid4().hex[:8],
+            # The run's id, from a manager: an engine and its run are one event.
+            id=engine_id or uuid.uuid4().hex[:8],
             config_name=config.name,
             state=EngineState.STARTING,
             port=port,

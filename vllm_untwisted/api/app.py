@@ -44,7 +44,7 @@ from vllm_untwisted.api.models import (
     StartIn,
 )
 from vllm_untwisted.engine import EngineConfig, EngineState, Supervisor
-from vllm_untwisted.manager import Manager
+from vllm_untwisted.manager import Engine, Manager, NoRoom, Started
 from vllm_untwisted.store import ConfigEntry, Store
 from vllm_untwisted.store.db import RunRecord
 from dataclasses import asdict
@@ -98,47 +98,103 @@ async def _lifespan(app: FastAPI):
 
 
 async def begin_shutdown(app: FastAPI) -> None:
-    """Stop the engine and end the event streams. Idempotent.
+    """Stop every engine and end the event streams. Idempotent.
 
     In this order, and before the server waits for its connections: a streaming completion
     ends when its engine does, and an event stream ends only when told to -- so a server
-    that waited for connections first would wait for ever, with the engine still running.
+    that waited for connections first would wait for ever, with the engines still running.
     """
     app.state.shutting_down = True
-    task = app.state.starting
-    if task is not None and not task.done():
-        task.cancel()
-        with contextlib.suppress(asyncio.CancelledError, Exception):
-            await task
-    with contextlib.suppress(Exception):
-        await app.state.manager.stop()
-    app.state.events.publish("engine.state", state="stopped")
+    await stop_engines(app)
     app.state.events.close()
 
 
 def hurry(app: FastAPI) -> None:
-    """A second signal during shutdown: stop waiting for the engine to exit politely.
+    """A second signal during shutdown: stop waiting for engines to exit politely.
     Synchronous, because it runs in a signal handler."""
-    app.state.manager.supervisor.kill()
+    app.state.manager.kill()
+
+
+def engine_event(engine: Engine, **extra) -> dict:
+    """Everything a client needs about an engine's state, on the event itself. A client
+    that has to fetch the details afterwards is polling, and polling is the signal that
+    something belongs on the stream."""
+    record = engine.record
+    failure = record.failure if record else None
+    return {
+        "id": engine.id, "state": str(engine.state), "config": engine.entry.name,
+        "config_id": engine.entry.id, "slot": engine.slot.name,
+        "intent": engine.intent.handle if engine.intent else None,
+        "port": record.port if record else None,
+        "startup_seconds": record.startup_seconds if record else None,
+        "compile_state": engine.supervisor.compile_state,
+        "facts": dict(record.facts) if record else {},
+        "reclaimed_shm": list(record.reclaimed_shm) if record else [],
+        "failure_kind": None if failure is None else str(failure.kind),
+        "failure_summary": None if failure is None else failure.summary,
+        **extra,
+    }
+
+
+async def launch(app: FastAPI, engine: Engine) -> Started | None:
+    """Start a reserved engine, publishing as it goes. The one way an engine starts,
+    whether a person asked for it or a request did."""
+    app.state.events.publish("engine.state", **engine_event(engine, state="starting"))
+    try:
+        started = await app.state.manager.launch(engine)
+    except Exception as exc:  # a start that fails to even launch
+        app.state.events.publish("engine.state",
+                                 **engine_event(engine, state="failed", error=str(exc)))
+        return None
+    app.state.events.publish("engine.state", **engine_event(started.engine))
+    return started
+
+
+def start_in_background(app: FastAPI, engine: Engine) -> asyncio.Task:
+    task = asyncio.create_task(launch(app, engine), name=f"start-{engine.id}")
+    app.state.starting[engine.id] = task
+    task.add_done_callback(lambda _: app.state.starting.pop(engine.id, None))
+    return task
+
+
+async def stop_engines(app: FastAPI, engine_id: str | None = None, *,
+                       force: bool = False) -> None:
+    """Stop one engine, or all of them. `force` does not wait for them to exit politely:
+    their sessions are killed at once, and a stop already waiting out its grace finishes
+    too -- for an impatient second interrupt, which must still never mean leaving one
+    running."""
+    manager: Manager = app.state.manager
+    if force:
+        manager.kill(engine_id)
+    for eid, task in list(app.state.starting.items()):
+        if (engine_id is None or eid == engine_id) and not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+    stopping = [e for e in manager.engines.values() if engine_id in (None, e.id)]
+    with contextlib.suppress(Exception):
+        await manager.stop(engine_id)
+    for engine in stopping:
+        app.state.events.publish("engine.state", **engine_event(engine, state="stopped"))
 
 
 def create_app(store: Store | None = None, manager: Manager | None = None) -> FastAPI:
     app = FastAPI(title="vllm-untwisted", version="0.0.1", lifespan=_lifespan)
     app.state.store = store or Store(_default_store())
-    app.state.manager = manager or Manager(app.state.store, Supervisor())
+    app.state.manager = manager or Manager(app.state.store)
     app.state.events = EventBus()
     for orphan in app.state.manager.reclaimed_orphans:
         # Loud on purpose: an engine outliving its manager means the manager died badly,
         # and that is worth knowing about when the next thing goes wrong.
         app.state.events.publish("engine.reclaimed", pid=orphan.pid,
                                  cmdline=orphan.cmdline[:200])
-    app.state.starting = None
+    #: Starts in progress, by engine id.
+    app.state.starting = {}
     app.state.shutting_down = False
 
-    # Engine output goes straight onto the stream. Synchronous by design: this runs in
-    # the supervisor's log pump, which must not wait on a slow subscriber.
-    app.state.manager.supervisor.subscribe(
-        lambda line: app.state.events.publish("engine.log", line=line))
+    # Engine output goes straight onto the stream, with the engine it came from.
+    app.state.manager.log_sinks.append(
+        lambda eid, line: app.state.events.publish("engine.log", id=eid, line=line))
 
     api = APIRouter(prefix="/api")
 
@@ -331,70 +387,76 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
             raise HTTPException(422, str(exc)) from exc
         return app.state.store.settings()
 
-    # -- engine -----------------------------------------------------------------
+    # -- engines ----------------------------------------------------------------
 
-    @api.get("/engine", response_model=EngineOut)
-    def engine_state() -> EngineOut:
-        return _engine_out(app)
+    @api.get("/engines", response_model=list[EngineOut])
+    def list_engines() -> list[EngineOut]:
+        return [_engine_out(e) for e in app.state.manager.engines.values()]
 
-    @api.post("/engine/start", response_model=EngineOut, status_code=202)
-    async def engine_start(body: StartIn) -> EngineOut:
+    @api.get("/engines/{engine_id}", response_model=EngineOut)
+    def get_engine(engine_id: str) -> EngineOut:
+        engine = app.state.manager.engines.get(engine_id)
+        if engine is None:
+            raise HTTPException(404, f"no engine {engine_id!r}")
+        return _engine_out(engine)
+
+    @api.post("/engines", response_model=EngineOut, status_code=202)
+    async def start_engine(body: StartIn) -> EngineOut:
+        """Start a configuration, or an intent's, in a free slot -- the named one, or the
+        smallest that fits. Never stops anything to make room: that is a decision about
+        what someone else is using, and a start request is not the place to make it.
+        Returns at once; the outcome arrives on the event stream."""
         manager: Manager = app.state.manager
         if app.state.shutting_down:
             # Otherwise a start can land between the shutdown's stop and its exit, and the
             # engine it launches has no one left to stop it.
             raise HTTPException(503, "the manager is shutting down")
-        if manager.supervisor.state in (EngineState.STARTING, EngineState.READY):
-            raise HTTPException(409, f"engine is {manager.supervisor.state}")
-        entry = _require(app, body.ref)
+        intent = None
+        ref = body.ref
+        if body.intent is not None:
+            intent = app.state.store.get_intent(body.intent)
+            if intent is None:
+                raise HTTPException(404, f"no intent {body.intent!r}")
+            if manager.engine_for(intent) is not None:
+                raise HTTPException(409, f"{intent.handle!r} is already running")
+            ref = intent.configuration_id
+        if ref is None:
+            raise HTTPException(422, "name a configuration (ref) or an intent")
+        try:
+            engine = manager.reserve(ref, slot=body.slot, intent=intent)
+        except KeyError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except NoRoom as exc:
+            raise HTTPException(409, str(exc)) from exc
+        start_in_background(app, engine)
+        return _engine_out(engine)
 
-        async def go() -> None:
-            app.state.events.publish("engine.state", state="starting", config=entry.name,
-                                     config_id=entry.id)
-            try:
-                started = await manager.start(entry.id)
-            except Exception as exc:  # a start that fails to even launch
-                app.state.events.publish("engine.state", state="failed", error=str(exc))
-                return
-            # Everything a client needs about the outcome, on the event itself. A
-            # client that has to fetch the details afterwards is polling, and polling is
-            # the signal that something belongs on this stream.
-            app.state.events.publish(
-                "engine.state",
-                id=started.record.id,
-                state=str(started.record.state),
-                config=entry.name,
-                config_id=entry.id,
-                port=started.record.port,
-                startup_seconds=started.record.startup_seconds,
-                compile_state=manager.supervisor.compile_state,
-                facts=dict(started.record.facts),
-                reclaimed_shm=list(started.record.reclaimed_shm),
-                failure_kind=None if not started.record.failure
-                else str(started.record.failure.kind),
-                failure_summary=None if not started.record.failure
-                else started.record.failure.summary,
-            )
+    @api.post("/engines/stop", response_model=list[EngineOut])
+    async def stop_all(force: bool = False) -> list[EngineOut]:
+        stopping = [_engine_out(e) for e in app.state.manager.engines.values()]
+        await stop_engines(app, force=force)
+        return stopping
 
-        app.state.starting = asyncio.create_task(go(), name=f"start-{entry.name}")
-        return EngineOut(state="starting", config=entry.name, config_id=entry.id)
+    @api.post("/engines/{engine_id}/stop", response_model=EngineOut)
+    async def stop_one(engine_id: str, force: bool = False) -> EngineOut:
+        engine = app.state.manager.engines.get(engine_id)
+        if engine is None:
+            raise HTTPException(404, f"no engine {engine_id!r}")
+        await stop_engines(app, engine_id, force=force)
+        return _engine_out(engine)
 
-    @api.post("/engine/stop", response_model=EngineOut)
-    async def engine_stop(force: bool = False) -> EngineOut:
-        """Stop the engine. `force` does not wait for it to exit politely: its process
-        group is killed at once, and a stop already waiting out its grace finishes too.
-        For an impatient second interrupt -- which must still never mean leaving the
-        engine running."""
-        if force:
-            app.state.manager.supervisor.kill()
-        task = app.state.starting
-        if task is not None and not task.done():
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
-        await app.state.manager.stop()
-        app.state.events.publish("engine.state", state="stopped")
-        return _engine_out(app)
+    @api.get("/box")
+    def box() -> dict:
+        """The cards, the slots engines run in, and anything reclaimed at startup."""
+        manager: Manager = app.state.manager
+        return {
+            "gpus": [{"index": g.index, "total_gib": g.total_gib, "name": g.name}
+                     for g in manager.gpus],
+            "slots": [{"id": s.id or None, "name": s.name, "gpus": list(s.gpus),
+                       "vram_gib": s.vram_gib} for s in manager.slots()],
+            "reclaimed_orphans": [f"pid {o.pid}: {o.cmdline[:120]}"
+                                  for o in manager.reclaimed_orphans],
+        }
 
     # -- events -----------------------------------------------------------------
 
@@ -439,23 +501,16 @@ def _require(app: FastAPI, ref: str) -> ConfigEntry:
     return entry
 
 
-def _engine_out(app: FastAPI) -> EngineOut:
-    manager: Manager = app.state.manager
-    record = manager.supervisor.record
-    orphaned = [f"pid {o.pid}: {o.cmdline[:120]}" for o in manager.reclaimed_orphans]
-    if record is None:
-        return EngineOut(state=str(manager.supervisor.state), reclaimed_orphans=orphaned)
-    
-    failure = record.failure
+def _engine_out(engine: Engine) -> EngineOut:
+    event = engine_event(engine)
     return EngineOut(
-        id=record.id,
-        state=str(record.state), config=record.config_name, port=record.port,
-        pid=record.pid, startup_seconds=record.startup_seconds,
-        compile_state=manager.supervisor.compile_state,
-        failure_kind=None if failure is None else str(failure.kind),
-        failure_summary=None if failure is None else failure.summary,
-        facts=dict(record.facts), reclaimed_shm=list(record.reclaimed_shm),
-        reclaimed_orphans=orphaned,
+        id=engine.id, state=event["state"], config=event["config"],
+        config_id=event["config_id"], slot=engine.slot.name, intent=event["intent"],
+        port=event["port"], pid=engine.record.pid if engine.record else None,
+        startup_seconds=event["startup_seconds"], compile_state=event["compile_state"],
+        failure_kind=event["failure_kind"], failure_summary=event["failure_summary"],
+        facts=event["facts"], reclaimed_shm=event["reclaimed_shm"],
+        in_flight=engine.in_flight, idle_seconds=round(engine.idle_for(), 1),
     )
 
 

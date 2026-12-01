@@ -24,8 +24,10 @@ SCRIPT = "# long context\nvllm serve /ckpt/qwen --max-num-seqs 1\n"
 @pytest.fixture
 def app(tmp_path):
     store = Store(tmp_path / "s.db")
-    sup = Supervisor(start_timeout=15.0, poll_interval=0.05, shm_root=str(tmp_path))
-    app = create_app(store, Manager(store, sup, fingerprint={"test": "1"}))
+    app = create_app(store, Manager(
+        store, lambda: Supervisor(start_timeout=15.0, poll_interval=0.05,
+                                  shm_root=str(tmp_path)),
+        fingerprint={"test": "1"}, gpus=[]))
     yield app
     store.close()
 
@@ -40,7 +42,7 @@ async def client(app):
         # for the event loop's own teardown to cancel, and a start cancelled mid-spawn
         # there waits forever on a process exit that loop never delivers. Stop it here,
         # while the loop is still serving, the way the lifespan would.
-        await c.post("/api/engine/stop")
+        await c.post("/api/engines/stop")
 
 
 def fake_config(*extra: str) -> dict:
@@ -69,7 +71,7 @@ async def start_and_settle(client: httpx.AsyncClient) -> dict:
 
     task = asyncio.create_task(watch())
     await asyncio.sleep(0.3)  # subscribe before the start publishes
-    await client.post("/api/engine/start", json={"ref": "fake"})
+    await client.post("/api/engines", json={"ref": "fake"})
     data = await asyncio.wait_for(task, timeout=25)
     assert data["state"] == "ready", f"start failed: {data.get('failure_summary')}"
     return data
@@ -144,12 +146,13 @@ async def test_starting_returns_at_once_rather_than_blocking(client):
     """A cold start is tens of seconds and a fresh container's first is over a minute.
     No caller holds a request open for that."""
     await client.post("/api/configs", json=fake_config("--ready-delay", "1.0"))
-    r = await client.post("/api/engine/start", json={"ref": "fake"})
+    r = await client.post("/api/engines", json={"ref": "fake"})
     assert r.status_code == 202
-    assert r.json()["state"] == "starting"
+    assert r.json()["id"].startswith("run_")  # the engine is its run, from the start
     # The engine is demonstrably not up yet.
-    assert (await client.get("/api/engine")).json()["state"] in ("starting", "stopped")
-    await client.post("/api/engine/stop")
+    engine = (await client.get(f"/api/engines/{r.json()['id']}")).json()
+    assert engine["state"] in ("starting", "stopped")
+    await client.post("/api/engines/stop")
 
 
 async def test_the_outcome_arrives_on_the_event_stream(app):
@@ -163,7 +166,7 @@ async def test_the_outcome_arrives_on_the_event_stream(app):
 
         data = await start_and_settle(client)
         assert data["port"] and data["startup_seconds"] > 0
-        await client.post("/api/engine/stop")
+        await client.post("/api/engines/stop")
 
 
 async def test_the_in_process_transport_cannot_stream(app):
@@ -177,25 +180,34 @@ async def test_the_in_process_transport_cannot_stream(app):
             await asyncio.wait_for(c.get("/api/events"), timeout=2.0)
 
 
-async def test_starting_twice_is_a_conflict(client):
+async def test_a_start_that_needs_a_taken_slot_is_a_conflict(client):
+    """A start never stops something to make room: with the box one slot (none
+    defined), a second engine has nowhere to go."""
     await client.post("/api/configs", json=fake_config("--ready-delay", "2.0"))
-    await client.post("/api/engine/start", json={"ref": "fake"})
+    await client.post("/api/engines", json={"ref": "fake"})
     await asyncio.sleep(0.1)
-    assert (await client.post("/api/engine/start",
-                              json={"ref": "fake"})).status_code == 409
-    await client.post("/api/engine/stop")
+    r = await client.post("/api/engines", json={"ref": "fake"})
+    assert r.status_code == 409 and "in use" in r.json()["detail"]
+    await client.post("/api/engines/stop")
+
+
+async def wait_ready(client) -> dict:
+    for _ in range(200):
+        ready = [e for e in (await client.get("/api/engines")).json() if e["state"] == "ready"]
+        if ready:
+            return ready[0]
+        await asyncio.sleep(0.05)
+    raise AssertionError("no engine became ready")
 
 
 async def test_a_run_is_recorded_through_the_api(app, client):
     await client.post("/api/configs", json=fake_config())
-    await client.post("/api/engine/start", json={"ref": "fake"})
-    for _ in range(200):
-        if (await client.get("/api/engine")).json()["state"] == "ready":
-            break
-        await asyncio.sleep(0.05)
-    await client.post("/api/engine/stop")
+    await client.post("/api/engines", json={"ref": "fake"})
+    engine = await wait_ready(client)
+    await client.post("/api/engines/stop")
 
     runs = (await client.get("/api/configs/fake/runs")).json()
+    assert runs[0]["id"] == engine["id"]
     assert len(runs) == 1 and runs[0]["became_ready"]
     assert runs[0]["fingerprint"] == {"test": "1"}
     assert (await client.get("/api/configs/fake")).json()["status"] == "known-good"
@@ -233,15 +245,14 @@ async def test_shutting_the_manager_down_stops_the_engine(app):
 
     async with running_server(app) as url, httpx.AsyncClient(base_url=url) as client:
         await client.post("/api/configs", json=fake_config())
-        await client.post("/api/engine/start", json={"ref": "fake"})
-        for _ in range(200):
-            if (await client.get("/api/engine")).json()["state"] == "ready":
-                break
-            await asyncio.sleep(0.05)
-        assert app.state.manager.supervisor.state is EngineState.READY
+        await client.post("/api/engines", json={"ref": "fake"})
+        engine = await wait_ready(client)
+        supervisor = app.state.manager.engines[engine["id"]].supervisor
+        assert supervisor.state is EngineState.READY
 
     # Leaving the context shuts the server down, which runs the lifespan.
-    assert app.state.manager.supervisor.state is EngineState.STOPPED
+    assert supervisor.state is EngineState.STOPPED
+    assert app.state.manager.engines == {}
 
 
 async def test_the_ready_event_carries_what_a_client_would_otherwise_poll_for(app):
@@ -257,7 +268,7 @@ async def test_the_ready_event_carries_what_a_client_would_otherwise_poll_for(ap
         assert data["facts"]["maximum_concurrency"] == "1.00"
         assert data["compile_state"] is not None
         assert "reclaimed_shm" in data
-        await client.post("/api/engine/stop")
+        await client.post("/api/engines/stop")
 
 
 async def test_intents_and_slots_over_http(client):

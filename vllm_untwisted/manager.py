@@ -1,23 +1,37 @@
-"""Start a stored configuration, and keep what the start reported.
+"""Start stored configurations, keep what each start reported, and know what is running.
 
 The join the project exists for. The supervisor knows how to run an engine and nothing
 about where configurations come from; the store knows about configurations and nothing
 about running them. Keeping them apart matters because the supervisor is the process
 boundary and should not acquire a database.
 
-What this adds is the recording. An engine start costs a whole process launch and cannot
-be amortized, so anything it measured is worth keeping -- and a measurement is only worth
-keeping if it says what it was taken on, which is why every run carries a fingerprint.
+What this adds is the recording, and since 2026-12-01 the engines: one supervisor per
+engine, each in a slot (`docs/design.md`, "Engines swap"). An engine's id is its run's,
+minted before it is spawned, so the engine and the record of it are one thing from the
+first moment. Where an engine may run is `placement`'s question; whether to stop one
+engine for another is policy, and belongs to whoever asks (the router, a person).
+
+An engine start costs a whole process launch and cannot be amortized, so anything it
+measured is worth keeping -- and a measurement is only worth keeping if it says what it
+was taken on, which is why every run carries a fingerprint.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import asyncio
+import contextlib
+import time
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
 
 from vllm_untwisted import fingerprint as fp
-from vllm_untwisted.engine import EngineState, Supervisor, orphans
+from vllm_untwisted import placement
+from vllm_untwisted.engine import EngineConfig, EngineState, Supervisor, orphans
+from vllm_untwisted.engine.session import Recorded
 from vllm_untwisted.engine.state import EngineRecord
-from vllm_untwisted.store import ConfigEntry, Store
+from vllm_untwisted.placement import Gpu
+from vllm_untwisted.store import ConfigEntry, Intent, Slot, Store
+from vllm_untwisted.store import ids
 
 #: A start that never became healthy.
 FAILED = "failed"
@@ -28,12 +42,52 @@ DIED = "died"
 #: Became healthy and was stopped deliberately.
 STOPPED = "stopped"
 
+#: States in which an engine holds its slot.
+LIVE = (EngineState.STARTING, EngineState.READY, EngineState.STOPPING)
+
+
+class NoRoom(Exception):
+    """No slot can take this configuration without stopping something, or at all."""
+
+    def __init__(self, message: str, options: Sequence[placement.Option] = ()) -> None:
+        super().__init__(message)
+        #: What would fit if something stopped -- for a caller whose policy allows that.
+        self.options = list(options)
+
+
+@dataclass(eq=False)
+class Engine:
+    """One running (or starting) engine: what it runs, where, and how busy it is."""
+    id: str
+    entry: ConfigEntry
+    slot: Slot
+    supervisor: Supervisor
+    intent: Intent | None = None
+    session: Recorded | None = None
+    #: Requests the router is relaying to it right now.
+    in_flight: int = 0
+    #: Monotonic time of the last request to finish, or of becoming ready.
+    last_active: float = field(default_factory=time.monotonic)
+
+    @property
+    def state(self) -> EngineState:
+        return self.supervisor.state
+
+    @property
+    def record(self) -> EngineRecord | None:
+        return self.supervisor.record
+
+    def idle_for(self) -> float:
+        """Seconds with nothing in flight; 0 while anything is."""
+        return 0.0 if self.in_flight else time.monotonic() - self.last_active
+
 
 @dataclass(frozen=True, slots=True)
 class Started:
     entry: ConfigEntry
     record: EngineRecord
     run_id: str
+    engine: Engine
 
     @property
     def ok(self) -> bool:
@@ -44,68 +98,124 @@ class Manager:
     def __init__(
         self,
         store: Store,
-        supervisor: Supervisor | None = None,
+        supervisor: Callable[[], Supervisor] | None = None,
         fingerprint: dict[str, str] | None = None,
         owner: str | None = None,
         reap_orphans: bool = True,
+        gpus: Sequence[Gpu] | None = None,
     ) -> None:
         self.store = store
-        self.supervisor = supervisor or Supervisor()
+        #: Makes the supervisor for each engine. One per engine: a supervisor is the
+        #: process boundary for exactly one.
+        self.make_supervisor = supervisor or Supervisor
         #: A fixed fingerprint, used verbatim in place of collecting one.
         self._fixed_fingerprint = fingerprint
         #: The box half, collected once: it does not change between starts, and shelling
         #: out to nvidia-smi on every launch would be noise. The software half is probed
         #: per start (see `start`).
         self.box = fp.box() if fingerprint is None else {}
+        self.gpus: list[Gpu] = placement.detect() if gpus is None else list(gpus)
 
         # Engines carry the store they belong to, so an engine left behind by a manager
         # that died can be recognised later without a record of it surviving anywhere.
         self.owner = owner or str(store.path)
-        runtime = self.supervisor.runtime
-        if getattr(runtime, "owner", None) is None:
-            runtime.owner = self.owner
 
         # Reclaim before anything else. A previous manager that was killed rather than
-        # stopped left its engine running and holding the GPU, and the next start would
+        # stopped left its engines running and holding the GPUs, and the next start would
         # otherwise fail in a way that reads as a memory regression.
         self.reclaimed_orphans = [] if not reap_orphans else [
             *orphans.reap(self.owner),
             *orphans.reap_recorded(store.sessions(), forget=store.forget_session)]
 
-        # Every engine's session goes into the store as it is spawned, and comes out when
-        # it is gone -- so a manager that dies in between leaves the next one a record.
-        self._session = None
-        self.supervisor.on_spawn = self._spawned
+        self.engines: dict[str, Engine] = {}
+        #: Called with (engine id, line) for every line any engine writes. Synchronous:
+        #: it runs in a supervisor's log pump, which must not wait on a slow reader.
+        self.log_sinks: list[Callable[[str, str], None]] = []
 
-        self._run_id: str | None = None
-        self._entry: ConfigEntry | None = None
+    # -- where --------------------------------------------------------------------
 
-    def _spawned(self, handle) -> None:
-        self._session = handle.session
-        if self._session is not None:
-            self.store.record_session(self._session)
+    def slots(self) -> list[Slot]:
+        """The slots engines run in: the store's, or the whole box when it has none."""
+        return self.store.slots() or [placement.whole_box(self.gpus)]
 
-    def _forget_session(self) -> None:
-        if self._session is not None:
-            self.store.forget_session(self._session)
-            self._session = None
+    def live(self) -> list[Engine]:
+        return [e for e in self.engines.values() if e.state in LIVE]
 
-    async def start(self, ref: str) -> Started:
+    def options(self, config: EngineConfig) -> list[placement.Option]:
+        return placement.options(placement.need(config), self.slots(),
+                                 [e.slot for e in self.live()], self.gpus)
+
+    def engine_for(self, intent: Intent) -> Engine | None:
+        for engine in self.live():
+            if engine.intent is not None and engine.intent.id == intent.id:
+                return engine
+        return None
+
+    # -- starting -----------------------------------------------------------------
+
+    def reserve(self, ref: str, *, slot: str | None = None,
+                intent: Intent | None = None) -> Engine:
+        """Claim a free slot for a configuration and register its engine, without
+        starting it. Synchronous, so that two starts cannot both find the same slot free:
+        nothing else runs between looking and claiming."""
         entry = self.store.get(ref)
         if entry is None:
             raise KeyError(f"no configuration {ref!r}")
+        opts = self.options(entry.config)
+        if slot is not None:
+            chosen = self.store.get_slot(slot)
+            if chosen is None:
+                raise KeyError(f"no slot {slot!r}")
+            why = placement.fits(placement.need(entry.config), chosen, self.gpus)
+            if why is not None:
+                raise NoRoom(why)
+            opts = [o for o in opts if o.slot.id == chosen.id]
+        free = [o for o in opts if o.free]
+        if not free:
+            if not opts:
+                raise NoRoom("; ".join(placement.reasons(
+                    placement.need(entry.config), self.slots(), self.gpus))
+                    or "no slot fits")
+            busy = sorted({self._name_in(s) for o in opts for s in o.displaced})
+            raise NoRoom(f"every slot that fits is in use (by {', '.join(busy)})", opts)
+        engine = Engine(ids.mint(ids.RUN), entry, free[0].slot,
+                        self._supervisor(), intent=intent)
+        self.engines[engine.id] = engine
+        engine.supervisor.subscribe(
+            lambda line, eid=engine.id: [sink(eid, line) for sink in self.log_sinks])
+        return engine
 
-        # Asked before the start, of the interpreter this config will launch under, and
-        # every time: the forks are editable in development and move under a manager
-        # that is still running, without their versions changing.
-        fingerprint = self._fixed_fingerprint
-        if fingerprint is None:
-            fingerprint = self.box | await fp.software(entry.config.launcher)
+    async def start(self, ref: str, *, slot: str | None = None,
+                    intent: Intent | None = None) -> Started:
+        return await self.launch(self.reserve(ref, slot=slot, intent=intent))
 
-        record = await self.supervisor.start(entry.config)
+    async def launch(self, engine: Engine) -> Started:
+        """Start a reserved engine and record the run, whatever its outcome."""
+        config = self._sized(engine.entry.config, engine.slot)
+        try:
+            # Asked before the start, of the interpreter this config will launch under,
+            # and every time: the forks are editable in development and move under a
+            # manager that is still running, without their versions changing.
+            fingerprint = self._fixed_fingerprint
+            if fingerprint is None:
+                fingerprint = self.box | await fp.software(config.launcher)
+            record = await engine.supervisor.start(config, engine_id=engine.id)
+        except BaseException:
+            # Cancelled mid-start -- someone stopped it, or the manager is going -- or the
+            # spawn itself failed. Whatever was spawned is reaped before the engine is let
+            # go of: dropping it from the table first would leave nothing able to find
+            # it, and an engine half way through loading is the hardest kind to stop.
+            # Shielded, so a second cancellation cannot cut the reaping short.
+            with contextlib.suppress(BaseException):
+                await asyncio.shield(engine.supervisor.stop())
+            self.engines.pop(engine.id, None)
+            self._forget(engine)
+            raise
         failure = record.failure
-        run_id = self.store.record_run(
-            entry.id,
+        self.store.record_run(
+            engine.entry.id,
+            run_id=engine.id,
+            slot_id=engine.slot.id or None,
             outcome=READY if record.state is EngineState.READY else FAILED,
             # A snapshot: the scanner's dict keeps filling, and this is what was true
             # when the start resolved.
@@ -114,38 +224,95 @@ class Manager:
             failure_kind=None if failure is None else str(failure.kind),
             failure_summary=None if failure is None else failure.summary,
             startup_seconds=record.startup_seconds,
-            compile_state=self.supervisor.compile_state,
+            compile_state=engine.supervisor.compile_state,
         )
-        self._run_id, self._entry = run_id, entry
-        if record.state is not EngineState.READY:
-            self._forget_session()  # a failed start is reaped before it returns
-        return Started(entry=entry, record=record, run_id=run_id)
+        if record.state is EngineState.READY:
+            engine.last_active = time.monotonic()
+        else:
+            # A failed start is reaped before it returns: nothing holds the slot.
+            self.engines.pop(engine.id, None)
+            self._forget(engine)
+        return Started(entry=engine.entry, record=record, run_id=engine.id, engine=engine)
 
-    async def stop(self) -> None:
-        """Stop the engine and settle the run's outcome.
+    # -- stopping -----------------------------------------------------------------
+
+    async def stop(self, engine_id: str | None = None, *, grace: float = 10.0) -> None:
+        """Stop one engine, or every engine, and settle each run's outcome.
 
         A start that succeeded and an engine that later died are one run: recording the
         death as a second run would double-count every start and make "has this ever
         worked" wrong.
         """
-        state_before = self.supervisor.state
-        record = self.supervisor.record
+        targets = (list(self.engines.values()) if engine_id is None
+                   else [self.engines[engine_id]] if engine_id in self.engines else [])
+        await asyncio.gather(*(self._stop(e, grace) for e in targets))
+
+    async def _stop(self, engine: Engine, grace: float) -> None:
+        state_before = engine.supervisor.state
+        record = engine.supervisor.record
         failure = record.failure if record else None
         served = record is not None and record.ready_at is not None
-        await self.supervisor.stop()
+        await engine.supervisor.stop(grace)
+        if state_before is EngineState.READY:
+            self.store.close_run(engine.id, outcome=STOPPED)
+        elif state_before is EngineState.FAILED and failure is not None and served:
+            # Only for an engine that served and then died. A start that never came up
+            # already recorded why, and is not a death.
+            self.store.close_run(engine.id, outcome=DIED, failure_kind=str(failure.kind),
+                                 failure_summary=failure.summary)
+        self.engines.pop(engine.id, None)
+        self._forget(engine)
 
-        if self._run_id is not None:
-            if state_before is EngineState.READY:
-                self.store.close_run(self._run_id, outcome=STOPPED)
-            elif state_before is EngineState.FAILED and failure is not None and served:
-                # Only for an engine that served and then died. A start that never came
-                # up already recorded why, and is not a death.
-                self.store.close_run(
-                    self._run_id, outcome=DIED, failure_kind=str(failure.kind),
-                    failure_summary=failure.summary)
-        self._run_id, self._entry = None, None
-        self._forget_session()
+    def kill(self, engine_id: str | None = None) -> None:
+        """Escalate: SIGKILL one engine's session, or every engine's. Synchronous, for a
+        signal handler; the stops in progress then finish at once."""
+        for engine in list(self.engines.values()):
+            if engine_id is None or engine.id == engine_id:
+                engine.supervisor.kill()
 
-    @property
-    def running(self) -> ConfigEntry | None:
-        return self._entry if self.supervisor.state is EngineState.READY else None
+    # -- internals ----------------------------------------------------------------
+
+    def _supervisor(self) -> Supervisor:
+        sup = self.make_supervisor()
+        if getattr(sup.runtime, "owner", None) is None:
+            sup.runtime.owner = self.owner
+        sup.on_spawn = lambda handle: self._spawned(sup, handle)
+        return sup
+
+    def _spawned(self, sup: Supervisor, handle) -> None:
+        # Every engine's session goes into the store as it is spawned, and comes out when
+        # it is gone -- so a manager that dies in between leaves the next one a record.
+        for engine in self.engines.values():
+            if engine.supervisor is sup:
+                engine.session = handle.session
+        if handle.session is not None:
+            self.store.record_session(handle.session)
+
+    def _forget(self, engine: Engine) -> None:
+        if engine.session is not None:
+            self.store.forget_session(engine.session)
+            engine.session = None
+
+    def _sized(self, config: EngineConfig, slot: Slot) -> EngineConfig:
+        """The configuration as this slot runs it: pinned to the slot's cards, and held
+        to its budget if the configuration does not set its own."""
+        if slot.id == placement.WHOLE_BOX:
+            return config
+        if config.option("gpu_memory_utilization") is None:
+            share = placement.utilization_for(slot, self.gpus)
+            if share is not None:
+                config = config.with_options(gpu_memory_utilization=share)
+        env = dict(config.env)
+        # PCI bus order, so the indices a slot names are nvidia-smi's: CUDA's default
+        # orders by speed, which differs on any box with unlike cards.
+        env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
+        env["CUDA_VISIBLE_DEVICES"] = ",".join(map(str, slot.gpus))
+        return EngineConfig(name=config.name, options=config.options,
+                            launcher=config.launcher, env=env)
+
+    def _name_in(self, slot_id: str) -> str:
+        for engine in self.live():
+            if engine.slot.id == slot_id:
+                who = engine.intent.handle if engine.intent else engine.entry.name
+                return f"{who} in {engine.slot.name}"
+        return slot_id

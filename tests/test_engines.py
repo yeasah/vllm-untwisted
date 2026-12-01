@@ -1,0 +1,126 @@
+"""Several engines, each in a slot: placed, pinned to their cards, held to their budget,
+and stopped one at a time without disturbing the rest.
+
+The box is two fake 16 GiB cards; the engines are the fake engine, which does not care
+what CUDA_VISIBLE_DEVICES says but whose environment and config file show what it was
+handed.
+"""
+
+import asyncio
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+from vllm_untwisted.engine import EngineConfig, EngineState, Supervisor, session
+from vllm_untwisted.manager import Manager, NoRoom
+from vllm_untwisted.placement import Gpu
+from vllm_untwisted.store import Store
+
+FAKE = str(Path(__file__).parent / "fake_engine.py")
+TWO_CARDS = [Gpu(0, 16.0), Gpu(1, 16.0)]
+
+
+def cfg(name: str, **opts) -> EngineConfig:
+    return EngineConfig(name=name, options={"model": "m", **opts},
+                        launcher=(sys.executable, FAKE))
+
+
+@pytest.fixture
+async def manager(tmp_path):
+    store = Store(tmp_path / "s.db")
+    m = Manager(store, lambda: Supervisor(start_timeout=15.0, poll_interval=0.05,
+                                          shm_root=str(tmp_path)),
+                fingerprint={}, gpus=TWO_CARDS)
+    store.add_slot("card0", [0], 15.5)
+    store.add_slot("card1", [1], 15.5)
+    store.add_slot("pair", [0, 1], 15.5)
+    for name in ("a", "b", "c"):
+        store.add(cfg(name))
+    yield m
+    await m.stop()
+    store.close()
+
+
+def environ(pid: int) -> dict[str, str]:
+    raw = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+    return dict(e.decode().split("=", 1) for e in raw if b"=" in e)
+
+
+def handed(pid: int) -> dict:
+    """The config file the engine was started with."""
+    argv = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+    return yaml.safe_load(Path(argv[argv.index(b"--config") + 1].decode()).read_text())
+
+
+async def test_engines_run_side_by_side_each_pinned_to_its_slot(manager):
+    a = await manager.start("a")
+    b = await manager.start("b")
+    assert a.ok and b.ok
+    assert {a.engine.slot.name, b.engine.slot.name} == {"card0", "card1"}
+    for started in (a, b):
+        env = environ(started.record.pid)
+        assert env["CUDA_VISIBLE_DEVICES"] == ",".join(map(str, started.engine.slot.gpus))
+        # nvidia-smi's numbering, not CUDA's fastest-first.
+        assert env["CUDA_DEVICE_ORDER"] == "PCI_BUS_ID"
+
+
+async def test_an_engine_is_held_to_its_slots_budget(manager):
+    """A configuration that does not set its own share gets the slot's -- of the card's
+    *total*, as vLLM reads it."""
+    started = await manager.start("a")
+    assert handed(started.record.pid)["gpu_memory_utilization"] == pytest.approx(0.968)
+
+
+async def test_a_start_never_stops_anything_to_make_room(manager):
+    await manager.start("a")
+    await manager.start("b")
+    with pytest.raises(NoRoom, match="in use") as caught:
+        await manager.start("c")
+    # What would fit if something stopped is on the refusal, for a policy that may.
+    assert caught.value.options and all(o.displaced for o in caught.value.options)
+
+
+async def test_a_configuration_that_does_not_fit_says_why(manager):
+    manager.store.add(cfg("big", gpu_memory_utilization=0.99))
+    with pytest.raises(NoRoom, match="allows 15.5"):
+        await manager.start("big", slot="card0")
+
+
+async def test_stopping_one_engine_leaves_the_others(manager):
+    a = await manager.start("a")
+    b = await manager.start("b")
+    await manager.stop(a.engine.id)
+    assert list(manager.engines) == [b.engine.id]
+    assert b.engine.state is EngineState.READY
+    # And the slot it held is free again.
+    c = await manager.start("c")
+    assert c.engine.slot.name == a.engine.slot.name
+
+
+async def test_each_run_records_its_slot(manager):
+    started = await manager.start("a")
+    assert manager.store.runs("a")[0].slot_id == started.engine.slot.id
+    assert manager.store.runs("a")[0].id == started.engine.id
+
+
+async def test_a_start_cancelled_mid_way_leaves_nothing_running(manager):
+    """The engine is spawned and loading when the start is cancelled -- by a stop, or by
+    the manager going away. Letting go of it before reaping it would leave nothing able
+    to find it."""
+    manager.store.add(cfg("slow", ready_delay=10.0))
+    task = asyncio.ensure_future(manager.start("slow"))
+    for _ in range(100):
+        live = [e for e in manager.engines.values() if e.record and e.record.pid]
+        if live:
+            break
+        await asyncio.sleep(0.05)
+    sid = live[0].record.pid
+    await asyncio.sleep(0.3)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert session.members(sid) == []
+    assert manager.engines == {}
+    assert manager.store.sessions() == []
