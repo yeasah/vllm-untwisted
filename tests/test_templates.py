@@ -190,3 +190,12 @@ def test_a_repo_template_is_found_by_convention(monkeypatch, tmp_path, files, ex
     else:
         got = fetch_template.from_repo("org/t", None, None)
         assert (got["path"], got["revision"]) == (expect, "abc")
+
+
+async def test_a_templated_mode_says_up_front_where_it_can_be_used(endpoint):
+    """A harness can usually be pointed at chat completions; it should not have to find
+    out by being refused."""
+    models = {m["id"]: m for m in (await endpoint.get("/v1/models")).json()["data"]}
+    assert models["alpha:sharp"]["endpoints"] == ["/v1/chat/completions"]
+    assert "endpoints" not in models["alpha:plain"]
+    assert "endpoints" not in models["alpha"]

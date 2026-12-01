@@ -277,3 +277,15 @@ async def test_an_adapter_that_cannot_be_loaded_refuses_the_start_and_says_why(
     assert r.status_code == 503 and r.json()["error"]["code"] == "engine_failed"
     assert "rank" in r.json()["error"]["message"]
     assert manager.engines == {}
+
+
+async def test_an_item_on_its_own_is_a_mode_like_any_other(manager, endpoint, store, events):
+    """No bundle written for it: the adapter alone, by its own name."""
+    iid = store.get_intent("Alpha").id
+    store.update_intent(iid, modes=[("quick", None), ("deep", None), ("plain", None),
+                                    ("Fast", "fast")])
+    r = await endpoint.post("/v1/chat/completions", json=chat("alpha:fast"))
+    assert r.status_code == 200 and r.json()["model"] == "alpha:fast"
+    base = store.find_entry("model", "Org/Base")
+    assert sent(events)["model"] == store.find_entry("lora", "Fast", base.id).id
+    assert "temperature" not in sent(events)  # nothing but the adapter

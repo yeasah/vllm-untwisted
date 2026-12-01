@@ -6,6 +6,15 @@ each entry keeps its id across reloads by natural key, a rename listed in `renam
 moves it, and an entry gone from the file is withdrawn rather than deleted. A reference
 that does not resolve fails the load loudly rather than storing half an entry.
 
+**Every LoRA, template and sampling configuration is also a mode**, of its own name, unless
+it says `standalone: false`. Writing a bundle to use one item would be two levels where one
+does: the simple case -- this adapter, nothing else -- should be the simple thing to ask
+for. An explicit mode of the same name wins. Two items of different kinds with the same
+name would make the same implicit mode, and neither is guessed at: the clash is reported
+and neither is made. Implicit modes are stored like any other, so they keep their ids, and
+an item that becomes `standalone: false` withdraws its implicit mode the same way a removed
+entry is withdrawn.
+
 Idempotent, and cheap enough to run whenever a manager starts: that is how a new image's
 catalogue reaches a store that outlived the old one.
 """
@@ -33,11 +42,17 @@ MODE_REFERENCES = {"lora": "lora", "chat_template": "chat_template",
 REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 
 
+#: The kinds usable on their own as an implicit mode, and the mode field each fills.
+IMPLICIT = {"lora": "lora", "chat_template": "chat_template", "sampling": "sampling"}
+
+
 @dataclass
 class Loaded:
     models: int = 0
     entries: int = 0
     withdrawn: list[str] = field(default_factory=list)
+    #: Things a person editing the file should hear about, that did not stop the load.
+    warnings: list[str] = field(default_factory=list)
 
 
 def load_shipped(store: Store, path: Path = SHIPPED) -> Loaded:
@@ -52,6 +67,7 @@ def load_shipped(store: Store, path: Path = SHIPPED) -> Loaded:
         kept.add(model_id)
         result.models += 1
         names: dict[str, dict[str, str]] = {}
+        standalone: dict[str, list[tuple[str, str]]] = {}  # name -> [(kind, id)]
         for plural, kind in KINDS.items():
             if kind == "mode":
                 continue
@@ -60,6 +76,8 @@ def load_shipped(store: Store, path: Path = SHIPPED) -> Loaded:
                                            entry.get("description"),
                                            entry.get("renamed_from", ()))
                 names.setdefault(kind, {})[entry["name"]] = eid
+                if kind in IMPLICIT and entry.get("standalone", True):
+                    standalone.setdefault(entry["name"], []).append((kind, eid))
                 kept.add(eid)
                 result.entries += 1
         for entry in model.get("modes", []):
@@ -81,6 +99,21 @@ def load_shipped(store: Store, path: Path = SHIPPED) -> Loaded:
                                        entry.get("renamed_from", ()))
             kept.add(eid)
             result.entries += 1
+        explicit = {entry["name"] for entry in model.get("modes", [])}
+        for name, items in standalone.items():
+            if name in explicit:
+                continue
+            if len(items) > 1:
+                kinds = " and ".join(kind for kind, _ in items)
+                result.warnings.append(
+                    f"{model['model']}: the {kinds} named {name!r} would both be the mode "
+                    f"{name!r}; neither is offered on its own until one is renamed, or a "
+                    f"mode of that name says which is meant")
+                continue
+            kind, item_id = items[0]
+            eid = store.upsert_shipped("mode", model_id, name,
+                                       {IMPLICIT[kind]: item_id, "implicit": kind})
+            kept.add(eid)
     result.withdrawn = store.withdraw_shipped(kept)
     store.commit()
     return result

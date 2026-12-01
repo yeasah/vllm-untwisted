@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -79,6 +80,9 @@ def _add(app: FastAPI, config: EngineConfig, description: str | None,
         raise HTTPException(409, str(exc)) from exc
     app.state.events.publish("config.added", id=cid, name=config.name)
     return _config_out(app.state.store.get(cid))
+
+
+log = logging.getLogger(__name__)
 
 
 @contextlib.asynccontextmanager
@@ -235,7 +239,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
     app.state.store = store or Store(_default_store())
     # Every start: a new image's catalogue reaches a store that outlived the old one, and
     # loading is idempotent -- ids kept, renames followed, removals withdrawn.
-    load_shipped(app.state.store)
+    for warning in load_shipped(app.state.store).warnings:
+        log.warning("catalogue: %s", warning)
     app.state.manager = manager or Manager(app.state.store)
     app.state.events = EventBus()
     for orphan in app.state.manager.reclaimed_orphans:
@@ -349,9 +354,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
                             for h, k in app.state.store.former_handles(intent.id)],
             model=(app.state.store.get_entry(intent.model_id).name
                    if intent.model_id else None),
-            modes=[{"id": link.mode_id,
-                    "mode": getattr(app.state.store.get_entry(link.mode_id), "name", None),
-                    "as": link.as_} for link in intent.modes])
+            modes=[_mode_out(app.state.store.get_entry(link.mode_id), link)
+                   for link in intent.modes])
 
     def _or_404(thing, kind: str, ref: str):
         if thing is None:
@@ -588,6 +592,14 @@ def _engine_out(engine: Engine) -> EngineOut:
         facts=event["facts"], reclaimed_shm=event["reclaimed_shm"],
         in_flight=engine.in_flight, idle_seconds=round(engine.idle_for(), 1),
     )
+
+
+def _mode_out(mode, link) -> dict:
+    templated = bool(mode and mode.doc.get("chat_template"))
+    return {"id": link.mode_id, "mode": mode.name if mode else None, "as": link.as_,
+            "implicit": mode.doc.get("implicit") if mode else None,
+            # Only chat completions can carry a request template in this vLLM.
+            "endpoints": ["/v1/chat/completions"] if templated else None}
 
 
 def _entry_out(entry) -> dict:

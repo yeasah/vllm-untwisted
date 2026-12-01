@@ -99,3 +99,78 @@ def test_a_reference_that_does_not_resolve_fails_the_load(store, tmp_path):
 def test_a_reasoning_level_vllm_does_not_take_fails_the_load(store, tmp_path):
     with pytest.raises(ValueError, match="vLLM takes"):
         load_shipped(store, write(tmp_path, BASE.replace("'none'", "'extreme'")))
+
+
+STANDALONE = """\
+    models:
+    - model: 'Org/Base'
+      loras:
+      - name: 'Alone'
+        repo: 'org/alone'
+      - name: 'Bound'
+        repo: 'org/bound'
+        standalone: false
+      - name: 'Shared'
+        repo: 'org/shared'
+      chat_templates:
+      - name: 'Bound'
+        type: 'hf_repo'
+        repo: 'org/bound'
+        standalone: false
+      - name: 'Shared'
+        type: 'hf_repo'
+        repo: 'org/t'
+      modes:
+      - name: 'Bound'
+        lora: 'Bound'
+        chat_template: 'Bound'
+    """
+
+
+def modes_of(store, model="Org/Base"):
+    base = store.find_entry("model", model)
+    return {m.name: m for m in store.catalogue(kind="mode", parent=base.id)}
+
+
+def test_an_item_is_usable_on_its_own_without_a_bundle_written_for_it(store, tmp_path):
+    load_shipped(store, write(tmp_path, STANDALONE))
+    alone = modes_of(store)["Alone"]
+    assert alone.doc["implicit"] == "lora"
+    assert store.get_entry(alone.doc["lora"]).name == "Alone"
+
+
+def test_an_item_that_does_not_stand_alone_is_offered_only_in_its_mode(store, tmp_path):
+    load_shipped(store, write(tmp_path, STANDALONE))
+    bound = modes_of(store)["Bound"]
+    assert "implicit" not in bound.doc  # the explicit mode, with both halves
+    assert {store.get_entry(bound.doc[k]).kind for k in ("lora", "chat_template")} == \
+        {"lora", "chat_template"}
+
+
+def test_a_name_two_items_share_is_not_guessed_at(store, tmp_path):
+    loaded = load_shipped(store, write(tmp_path, STANDALONE))
+    assert "Shared" not in modes_of(store)
+    assert any("'Shared'" in w for w in loaded.warnings)
+
+
+def test_ceasing_to_stand_alone_withdraws_the_implicit_mode_and_back_restores_it(
+        store, tmp_path):
+    load_shipped(store, write(tmp_path, STANDALONE))
+    before = modes_of(store)["Alone"].id
+    bound = STANDALONE.replace("repo: 'org/alone'", "repo: 'org/alone'\n        standalone: false")
+    loaded = load_shipped(store, write(tmp_path, bound))
+    assert before in loaded.withdrawn and "Alone" not in modes_of(store)
+    load_shipped(store, write(tmp_path, STANDALONE))
+    assert modes_of(store)["Alone"].id == before
+
+
+def test_the_seed_offers_harness_hub_adapters_only_with_their_templates(store):
+    load_shipped(store, SHIPPED)
+    qwen = modes_of(store, "Qwen/Qwen3.8-27B")
+    for name in ("pi-adapted", "think-pi-adapted", "hermes-adapted", "opencode-adapted",
+                 "super-adapter"):
+        mode = qwen[name]
+        assert "implicit" not in mode.doc, name
+        template = store.get_entry(mode.doc["chat_template"])
+        assert template.doc["repo"] == store.get_entry(mode.doc["lora"]).doc["repo"]
+    assert qwen["Velocity"].doc["implicit"] == "lora"

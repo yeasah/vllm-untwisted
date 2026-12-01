@@ -176,7 +176,11 @@ class Router:
                 data.append({"id": f"{intent.handle}:{link.as_}", "object": "model",
                              "created": 0, "owned_by": "untwisted",
                              **({"description": mode.description}
-                                if mode and mode.description else {})})
+                                if mode and mode.description else {}),
+                             # Said up front, not only when a request is refused: a harness
+                             # can usually be pointed at chat completions instead.
+                             **({"endpoints": sorted(TEMPLATED)}
+                                if mode and mode.doc.get("chat_template") else {})})
         return JSONResponse({"object": "list", "data": data})
 
     async def relay(self, request: Request) -> Response:

@@ -372,7 +372,12 @@ client that wants "this LoRA, used as its author intended" has to know and send 
 things, and will not.
 
 A **mode** is that coordination: a named bundle of LoRA, chat template, sampling
-configuration and default reasoning level, presented to clients as a model. The router
+configuration and default reasoning level, presented to clients as a model. **Every LoRA, template and sampling configuration is also usable on its own**, as an
+implicit mode of its name, so the simple case -- this adapter, nothing else -- needs no
+bundle written for it; an explicit mode of the same name wins, and two items of different
+kinds sharing a name are reported rather than guessed between. An item that is only correct
+as part of a mode -- harness-hub's adapters, each trained with the template it ships --
+says `standalone: false`, and is then offered only inside the modes that complete it. The router
 resolves the requested model name to an engine and a mode and rewrites the request
 accordingly -- `model` to the base or LoRA name the engine knows, sampling and
 reasoning fields filled in, template applied. A bare LoRA with no other
@@ -469,7 +474,9 @@ client's has already been scrubbed from, and never serves the mode without it. *
 `/v1/chat/completions` can carry a request template in this vLLM** -- the Responses API
 renders with the engine's default, and the Messages API has no field for one -- so a
 templated mode on those endpoints is refused before anything starts rather than served
-under the wrong template. On real vLLM the same day, one engine served `qwen:sharp`
+under the wrong template. Since a harness can usually be pointed at chat completions instead, the limit
+is said up front, not only on refusal: `/v1/models` gives a templated mode an `endpoints`
+field, and `untwisted intent` and `untwisted catalogue` mark it. On real vLLM the same day, one engine served `qwen:sharp`
 (Velocity adapter, the Sharp template fetched by convention and pinned, `xhigh`
 reasoning) and `qwen:pi` (pi-adapted, Instruct, no reasoning) side by side.
 

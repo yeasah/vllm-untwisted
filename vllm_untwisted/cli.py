@@ -117,8 +117,9 @@ async def cmd_intent(client: httpx.AsyncClient, args) -> int:
             for i in r.json():
                 print(f"{i['handle']:<24} {i['name']:<36} -> {i['configuration']}")
                 for m in i["modes"]:
+                    only = "  (chat completions only)" if m.get("endpoints") else ""
                     print(f"  {i['handle']}:{m['as']:<{22 - len(i['handle'])}} "
-                          f"mode {m['mode']}")
+                          f"mode {m['mode']}{only}")
             return 0
     if r.status_code >= 400:
         return _fail(r)
@@ -141,8 +142,15 @@ async def cmd_catalogue(client: httpx.AsyncClient, args) -> int:
         print(f"  loras      {', '.join(q['name'] for q in e['lora']) or '-'}")
         print(f"  templates  {', '.join(q['name'] for q in e['chat_template']) or '-'}")
         for mode in e["mode"]:
+            if mode.get("implicit"):
+                continue  # the items themselves are listed above
             parts = [f"{k}={mode[k]}" for k in ("default_reasoning",) if mode.get(k)]
+            if mode.get("chat_template"):
+                parts.append("(chat completions only)")
             print(f"  mode       {mode['name']}  {' '.join(parts)}")
+        alone = [m["name"] + (" (chat completions only)" if m.get("chat_template") else "")
+                 for m in e["mode"] if m.get("implicit")]
+        print(f"  on its own {', '.join(alone) or '-'}")
     return 0
 
 

@@ -1,8 +1,8 @@
 # The pre-defined catalogue: what is known about each base model, before anyone states an intent.
 #
-# A seed, recorded 2026-12-01 from the hand-written mock that set out the catalogue / intent /
-# configuration split (docs/design.md, "Three layers"). Nothing loads it yet, and its shape is
-# whatever the loader settles on -- this is the data, kept so it is not re-derived.
+# Recorded 2026-12-01 from the hand-written mock that set out the catalogue / intent /
+# configuration split (docs/design.md, "Three layers"), and loaded into the store whenever a
+# manager starts (vllm_untwisted/catalogue).
 #
 # Hand-managed, which is why it is YAML and why references inside it are by name: a person editing
 # this file should not have to keep ids straight. Names are only unique within their model and
@@ -15,6 +15,12 @@
 #   modes[]              a named bundle the router applies; every field optional. Sampling and
 #                        reasoning are defaults a client may override, the chat template is not
 #                        (docs/design.md, "The router applies modes")
+#   implicit modes       every LoRA, chat template and sampling configuration is also usable
+#                        on its own, as a mode of its name, so the simple case needs no
+#                        bundle written for it. An explicit mode of the same name wins.
+#   standalone: false    on a LoRA, template or sampling configuration that is only correct
+#                        as part of a mode -- an adapter trained with its own template, say --
+#                        so it is offered only inside the modes that complete it
 #   default_reasoning    the reasoning level a mode applies when the client asks for none
 #   chat_templates[].type
 #                        hf_repo: `repo`, plus `path` within it when the repo holds several
@@ -46,6 +52,33 @@ models:
     type: 'hf_repo'
     repo: 'froggeric/Qwen-Fixed-Chat-Templates'
     description: 'Fixed jinja chat templates for Qwen 3.5, 3.6 & 3.8 (v22.5)'
+  # harness-hub's adapters each ship the template they were trained with, and are only
+  # correct with it: neither stands alone.
+  - name: 'think-pi-adapted'
+    type: 'hf_repo'
+    repo: 'harness-hub/Qwen3.8-27B-think-pi-adapted'
+    path: 'chat_template.jinja'
+    standalone: false
+  - name: 'pi-adapted'
+    type: 'hf_repo'
+    repo: 'harness-hub/Qwen3.8-27B-pi-adapted'
+    path: 'chat_template.jinja'
+    standalone: false
+  - name: 'hermes-adapted'
+    type: 'hf_repo'
+    repo: 'harness-hub/Qwen3.8-27B-hermes-adapted'
+    path: 'chat_template.jinja'
+    standalone: false
+  - name: 'opencode-adapted'
+    type: 'hf_repo'
+    repo: 'harness-hub/Qwen3.8-27B-opencode-adapted'
+    path: 'chat_template.jinja'
+    standalone: false
+  - name: 'super-adapter'
+    type: 'hf_repo'
+    repo: 'harness-hub/Qwen3.8-27B-super-adapter'
+    path: 'chat_template.jinja'
+    standalone: false
   loras:
   - name: 'Velocity'
     repo: 'joycx/Qwen3.8-27B-Velocity'
@@ -55,14 +88,19 @@ models:
     repo: 'nchapman/Qwen3.8-27B-Heretic-LoRA'
   - name: 'think-pi-adapted'
     repo: 'harness-hub/Qwen3.8-27B-think-pi-adapted'
+    standalone: false
   - name: 'pi-adapted'
     repo: 'harness-hub/Qwen3.8-27B-pi-adapted'
+    standalone: false
   - name: 'hermes-adapted'
     repo: 'harness-hub/Qwen3.8-27B-hermes-adapted'
+    standalone: false
   - name: 'opencode-adapted'
     repo: 'harness-hub/Qwen3.8-27B-opencode-adapted'
+    standalone: false
   - name: 'super-adapter'
     repo: 'harness-hub/Qwen3.8-27B-super-adapter'
+    standalone: false
   sampling_configs:
   - name: 'Thinking'
     temperature: 1.0
@@ -85,16 +123,25 @@ models:
     default_reasoning: 'xhigh'
   - name: 'pi-adapted'
     lora: 'pi-adapted'
+    chat_template: 'pi-adapted'
     sampling_config: 'Instruct'
     default_reasoning: 'none'
   - name: 'opencode-adapted'
     lora: 'opencode-adapted'
+    chat_template: 'opencode-adapted'
     sampling_config: 'Instruct'
     default_reasoning: 'none'
   - name: 'hermes-adapted'
     lora: 'hermes-adapted'
+    chat_template: 'hermes-adapted'
     sampling_config: 'Instruct'
     default_reasoning: 'none'
+  - name: 'think-pi-adapted'
+    lora: 'think-pi-adapted'
+    chat_template: 'think-pi-adapted'
+  - name: 'super-adapter'
+    lora: 'super-adapter'
+    chat_template: 'super-adapter'
   quants:
   - name: 'EXL3-yeasah'
     repo: 'yeasah/Qwen3.8-27B-exl3'

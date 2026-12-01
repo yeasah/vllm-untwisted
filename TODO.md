@@ -203,8 +203,9 @@ nothing announces it.
 ## `mode-endpoints` -- Templated modes beyond chat completions
 
 A mode whose template is its point is refused on the Responses and Messages APIs, because
-in this vLLM only chat completions can carry a request template. Clients that speak only
-those APIs -- coding agents, increasingly -- cannot use such a mode at all. Unblocks them.
+in this vLLM only chat completions can carry a request template. Most harnesses can be
+pointed at chat completions instead, which is why the limit is now stated up front
+(`/v1/models` `endpoints`, and the CLI listings); this item is for the ones that cannot.
 
 **Candidate approach:** where every templated mode an engine serves uses the same
 template, start the engine with it as its default (`chat_template`), which every endpoint
