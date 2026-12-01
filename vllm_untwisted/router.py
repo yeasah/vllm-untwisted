@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 from collections.abc import Awaitable
 from dataclasses import dataclass
@@ -43,10 +44,47 @@ from vllm_untwisted.manager import Manager
 
 log = logging.getLogger(__name__)
 
-#: Engine endpoints a client must not reach through the router. Loading a LoRA by path is
-#: an administrative act on the engine, and a request that names its own adapter would sit
-#: outside everything the router later enforces.
-BLOCKED = frozenset({"/v1/load_lora_adapter", "/v1/unload_lora_adapter"})
+#: What a client may reach: inference, and nothing else. An allowlist because vLLM serves
+#: dozens of routes -- LoRA loading, sleep and wake, cache resets, weight updates, profiling,
+#: RPC into the workers, most of them switched on by `VLLM_SERVER_DEV_MODE` -- and adds
+#: more with each release; a blocklist is wrong the day one appears. Retrieving or
+#: cancelling a stored response by id stays out until API keys can say whose it is.
+#: The categories in `docs/design.md` ("What a client may reach") are what key
+#: permissions will be granted in.
+ALLOWED = frozenset({
+    ("GET", "/v1/models"),
+    ("POST", "/v1/chat/completions"),
+    ("POST", "/v1/completions"),
+    ("POST", "/v1/responses"),
+    ("POST", "/v1/messages"),
+    ("POST", "/v1/messages/count_tokens"),
+    ("POST", "/v1/embeddings"),
+})
+
+#: Request fields removed before an engine sees them, and why. The rule: a field that
+#: reaches past the request into the server -- code it would run, data it would
+#: deserialize, hosts it would contact, memory it would commit -- is the appliance's to
+#: set, never a client's.
+SCRUBBED = {
+    # A Jinja template from a client is code run in the server. Once engines trust
+    # request templates so modes can apply theirs, this is the only gate.
+    "chat_template": "templates come from the catalogue, never from a request",
+    # Decoded with torch deserialization: the route to more than one remote-code CVE.
+    "prompt_embeds": "serialized tensors are not accepted from clients",
+    # Directs the KV connector, which can name other hosts to fetch from.
+    "kv_transfer_params": "KV transfer is configured by the appliance",
+    # `max_pixels` and friends size the multimodal working set. A configuration is fitted
+    # with these set; a client raising them can push the engine past what it was fitted
+    # for, and that failure is a mid-session OOM, not a refused request.
+    "mm_processor_kwargs": "multimodal sizing is part of the fitted configuration",
+    "media_io_kwargs": "multimodal sizing is part of the fitted configuration",
+}
+
+#: Keys inside `chat_template_kwargs` that would reach the template renderer as arguments
+#: rather than as template variables -- `chat_template` among them, which HF's
+#: `apply_chat_template` accepts, and so a second way to supply a template. vLLM rejects
+#: both today; removing them here does not depend on every code path keeping that check.
+SCRUBBED_TEMPLATE_KWARGS = frozenset({"chat_template", "tokenize"})
 
 #: Connection-level headers, which describe one hop and are not forwarded across it.
 #: Content length is recomputed by whoever frames the next hop.
@@ -80,8 +118,9 @@ class Router:
         self.manager = manager
         self.app = Starlette(routes=[
             Route("/health", self.health, methods=["GET"]),
-            Route("/v1/{path:path}", self.relay,
-                  methods=["GET", "POST", "PUT", "PATCH", "DELETE"]),
+            # Everything, so every refusal is an OpenAI-shaped answer rather than a bare 404.
+            Route("/{path:path}", self.relay,
+                  methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]),
         ])
 
     def upstream(self, request: Request) -> str | Unavailable:
@@ -100,10 +139,18 @@ class Router:
                              "engine": str(self.manager.supervisor.state)})
 
     async def relay(self, request: Request) -> Response:
-        if request.url.path in BLOCKED:
-            return openai_error(403, f"{request.url.path} is not available through this "
-                                "endpoint", type_="invalid_request_error",
+        if (request.method, request.url.path) not in ALLOWED:
+            return openai_error(403, f"{request.method} {request.url.path} is not available "
+                                "through this endpoint", type_="invalid_request_error",
                                 code="endpoint_not_allowed")
+        body = await request.body()
+        scrubbed: list[str] = []
+        if request.method == "POST":
+            try:
+                body, scrubbed = scrub(body)
+            except ValueError as exc:
+                return openai_error(400, str(exc), type_="invalid_request_error",
+                                    code="invalid_body")
         target = self.upstream(request)
         if isinstance(target, Unavailable):
             headers = ({"Retry-After": str(target.retry_after)}
@@ -111,7 +158,6 @@ class Router:
             return openai_error(503, target.message, type_="server_error",
                                 code=target.code, headers=headers)
 
-        body = await request.body()
         headers = [(k, v) for k, v in request.headers.items()
                    if k.lower() not in HOP_BY_HOP]
         # One connection per request rather than a pool: closing it is how a departed
@@ -142,13 +188,39 @@ class Router:
             await client.aclose()
             return openai_error(503, f"the engine did not answer: {exc}",
                                 type_="server_error", code="engine_unavailable")
-        return _Relayed(upstream, client)
+        return _Relayed(upstream, client, scrubbed)
+
+
+def scrub(body: bytes) -> tuple[bytes, list[str]]:
+    """Remove what a client may not send, and say what was removed.
+
+    The body is always re-serialized, never forwarded as received, so the engine parses
+    exactly what was checked -- a duplicate key or an encoding quirk that one JSON parser
+    reads differently from another cannot carry a field past this. A body that is not a
+    JSON object is refused rather than passed through unchecked.
+    """
+    try:
+        doc = json.loads(body) if body else {}
+    except ValueError as exc:
+        raise ValueError(f"the request body is not valid JSON: {exc}") from exc
+    if not isinstance(doc, dict):
+        raise ValueError("the request body must be a JSON object")
+    removed = [k for k in SCRUBBED if k in doc]
+    for k in removed:
+        del doc[k]
+    kwargs = doc.get("chat_template_kwargs")
+    if isinstance(kwargs, dict):
+        for k in SCRUBBED_TEMPLATE_KWARGS & kwargs.keys():
+            del kwargs[k]
+            removed.append(f"chat_template_kwargs.{k}")
+    return json.dumps(doc, ensure_ascii=False).encode(), removed
 
 
 class _Relayed(Response):
     """The engine's response, passed on byte for byte as it arrives."""
 
-    def __init__(self, upstream: httpx.Response, client: httpx.AsyncClient) -> None:
+    def __init__(self, upstream: httpx.Response, client: httpx.AsyncClient,
+                 scrubbed: list[str]) -> None:
         self.upstream = upstream
         self.client = client
         self.status_code = upstream.status_code
@@ -156,6 +228,11 @@ class _Relayed(Response):
         self.raw_headers = [(k.encode("latin-1"), v.encode("latin-1"))
                             for k, v in upstream.headers.multi_items()
                             if k.lower() not in HOP_BY_HOP]
+        if scrubbed:
+            # Visible without breaking anything: a client that sent a template learns it
+            # was not used, rather than wondering why the output ignores it.
+            self.raw_headers.append((b"x-untwisted-scrubbed",
+                                     ",".join(scrubbed).encode("latin-1")))
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         async def pump() -> None:

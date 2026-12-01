@@ -6,6 +6,7 @@ relay has that a smoke test does not catch.
 """
 
 import asyncio
+import json
 import sys
 import time
 from pathlib import Path
@@ -115,12 +116,75 @@ async def test_a_client_leaving_before_any_answer_stops_the_engine_request(
     assert await recorded(events, "aborted")
 
 
-async def test_lora_administration_is_not_reachable(manager, endpoint, events):
+@pytest.mark.parametrize("method,path", [
+    ("POST", "/v1/load_lora_adapter"),   # LoRA administration
+    ("POST", "/sleep"),                  # VLLM_SERVER_DEV_MODE
+    ("POST", "/collective_rpc"),         # RPC into the workers
+    ("POST", "/reset_prefix_cache"),
+    ("GET", "/metrics"),
+    ("GET", "/server_info"),
+    ("POST", "/tokenize"),
+    ("GET", "/v1/responses/resp_123"),   # another client's stored response
+    ("PUT", "/v1/chat/completions"),     # an allowed path, the wrong method
+])
+async def test_only_inference_is_reachable(manager, endpoint, events, method, path):
+    """An allowlist: vLLM serves dozens of routes and adds more, and anything not
+    named is refused -- in OpenAI's error shape, and without the engine seeing it."""
     await manager.start("fake")
-    r = await endpoint.post("/v1/load_lora_adapter",
-                            json={"lora_name": "x", "lora_path": "/anything"})
+    r = await endpoint.request(method, path, json={} if method != "GET" else None)
     assert r.status_code == 403
-    assert not await recorded(events, "request /v1/load_lora_adapter", within=0.3)
+    assert r.json()["error"]["code"] == "endpoint_not_allowed"
+    assert not await recorded(events, f"request {path}", within=0.3)
+
+
+def bodies(events: Path) -> list[dict]:
+    return [json.loads(line.removeprefix("body ")) for line in events.read_text().splitlines()
+            if line.startswith("body ")]
+
+
+async def test_fields_that_reach_into_the_server_are_scrubbed(manager, endpoint, events):
+    await manager.start("fake")
+    r = await endpoint.post("/v1/chat/completions", json=chat(
+        chat_template="{{ cycler.__init__.__globals__ }}",
+        chat_template_kwargs={"chat_template": "{{ evil }}", "tokenize": False,
+                              "enable_thinking": False},
+        prompt_embeds="gASVAAAA",
+        kv_transfer_params={"remote_host": "10.0.0.9"},
+        mm_processor_kwargs={"max_pixels": 10**9},
+        temperature=0.3))
+    assert r.status_code == 200
+    seen = bodies(events)[-1]
+    for field in ("chat_template", "prompt_embeds", "kv_transfer_params",
+                  "mm_processor_kwargs"):
+        assert field not in seen
+    # What is the client's to choose survives.
+    assert seen["chat_template_kwargs"] == {"enable_thinking": False}
+    assert seen["temperature"] == 0.3 and seen["messages"]
+    assert set(r.headers["x-untwisted-scrubbed"].split(",")) == {
+        "chat_template", "prompt_embeds", "kv_transfer_params", "mm_processor_kwargs",
+        "chat_template_kwargs.chat_template", "chat_template_kwargs.tokenize"}
+
+
+async def test_a_duplicated_key_cannot_carry_a_field_past_the_scrub(manager, endpoint, events):
+    """The body is re-serialized, never forwarded as received, so the engine parses only
+    what was checked -- whichever copy of a duplicated key its parser would have kept."""
+    await manager.start("fake")
+    raw = ('{"model": "a-model", "messages": [], "chat_template": "a", '
+           '"chat_template": "b"}')
+    r = await endpoint.post("/v1/chat/completions", content=raw,
+                            headers={"content-type": "application/json"})
+    assert r.status_code == 200
+    assert "chat_template" not in bodies(events)[-1]
+
+
+@pytest.mark.parametrize("raw", [b"not json", b"[1, 2]", b'"a string"'])
+async def test_a_body_that_cannot_be_checked_is_refused(manager, endpoint, events, raw):
+    await manager.start("fake")
+    r = await endpoint.post("/v1/chat/completions", content=raw,
+                            headers={"content-type": "application/json"})
+    assert r.status_code == 400
+    assert r.json()["error"]["code"] == "invalid_body"
+    assert not await recorded(events, "request /v1/chat/completions", within=0.3)
 
 
 async def test_the_address_survives_an_engine_restart(manager, endpoint):
@@ -172,7 +236,9 @@ async def test_one_process_serves_the_management_api_and_the_router_apart(manage
     async with httpx.AsyncClient(timeout=5.0) as c:
         assert (await c.get(f"http://127.0.0.1:{mport}/api/health")).status_code == 200
         assert (await c.get(f"http://127.0.0.1:{mport}/v1/models")).status_code == 404
-        assert (await c.get(f"http://127.0.0.1:{rport}/api/health")).status_code == 404
+        # The management API is not reachable through the router, which refuses it as it
+        # refuses anything else that is not inference.
+        assert (await c.get(f"http://127.0.0.1:{rport}/api/health")).status_code == 403
         assert (await c.get(f"http://127.0.0.1:{rport}/v1/models")).status_code == 503
         await manager.start("fake")
         assert (await c.get(f"http://127.0.0.1:{rport}/v1/models")).status_code == 200

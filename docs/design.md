@@ -366,10 +366,52 @@ router is the only thing standing between a client and that trust.** So:
 
 - The router strips any client-supplied `chat_template` before applying the mode's own,
   which comes from the catalogue's named suite and never from the request.
-- The router does not pass through LoRA load and unload endpoints.
+- The router passes inference through and nothing else (below).
 - The engine's port is reachable by the router and nothing else. The single-container,
   single-endpoint shape already pointed this way; this makes it a requirement rather
   than a tidiness.
+
+All three hold from 2026-12-01, ahead of modes, because the security properties are
+cheapest to establish before anything depends on their absence.
+
+### What a client may reach
+
+vLLM's server is not a client API with some extras; it is an administration surface with
+a client API inside it. This fork serves around eighty routes. Beside inference there is
+LoRA loading by path, sleep and wake, cache resets, request abortion, weight updates,
+profiling, RPC into the workers, fault-tolerance controls -- much of it switched on by
+`VLLM_SERVER_DEV_MODE`, which is exactly what driving sleep mode from outside requires --
+and each release adds more. So the router holds an **allowlist**: a route not named is
+refused with an OpenAI-shaped 403, without the engine seeing it, and a route vLLM adds
+next month is refused until someone decides otherwise.
+
+Grouped by what reaching them means, which is the shape API-key permissions will take:
+
+| category | routes | through the router |
+|---|---|---|
+| inference | `GET /v1/models`; `POST /v1/` `chat/completions`, `completions`, `responses`, `messages`, `messages/count_tokens`, `embeddings` | allowed |
+| other inference | audio transcription and translation, realtime, score, rerank, pooling, classify, `v2/*`, batch | refused for now; each is a surface of its own |
+| stored state | `GET /v1/responses/{id}`, `.../cancel` | refused until keys can say whose a response is |
+| inspection | tokenize, detokenize, render and derender, `server_info`, `tokenizer_info`, `version`, `metrics`, `load` | refused: model, configuration and traffic detail for administrators |
+| administration | LoRA load/unload, sleep/wake/pause/resume, cache resets, abort, profiling, weight updates, `collective_rpc`, elastic EP, fault tolerance | refused; the manager's to drive, over loopback |
+
+**Request bodies are scrubbed, and re-serialized.** A field that reaches past the
+request into the server -- code it would run, data it would deserialize, hosts it would
+contact, memory it would commit -- is the appliance's to set, never a client's:
+`chat_template`, and `chat_template`/`tokenize` inside `chat_template_kwargs` (HF's
+renderer accepts a template as an argument there too); `prompt_embeds` (torch
+deserialization, the route to more than one remote-code CVE); `kv_transfer_params` (it
+can name other hosts); `mm_processor_kwargs` and `media_io_kwargs` (a configuration is
+fitted with these set, and a client raising `max_pixels` turns a fitted engine into a
+mid-session OOM). Removed fields are named in an `x-untwisted-scrubbed` response header
+rather than silently. The engine is sent the router's own serialization of what it
+checked, never the bytes as received, so a duplicated key or a parser disagreement
+cannot carry a field past the check; a body that is not a JSON object is refused.
+
+**Open: media URLs.** A chat request can name an image by `http(s)` URL, and vLLM fetches
+it from the server -- a client can make the appliance request any address it can reach,
+its own network included. vLLM's `allowed_media_domains` and the router are both places
+to close it. See `TODO: media-fetch`.
 
 ### Who may call what
 

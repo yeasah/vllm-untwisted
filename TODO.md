@@ -206,7 +206,8 @@ nothing announces it.
 The relay exists (`vllm_untwisted/router.py`): one stable address served beside the
 management API, a coherent 503 when nothing is up, streams relayed as they arrive,
 client departures passed on before and during a response, LoRA administration blocked,
-engines on loopback only. What remains is the half that makes it more than a relay: it
+engines on loopback only, inference endpoints only, and request fields that reach into the
+server scrubbed. What remains is the half that makes it more than a relay: it
 resolves a client's model name to an intent and a mode, rewrites the request -- LoRA
 name, sampling and reasoning defaults, the mode's chat template -- and starts the engine
 if it is not resident. Unblocks modes, swapping and API keys, all of which land here.
@@ -216,14 +217,28 @@ routes, from one row into the table; then the request rewrite; then on-demand st
 `engine-slots`. That order is the candidate because each step is testable over the relay
 that already holds the transport properties, and none of them can break those.
 
-**The template rule is a requirement, not a feature:** once engines trust request
-templates, the router strips client-supplied `chat_template`. Test the stripping as
-deliberately as the stream and disconnect cases were.
+**The template rule holds already** -- client templates are stripped -- so turning on
+`--trust-request-chat-template` for modes is safe only through the router; nothing may
+reach an engine any other way.
 
 **Names never cross it:** the `model` field resolves against intent handles and aliases
 only, and the `model` in every response, streamed chunks included, is rewritten back to
 the handle the client sent -- which means re-framing SSE events where the relay today
 passes bytes untouched. See [docs/design.md](docs/design.md) ("Identity").
+
+## `media-fetch` -- A client cannot make the appliance fetch arbitrary URLs
+
+A chat request can name an image by `http(s)` URL, and vLLM fetches it server-side, so
+any client can make the appliance request any address it can reach -- its own network
+included. Unblocks exposing the router beyond loopback with a clear conscience, alongside
+API keys.
+
+**Candidate approach:** render `allowed_media_domains` (empty unless the user names
+domains) into every configuration, and have the router refuse `http(s)` media in requests
+when nothing is allowed, so the refusal is an answer rather than an engine error. Both,
+because the engine-side setting is the one that cannot be routed around and the
+router-side one is the one a client can understand. See [docs/design.md](docs/design.md)
+("What a client may reach").
 
 ## `engine-slots` -- Several engines, started on demand, released when idle
 

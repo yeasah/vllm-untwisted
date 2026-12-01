@@ -57,6 +57,8 @@ def record(event: str) -> None:
 
 class Engine(BaseHTTPRequestHandler):
     def do_GET(self):  # noqa: N802
+        if self.path != "/health":
+            record(f"request {self.path}")
         if self.path == "/v1/models":
             self._json(200, {"object": "list", "data": [{"id": "a-model", "object": "model"}]})
             return
@@ -66,6 +68,7 @@ class Engine(BaseHTTPRequestHandler):
     def do_POST(self):  # noqa: N802
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
         record(f"request {self.path}")
+        record("body " + json.dumps(body, sort_keys=True))
         if self.path != "/v1/chat/completions":
             self._json(404, {"error": {"message": "not found"}})
             return
