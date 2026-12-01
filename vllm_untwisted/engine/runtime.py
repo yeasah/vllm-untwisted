@@ -41,6 +41,10 @@ class EngineHandle(Protocol):
     async def stop(self, grace: float = 10.0) -> int | None:
         """Ask it to go away, then insist. Returns the exit code."""
 
+    def kill(self) -> None:
+        """Insist now, without waiting out the grace. Synchronous and safe to call from a
+        signal handler, since that is where an impatient second interrupt arrives."""
+
 
 class EngineRuntime(Protocol):
     async def spawn(self, config: EngineConfig, port: int) -> EngineHandle: ...
@@ -115,6 +119,10 @@ class SubprocessHandle:
                 self._signal_group(signal.SIGKILL)
                 escalated = True
             await asyncio.sleep(0.05)
+
+    def kill(self) -> None:
+        if self._proc.returncode is None:
+            self._signal_group(signal.SIGKILL)
 
     def _signal_group(self, sig: int) -> None:
         try:

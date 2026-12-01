@@ -25,7 +25,7 @@ import yaml
 from fastapi import APIRouter, FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
 
-from vllm_untwisted.api.events import EventBus
+from vllm_untwisted.api.events import CLOSED, EventBus
 from vllm_untwisted.api.models import (
     ConfigIn,
     ConfigOut,
@@ -84,10 +84,37 @@ async def _lifespan(app: FastAPI):
     down a serving engine by accident. The cost of that isolation is that nothing else
     will ever clean up either -- shutting the manager down without this leaves a vLLM
     holding the whole GPU, which is exactly the stray the reap tooling exists for.
+
+    The server normally runs `begin_shutdown` first, before it waits for connections to
+    close (`api/serve.py`); this is the backstop, and finds the work done.
     """
     yield
+    await begin_shutdown(app)
+
+
+async def begin_shutdown(app: FastAPI) -> None:
+    """Stop the engine and end the event streams. Idempotent.
+
+    In this order, and before the server waits for its connections: a streaming completion
+    ends when its engine does, and an event stream ends only when told to -- so a server
+    that waited for connections first would wait for ever, with the engine still running.
+    """
+    app.state.shutting_down = True
+    task = app.state.starting
+    if task is not None and not task.done():
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await task
     with contextlib.suppress(Exception):
         await app.state.manager.stop()
+    app.state.events.publish("engine.state", state="stopped")
+    app.state.events.close()
+
+
+def hurry(app: FastAPI) -> None:
+    """A second signal during shutdown: stop waiting for the engine to exit politely.
+    Synchronous, because it runs in a signal handler."""
+    app.state.manager.supervisor.kill()
 
 
 def create_app(store: Store | None = None, manager: Manager | None = None) -> FastAPI:
@@ -101,6 +128,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
         app.state.events.publish("engine.reclaimed", pid=orphan.pid,
                                  cmdline=orphan.cmdline[:200])
     app.state.starting = None
+    app.state.shutting_down = False
 
     # Engine output goes straight onto the stream. Synchronous by design: this runs in
     # the supervisor's log pump, which must not wait on a slow subscriber.
@@ -192,6 +220,10 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
     @api.post("/engine/start", response_model=EngineOut, status_code=202)
     async def engine_start(body: StartIn) -> EngineOut:
         manager: Manager = app.state.manager
+        if app.state.shutting_down:
+            # Otherwise a start can land between the shutdown's stop and its exit, and the
+            # engine it launches has no one left to stop it.
+            raise HTTPException(503, "the manager is shutting down")
         if manager.supervisor.state in (EngineState.STARTING, EngineState.READY):
             raise HTTPException(409, f"engine is {manager.supervisor.state}")
         entry = _require(app, body.ref)
@@ -228,7 +260,13 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
         return EngineOut(state="starting", config=entry.name, config_id=entry.id)
 
     @api.post("/engine/stop", response_model=EngineOut)
-    async def engine_stop() -> EngineOut:
+    async def engine_stop(force: bool = False) -> EngineOut:
+        """Stop the engine. `force` does not wait for it to exit politely: its process
+        group is killed at once, and a stop already waiting out its grace finishes too.
+        For an impatient second interrupt -- which must still never mean leaving the
+        engine running."""
+        if force:
+            app.state.manager.supervisor.kill()
         task = app.state.starting
         if task is not None and not task.done():
             task.cancel()
@@ -255,6 +293,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
                     except TimeoutError:
                         yield b": keepalive\n\n"
                         continue
+                    if event is CLOSED:
+                        return  # the manager is shutting down
                     payload = json.dumps(event.data)
                     yield f"event: {event.type}\ndata: {payload}\n\n".encode()
 

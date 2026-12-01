@@ -992,6 +992,39 @@ Reclaimed orphans are reported rather than quietly killed, for the same reason r
 shared memory is: an engine that outlived its manager means the manager died badly, and
 that is worth knowing when the next thing goes wrong.
 
+### Every signal takes the engine with it, and none waits for ever
+
+Reaping orphans is the backstop for a manager that is killed. A manager that is merely
+*told* to go must not produce one -- and on 2026-12-01, measured against real processes,
+several ways of telling it did:
+
+- **`serve` never exited with a stream attached.** uvicorn waits for open connections to
+  finish and only then runs the app's shutdown, which is what stops the engine. A
+  streaming completion ends only when its engine does and an event stream never ends by
+  itself, so either one deadlocked the shutdown -- with the engine still running.
+- **A second signal abandoned the engine.** In `serve`, uvicorn's forced exit skips the
+  app's shutdown; in `run`, the default handlers were back in place during the final stop,
+  so the second Ctrl-C or SIGTERM killed the process in the middle of it.
+- **A hangup orphaned it outright.** A closed terminal or a dropped SSH session sends
+  SIGHUP, which nothing handled, and whose default ends the process.
+
+The rule now, for `serve`, `run`, and a client of a running manager alike:
+
+> The first signal stops the engine gracefully. A further signal never abandons it; it
+> stops waiting for it, by killing its process group at once.
+
+The order is what makes the first half hold: the engine is stopped and the event streams
+ended *before* the server waits for connections, which then close on their own; a
+connection-wait backstop of 10 s covers anything unforeseen. The escalation goes through
+the API (`POST /api/engine/stop?force=true`), so a client interrupted twice hurries a
+remote manager's stop rather than abandoning it. SIGHUP is handled as SIGTERM is.
+
+Each case -- three signals, once and twice, during a start, during a slow engine exit,
+with an event stream or a streaming completion attached, local and remote -- is a test in
+`tests/test_signals.py` that sends real signals to a process group, as a terminal does,
+and checks that the process left in time and took its engine with it. Against the code
+before the change, nine of the fourteen fail.
+
 ### Warm before measuring, and warm before serving
 
 The practical lesson from the capacity result is not mainly about caches, it is that

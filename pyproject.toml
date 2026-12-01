@@ -27,3 +27,4 @@ packages = ["vllm_untwisted"]
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+markers = ["engine(**options): options for the fake engine's configuration (test_signals)"]

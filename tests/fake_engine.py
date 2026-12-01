@@ -149,6 +149,8 @@ def main() -> int:
     ap.add_argument("--model")
     ap.add_argument("--port", type=int, required=True)
     ap.add_argument("--events-file")
+    ap.add_argument("--ignore-sigterm", action="store_true",
+                    help="take the stop's whole grace period, as a slow vLLM exit does")
     ap.add_argument("--ready-delay", type=float, default=0.0)
     ap.add_argument("--exit-before-ready", type=int, default=None)
     ap.add_argument("--emit-oom", action="store_true")
@@ -160,6 +162,10 @@ def main() -> int:
     if not (args.positional_model or args.model):
         print("ValueError: No model specified!", flush=True)
         return 2
+
+    if args.ignore_sigterm:
+        import signal
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
 
     for line in BANNER:
         print(line, flush=True)

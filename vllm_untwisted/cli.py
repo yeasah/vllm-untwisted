@@ -294,15 +294,34 @@ async def cmd_run(client: httpx.AsyncClient, args) -> int:
         return _fail(r)
 
     interrupted = asyncio.Event()
+    stopping = False
+    escalations: set[asyncio.Task] = set()
+
+    def on_signal() -> None:
+        # The first signal ends the watch and starts a graceful stop. A further one --
+        # while that stop waits for a slow engine -- must not kill this process, or the
+        # engine outlives it with nothing left to stop it; it asks for the stop to stop
+        # waiting instead.
+        if not stopping:
+            interrupted.set()
+            return
+        task = asyncio.ensure_future(
+            client.post("/api/engine/stop", params={"force": True}, timeout=30.0))
+        escalations.add(task)
+        task.add_done_callback(escalations.discard)
+
     loop = asyncio.get_running_loop()
     installed = []
-    for sig in (signal.SIGINT, signal.SIGTERM):
+    # SIGHUP as well: a closed terminal or a dropped SSH session sends it, and its default
+    # action ends this process with the engine still running and nothing left to stop it.
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         with contextlib.suppress(NotImplementedError, RuntimeError):
-            loop.add_signal_handler(sig, interrupted.set)
+            loop.add_signal_handler(sig, on_signal)
             installed.append(sig)
 
     watcher = asyncio.create_task(_watch_engine(client, args))
     waiter = asyncio.create_task(interrupted.wait())
+    outcome = 1
     try:
         done, pending = await asyncio.wait({watcher, waiter},
                                            return_when=asyncio.FIRST_COMPLETED)
@@ -312,14 +331,26 @@ async def cmd_run(client: httpx.AsyncClient, args) -> int:
                 await task
         outcome = watcher.result() if watcher in done else 0
     finally:  # noqa: B012
+        # Always, including after an interrupt: nothing else will stop the engine.
+        # Unless detaching, which is the one case where leaving it running is the point.
+        # The handlers stay installed until it is done, so a signal during the stop
+        # hurries it rather than interrupting it.
+        stopping = True
+        if not (args.detach and outcome == 0):
+            if interrupted.is_set():
+                # After a hangup there is no terminal to write to, and the error from
+                # trying must not cost the stop that follows.
+                with contextlib.suppress(OSError):
+                    print("stopping the engine (interrupt again to stop waiting for it)",
+                          file=sys.stderr)
+            with contextlib.suppress(Exception):
+                await client.post("/api/engine/stop", timeout=60.0)
+        for task in list(escalations):
+            with contextlib.suppress(Exception):
+                await task
         for sig in installed:
             with contextlib.suppress(NotImplementedError, RuntimeError):
                 loop.remove_signal_handler(sig)
-        # Always, including after an interrupt: nothing else will stop the engine.
-        # Unless detaching, which is the one case where leaving it running is the point.
-        if not (args.detach and outcome == 0):
-            with contextlib.suppress(Exception):
-                await client.post("/api/engine/stop", timeout=60.0)
     return outcome
 
 
@@ -346,7 +377,7 @@ def cmd_serve(args) -> int:
     print(f"management API on http://{args.host}:{management.getsockname()[1]}/api, "
           f"OpenAI endpoint on http://{args.router_host}:{routing.getsockname()[1]}/v1",
           file=sys.stderr)
-    asyncio.run(serve_listeners(dispatch, [management, routing]))
+    asyncio.run(serve_listeners(dispatch, app, [management, routing]))
     return 0
 
 

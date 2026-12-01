@@ -10,34 +10,99 @@ Rather than keeping two ways to learn what happened (stream when remote, poll wh
 local), the client starts a real server and speaks to it over a socket. Same transport
 as production, streaming included, and no second code path to keep honest. It costs a
 few hundred milliseconds and a loopback port.
+
+**Shutting down.** Every server here is a `ManagerServer`, because uvicorn's own order
+deadlocks this application. uvicorn waits for open connections to finish and only then
+runs the app's shutdown -- which is what stops the engine. But a streaming completion ends
+only when its engine does, and an event stream never ends by itself, so with either one
+attached a signal produced a server waiting for ever with its engine still running. A
+second Ctrl-C then forced an exit that skipped the shutdown entirely, leaving the engine
+orphaned. Measured 2026-12-01; the cases are in `tests/test_signals.py`.
+
+So: the first signal stops the engine and ends the event streams *before* uvicorn waits
+for connections, which then finish on their own. A further signal never abandons the
+engine -- nothing else will stop it, since it runs in its own session so a stray Ctrl-C
+cannot -- it escalates to SIGKILL on the engine's group, and the stop completes at once.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import signal
 import socket
-from collections.abc import AsyncIterator
+import threading
+from collections.abc import AsyncIterator, Awaitable, Callable
 
 import uvicorn
 from fastapi import FastAPI
 from starlette.types import ASGIApp
 
 
-class _QuietServer(uvicorn.Server):
-    def install_signal_handlers(self) -> None:
-        """Leave SIGINT to the caller: this server is embedded in a client."""
+#: The backstop on waiting for connections, once the engine is stopped and the event
+#: streams are ended. Nothing known holds a connection past that; this is for what is not.
+GRACEFUL_SHUTDOWN = 10
+
+
+class ManagerServer(uvicorn.Server):
+    """uvicorn, with the manager's shutdown run before connections are waited on."""
+
+    def __init__(self, config: uvicorn.Config,
+                 on_shutdown: Callable[[], Awaitable[None]],
+                 on_hurry: Callable[[], None]) -> None:
+        super().__init__(config)
+        self._on_shutdown = on_shutdown
+        self._on_hurry = on_hurry
+
+    @contextlib.contextmanager
+    def capture_signals(self):
+        """uvicorn's SIGINT and SIGTERM, and SIGHUP: an ended session or a closed terminal
+        sends it, and by default it ends the process with the engine still running."""
+        with super().capture_signals():
+            if threading.current_thread() is not threading.main_thread():
+                yield
+                return
+            previous = signal.signal(signal.SIGHUP, self.handle_exit)
+            try:
+                yield
+            finally:
+                signal.signal(signal.SIGHUP, previous)
+
+    def handle_exit(self, sig, frame) -> None:
+        if self.should_exit:
+            # A second signal: uvicorn will skip the lifespan shutdown on its own account;
+            # the engine is not left to that. Kill it now instead of waiting it out.
+            self._on_hurry()
+        super().handle_exit(sig, frame)
+
+    async def shutdown(self, sockets=None) -> None:
+        await self._on_shutdown()
+        await super().shutdown(sockets)
+
+
+def manager_server(app: ASGIApp, management: FastAPI | None, **config) -> ManagerServer:
+    """A server for `app`; when it hosts the management app, its shutdown is the
+    manager's. Without one -- the router alone, in tests -- there is nothing to stop."""
+    from vllm_untwisted.api.app import begin_shutdown, hurry
+
+    async def nothing() -> None:
+        pass
+
+    return ManagerServer(
+        uvicorn.Config(app, lifespan="on", timeout_graceful_shutdown=GRACEFUL_SHUTDOWN,
+                       **config),
+        on_shutdown=(lambda: begin_shutdown(management)) if management else nothing,
+        on_hurry=(lambda: hurry(management)) if management else (lambda: None))
 
 
 @contextlib.asynccontextmanager
-async def running_server(app: FastAPI, host: str = "127.0.0.1") -> AsyncIterator[str]:
+async def running_server(app: ASGIApp, host: str = "127.0.0.1") -> AsyncIterator[str]:
     """Serve `app` on an ephemeral port and yield its base URL."""
-    # `lifespan="on"`, because shutdown is where the engine gets stopped. And signal
-    # handlers off: uvicorn installs its own in the main thread, which would swallow the
-    # interrupt the client needs in order to shut an engine down before exiting.
-    config = uvicorn.Config(app, host=host, port=0, log_level="warning",
-                            lifespan="on", access_log=False)
-    server = _QuietServer(config)
+    # uvicorn captures SIGINT and SIGTERM while it serves, and `run` replaces those with
+    # its own for as long as it has an engine to stop (cli.py).
+    management = app if getattr(getattr(app, "state", None), "manager", None) else None
+    server = manager_server(app, management, host=host, port=0, log_level="warning",
+                            access_log=False)
     task = asyncio.create_task(server.serve(), name="untwisted-api")
     try:
         while not server.started:
@@ -80,7 +145,6 @@ def by_listener(management: ASGIApp, routes: dict[int, ASGIApp]) -> ASGIApp:
     return app
 
 
-async def serve_listeners(app: ASGIApp, sockets: list[socket.socket],
+async def serve_listeners(app: ASGIApp, management: FastAPI, sockets: list[socket.socket],
                           log_level: str = "info") -> None:
-    server = uvicorn.Server(uvicorn.Config(app, lifespan="on", log_level=log_level))
-    await server.serve(sockets=sockets)
+    await manager_server(app, management, log_level=log_level).serve(sockets=sockets)

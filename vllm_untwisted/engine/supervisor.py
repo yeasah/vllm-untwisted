@@ -75,6 +75,7 @@ class Supervisor:
 
         self.record: EngineRecord | None = None
         self._handle: EngineHandle | None = None
+        self._stopping = asyncio.Lock()
         self._scanner = LogScanner()
         self._log: deque[str] = deque(maxlen=LOG_TAIL_LINES)
         self._pump: asyncio.Task[None] | None = None
@@ -152,16 +153,30 @@ class Supervisor:
         return record
 
     async def stop(self, grace: float = 10.0) -> None:
-        if self.record is None:
-            return
-        # A failed start has already been reaped (see `start`), so there may be no
-        # process left; stopping still settles the state.
+        # Serialized: a graceful stop can still be waiting out its grace when an impatient
+        # one arrives, and the second should find the first's work done, not redo it.
+        async with self._stopping:
+            if self.record is None:
+                return
+            # A failed start has already been reaped (see `start`), so there may be no
+            # process left; stopping still settles the state.
+            if self._handle is not None:
+                if self.record.state is not EngineState.FAILED:
+                    self.record.state = EngineState.STOPPING
+                await self._reap(grace)
+            self.record.state = EngineState.STOPPED
+            self.record.pid = None
+
+    def kill(self) -> None:
+        """Escalate a stop that is waiting out its grace: SIGKILL the engine's group now.
+
+        For a second interrupt. Nothing else stops an engine -- it runs in its own session
+        so a stray Ctrl-C cannot reach it -- so an impatient exit must never mean exiting
+        without it. It means not waiting for it to leave politely. A stop in progress then
+        finishes at once.
+        """
         if self._handle is not None:
-            if self.record.state is not EngineState.FAILED:
-                self.record.state = EngineState.STOPPING
-            await self._reap(grace)
-        self.record.state = EngineState.STOPPED
-        self.record.pid = None
+            self._handle.kill()
 
     # -- internals --------------------------------------------------------------
 

@@ -32,10 +32,29 @@ class Event:
     data: dict[str, Any] = field(default_factory=dict)
 
 
+#: Put on every queue at close: the stream reading it ends.
+CLOSED = Event("closed")
+
+
 class EventBus:
     def __init__(self) -> None:
         self._queues: set[asyncio.Queue[Event]] = set()
         self.dropped = 0
+        self.closed = False
+
+    def close(self) -> None:
+        """End every stream, now and for any subscriber that arrives later.
+
+        A subscriber's stream never ends by itself, and a server shutting down waits for
+        its connections to finish -- so without this, one client following events holds
+        the whole manager open, engine and all (`api/serve.py`).
+        """
+        self.closed = True
+        for queue in self._queues:
+            with contextlib.suppress(asyncio.QueueEmpty):
+                while queue.full():
+                    queue.get_nowait()  # room for the sentinel, whatever it displaces
+            queue.put_nowait(CLOSED)
 
     def publish(self, type: str, **data: Any) -> None:
         """Synchronous on purpose: it is called from the supervisor's log pump, which is
@@ -54,6 +73,8 @@ class EventBus:
     @contextlib.asynccontextmanager
     async def subscribe(self) -> AsyncIterator[asyncio.Queue[Event]]:
         queue: asyncio.Queue[Event] = asyncio.Queue(maxsize=QUEUE_DEPTH)
+        if self.closed:
+            queue.put_nowait(CLOSED)
         self._queues.add(queue)
         try:
             yield queue
