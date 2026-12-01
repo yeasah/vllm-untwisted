@@ -208,7 +208,7 @@ async def test_a_starting_engine_says_so_and_when_to_retry(manager, endpoint):
     starting = asyncio.ensure_future(manager.start("slow"))
     await asyncio.sleep(0.3)
     r = await endpoint.post("/v1/chat/completions", json=chat())
-    assert r.status_code == 503
+    assert r.status_code == 429
     assert r.json()["error"]["code"] == "engine_starting"
     assert r.headers["retry-after"] == "5"
     await starting

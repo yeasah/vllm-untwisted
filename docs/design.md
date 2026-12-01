@@ -488,7 +488,12 @@ its engine's figure while one runs (`auto` resolved, read from the engine at rea
 recorded with the run), otherwise what the configuration pins or the last start resolved
 -- since a harness may well ask while nothing is up. Modes are listed with `parent` set to
 their handle, as vLLM lists a LoRA under its base model. A refusal that knows when a retry
-could work says so in words as well as in `Retry-After`, which few harnesses read.
+could work says so in words as well as in `Retry-After`, which few harnesses read -- and is
+a **429**, not a 503, though nothing is being rate-limited: what a client needs to know is
+whether to try again, and harnesses agree on that for 429 (the OpenAI SDKs and most tools on
+them retry it with backoff) where 503 is fatal to enough of them to matter. 503 is kept for
+refusals a retry cannot get past without someone acting. A request for an engine that is
+*starting* is not refused at all; it is held until the engine is ready or has failed.
 
 ### Who may call what
 

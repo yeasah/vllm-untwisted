@@ -126,7 +126,9 @@ async def test_a_busy_engine_is_not_switched_away_from(manager, endpoint):
     for `switch_idle_minutes`, and the refusal says who is in the way and when to retry."""
     await endpoint.post("/v1/chat/completions", json=chat("alpha"))
     r = await endpoint.post("/v1/chat/completions", json=chat("beta"))
-    assert r.status_code == 503 and r.json()["error"]["code"] == "engine_busy"
+    # Retryable, so 429: the status harnesses retry with backoff, honouring Retry-After.
+    assert r.status_code == 429 and r.json()["error"]["code"] == "engine_busy"
+    assert r.json()["error"]["type"] == "rate_limit_error"
     message = r.json()["error"]["message"]
     assert "'alpha'" in message
     wait = int(r.headers["retry-after"])
@@ -152,7 +154,7 @@ async def test_an_engine_serving_a_request_is_never_switched_away_from(manager, 
         endpoint.post("/v1/chat/completions", json=chat("alpha", delay=1.5)))
     await asyncio.sleep(0.4)
     r = await endpoint.post("/v1/chat/completions", json=chat("beta"))
-    assert r.status_code == 503 and r.json()["error"]["code"] == "engine_busy"
+    assert r.status_code == 429 and r.json()["error"]["code"] == "engine_busy"
     # In use, so its idle clock has not started: a floor, said as one.
     assert "at least" in r.json()["error"]["message"]
     assert (await long).status_code == 200

@@ -363,10 +363,9 @@ class Router:
                 names = ", ".join(sorted(_name(e) for e in holders))
                 when = (f"it will be in {_duration(wait)}" if exact
                         else f"that is at least {_duration(wait)} away, since it is in use")
-                return openai_error(
-                    503, f"{intent.handle!r} needs a slot in use by {names}, which has not "
-                    f"been idle long enough to switch; {when}", type_="server_error",
-                    code="engine_busy", headers={"Retry-After": str(wait)})
+                return _retry_later(
+                    f"{intent.handle!r} needs a slot in use by {names}, which has not been "
+                    f"idle long enough to switch; {when}", "engine_busy", wait)
             for holder in self._holders(chosen):
                 await self._stop(holder.id)
         engine = self.manager.reserve(entry.id, slot=chosen.slot.id or None, intent=intent)
@@ -385,8 +384,8 @@ class Router:
             return _unavailable("several engines are running and no intent names which "
                                 "this request is for", "engine_ambiguous")
         if any(e.state is EngineState.STARTING for e in live):
-            return _unavailable("an engine is starting; retry in a few seconds",
-                                "engine_starting", retry_after=5)
+            return _retry_later("an engine is starting; retry in a few seconds",
+                                "engine_starting", 5)
         return _unavailable("no engine is running", "engine_unavailable")
 
     async def _send(self, request: Request, target: Target, body: bytes,
@@ -457,6 +456,20 @@ def _name(engine: Engine) -> str:
 
 def _not_found(message: str) -> Response:
     return openai_error(404, message, type_="invalid_request_error", code="model_not_found")
+
+
+def _retry_later(message: str, code: str, seconds: int) -> Response:
+    """A refusal that a retry after `seconds` can succeed past.
+
+    429 rather than 503, though nothing is being rate-limited: what matters to a client is
+    whether to try again, and harnesses agree on that for 429 -- the OpenAI SDKs and most
+    tools built on them retry it with backoff and honour Retry-After -- where 503 is
+    treated as fatal by enough of them to matter. 503 is kept for refusals a retry cannot
+    get past without someone acting: starting on demand switched off, no slot that fits, an
+    engine that failed, a template that is missing.
+    """
+    return openai_error(429, message, type_="rate_limit_error", code=code,
+                        headers={"Retry-After": str(seconds)})
 
 
 def _unavailable(message: str, code: str, retry_after: int | None = None) -> Response:
