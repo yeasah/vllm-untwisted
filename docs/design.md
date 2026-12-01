@@ -1,6 +1,6 @@
 # The manager is the commodity; the sizing is the product
 
-untwisted serves one engine on one box and makes it easy to point a client at. That
+untwisted serves models on one box and makes it easy to point a client at. That
 much exists five times over. What does not exist anywhere is the thing that
 decides *what the engine's command line should be* -- and on the hardware this is
 aimed at, that decision is the whole difference between a model that runs and one
@@ -71,6 +71,11 @@ fitted against. That makes pre-launch shortlisting and result caching load-beari
 rather than nice.
 
 ## v1 serves one engine
+
+> **Superseded 2026-11-30** by [Engines swap, because an idle model costs
+> memory](#engines-swap-because-an-idle-model-costs-memory). The reasoning below is
+> kept because the latency it measures is still real and still paid; what changed is
+> the weight given to the things on the other side of the scale.
 
 Not a staging decision -- a scope decision, and it is the right one on this
 hardware:
@@ -166,6 +171,8 @@ not be measuring the compiler -- and is worth reporting upstream. It is also, re
 - **Multi-engine.** Deferred, not foreclosed. The cost of foreclosing it is one
   mistake: letting "the engine" become a global singleton. An engine record with an
   id, and a router with a table that happens to hold one row, cost nothing now.
+  *(No longer deferred -- see [Engines swap](#engines-swap-because-an-idle-model-costs-memory).
+  The id and the one-row table are what it lands on.)*
 - **A small always-resident embedding model.** The one co-residency case with
   demonstrated use. It is *not* multi-engine and must not be built as it: it is a
   **budget line item** -- subtracted off the top before the generative model is
@@ -174,6 +181,75 @@ not be measuring the compiler -- and is worth reporting upstream. It is also, re
 - **Autotuning.** vllm-tuner's loop over a supervisor that already exists. For an
   audience at low utilization, fitting at all dominates throughput tuning.
 - **Multi-node.** Out of scope. The `EngineRuntime` seam is what keeps it possible.
+
+## Engines swap, because an idle model costs memory
+
+Recorded 2026-11-30, reversing the one-engine decision above. The latency argument
+was not wrong; it was weighed against the wrong things.
+
+**The common use pattern is sequential, not concurrent.** Use model A for a while,
+stop, come back later and want model B. Under one engine that switch is a manual
+stop-and-start, and it is the friction people actually hit, every time. Reducing it is
+worth more than the foreground start cost it pays, which the user would pay anyway
+doing the switch by hand.
+
+**Idle memory is the more important cost, and it is host RAM as much as VRAM.** The
+plugin's expert cache now lets a large MoE run on a small box by holding experts in
+host RAM -- 16 GiB of it is an ordinary figure. That trade is fine while the model is
+in use, and a standing tax on everything else on the box while it is not. An engine
+nobody is using should give that memory back without someone remembering to stop it.
+So idle release is not a convenience layered on swapping; it is half the reason for it.
+
+Both are **optional**, because there are uses where an extra minute before the first
+token is a real failure rather than an annoyance -- an agent loop with a timeout, a
+service behind someone else's client. Those set the policy off and get the v1
+behaviour.
+
+### Slots are fixed budgets, so fitting has a target
+
+An engine slot declares a budget -- VRAM ceiling, GPU count, optionally which intents
+may run in it -- and an intent is started in the smallest slot it fits. This is what
+keeps multi-engine from growing into the scheduler the deferred list warned about:
+the slot size, not the momentary free memory, is what a configuration is fitted
+against. Derived configurations are therefore keyed by (intent, slot budget), which
+is a stable key the fit tiers can cache under.
+
+What a slot does *not* remove:
+
+- **Slots overlap, so something still says which can coexist.** A two-card "primary"
+  slot excludes two one-card "secondary" slots. Keep that a static exclusion table
+  computed from the slot definitions, never a policy that weighs requests against
+  each other -- the moment it weighs, it is a scheduler.
+- **A slot budget has to say what it includes.** Each engine process pays its own CUDA
+  context, and `gpu_memory_utilization` is a fraction of *total* that must fit within
+  *free* -- so a second engine on a card sees the first one's footprint as missing
+  free memory, not as someone else's share. Define the budget as what the engine
+  process holds, context included, and derive the utilization from it.
+- **Idle policy belongs to the intent as well as the box.** A box-wide
+  sleep-after/unload-after is the default. An intent that leans on the expert cache
+  wants to release aggressively; a 1.7B model in an auxiliary slot may never need to.
+  Let the intent override.
+
+### Sleep is an optimization over shutdown, not a premise
+
+vLLM's sleep mode is the obvious way to make a switch cheaper: release the memory,
+keep the process, skip the compile and profile on wake. None of the argument above
+depends on it -- swapping is justified by the use pattern and the release of memory,
+and a swap that is a full shutdown and start is still the feature. Sleep is worth
+having if and only if three things hold, none of them yet measured:
+
+- **It releases enough.** A sleeping process keeps its CUDA context and possibly graph
+  pools. On a 16 GiB card that residue is exactly the kind of number that matters only
+  here -- and it means a fit certified on an empty card does not hold beside a sleeper.
+- **It releases host RAM too.** The level that parks weights in host RAM trades away
+  the thing idle release exists to recover, and nobody this is aimed at has the RAM to
+  spare. Whether the expert cache's host allocation is freed on sleep is the specific
+  question.
+- **It actually saves the start.** Warm start is 24.1 s, most of it not weight load.
+  If wake does not skip what dominates, sleep is complexity bought for little.
+
+Also unmeasured and a precondition for all three: whether sleep mode works with the
+EXL3 plugin's allocations at all. See `TODO: sleep-mode`.
 
 ## One container, engines as child processes, one endpoint
 
@@ -237,6 +313,76 @@ Two ways to get the router wrong, both of which look fine in a smoke test:
 - **Swallowing client disconnects.** vLLM aborts generation when the client goes
   away. A proxy that does not propagate the disconnect leaves orphaned requests
   generating on a box with no spare GPU to burn.
+
+## The router applies modes, and is the only gate on templates
+
+Recorded 2026-11-30. vLLM presents each loaded LoRA as a distinct model on its OpenAI
+surface, which is the right idea stopped short: a LoRA, like a base model, frequently
+comes with recommendations of its own -- a chat template, a reasoning level, sampling
+parameters. All of those are settable per request, and nothing coordinates them. A
+client that wants "this LoRA, used as its author intended" has to know and send five
+things, and will not.
+
+A **mode** is that coordination: a named bundle of LoRA, chat template, sampling
+configuration and default reasoning level, presented to clients as a model. The router
+resolves the requested model name to an engine and a mode and rewrites the request
+accordingly -- `model` to the base or LoRA name the engine knows, sampling and
+reasoning fields filled in, template applied. A bare LoRA with no other
+recommendations is a mode with only that field set.
+
+Two rules settle what the rewrite means:
+
+- **Mode values are defaults; the template is enforced.** A client that sends its own
+  temperature or reasoning effort gets it. A client that sends its own chat template
+  does not -- see below.
+- **Modes are inputs to fitting, not only router metadata.** Serving LoRAs reserves
+  memory (`max_loras`, `max_lora_rank`), so the set of modes an intent exposes changes
+  the configuration it renders to.
+
+### Templates are the security boundary, and the router is the only gate
+
+To apply a named template per request, the engine has to accept templates in requests,
+which vLLM deliberately gates (`--trust-request-chat-template`) because a Jinja
+template from a client is code run in the server. Once the engine trusts them, **the
+router is the only thing standing between a client and that trust.** So:
+
+- The router strips any client-supplied `chat_template` before applying the mode's own,
+  which comes from the catalogue's named suite and never from the request.
+- The router does not pass through LoRA load and unload endpoints.
+- The engine's port is reachable by the router and nothing else. The single-container,
+  single-endpoint shape already pointed this way; this makes it a requirement rather
+  than a tidiness.
+
+### Who may call what
+
+API keys carry scopes: admin, or a set of intents. A scope on an intent covers its
+modes. `/v1/models` lists what the key may use, including modes of intents whose
+engine is asleep or unloaded -- availability is a property of the appliance, not of
+what happens to be resident.
+
+### Progress the API cannot carry
+
+The OpenAI-compatible APIs have no way to say "working on it, 40%." Time to first token
+can be long by human standards -- an engine start after a swap, or just prefill of a
+long prompt with a busted cache -- and the universal UX for that gap is nothing at all.
+The client contract is what it is, but the appliance knows more than it can say there:
+
+- **Engine start is the longest wait, and its phases are already parsed.** `logscan`
+  sees loading, compilation, profiling and warmup as they happen.
+- **Prefill progress is known inside the engine and exposed nowhere.** The scheduler
+  tracks computed tokens per request and processes a long prompt in chunks. Surfacing
+  that is a small change to a fork that is already carried -- the kind the opening of
+  this note says to make rather than wait for.
+
+Both belong on the existing event stream as a per-request event, filtered by API key,
+and behind it a status page showing a key's outstanding requests. The user has to go
+and look, which is the limitation; a link in the 503 or queue response is the cheap way
+to make it findable.
+
+**Considered and rejected: progress as fake reasoning.** Emitting status as
+`reasoning_content` deltas would show up live in most clients, and it pollutes what the
+client stores and what some send back on the next turn. It fakes a channel the model
+owns.
 
 ## The API is the only surface
 
@@ -391,6 +537,56 @@ Two consequences worth holding together:
   precisely the case they cannot help with. Identifiers make the cheapest fit tier
   applicable to every stored configuration rather than only to the ones not yet fetched.
 
+## Three layers: catalogue, intent, configuration
+
+Recorded 2026-11-30. Until now "configuration" was the only noun, and it meant a
+rendered invocation. Modes, swapping and slot budgets need two more, and the word
+stays where it was: **a configuration is a rendered invocation**, because that is the
+thing that will always be needed and is what the store, the supervisor and every run
+record already mean by it.
+
+| layer | what it holds | who writes it |
+|---|---|---|
+| **catalogue** | what is known about a base model: parsers, quants and where they live, draft models and their recommended settings, chat templates, LoRAs, sampling configurations, modes | shipped pre-populated; extended by advanced users |
+| **intent** | what someone wants: a base model and quant, which modes to expose, options (tools, reasoning, vision), what may be offloaded and how much host RAM it may take, minimum context and concurrency, idle policy | the user, or a configurator walking them through it |
+| **configuration** | a `vllm serve` invocation and its environment, fitted to one slot budget, with its runs | hand-written, or rendered from an intent by the fit tiers |
+
+An intent renders to one configuration per slot budget it can fit; the existing
+provenance fields say which intent and which tier produced it. The configurator is the
+piece that takes requirements, the box and the catalogue and produces an intent -- it
+is guidance over the top layer, as fitting is over the bottom one.
+
+**An intent states concurrency as well as context.** `max_model_len: auto` with more
+than one sequence is overcommitted by construction (see the generator traps below), and
+the plugin's own example configurations have that shape. An intent that says only
+"256K context" leaves the renderer to choose concurrency silently.
+
+### Recipes are a rendering, which raises where they live
+
+The plugin's recipes look like catalogue entries and are not. Each is one or two
+configurations with explanatory text and a benchmark table -- that is, a pre-defined
+intent rendered onto a page, plus measurements from another part of the system, all
+currently gathered and formatted by hand. The catalogue is upstream of them.
+
+That reverses the obvious answer to where they belong. The appliance always uses the
+plugin and the plugin is not always used with the appliance, which argues for the
+plugin. But if recipes are generated, the plugin has to carry the catalogue and an
+intent renderer, which is appliance business by any measure. **Open**; see
+`TODO: recipe-render`.
+
+### Everything has an opaque id; the client-visible name is the exception
+
+The store's rule extends to every new object -- catalogue entries, intents, modes,
+slots: an opaque id for identity, a unique mutable name as a handle. Cross-references
+hold ids. Writing references by name is a convenience of a hand-written example and
+must not survive into the stored form.
+
+The exception is the model name a client sends. It is a name by necessity, it is
+written into other people's configurations, and renaming it breaks them. That makes it
+the one name that is a contract. It needs a namespacing rule -- two intents on the
+same base model may both expose a mode of the same name -- and probably aliases, so a
+rename can keep the old name working. See `TODO: identity`.
+
 ## Configurations are named and stored, however they were arrived at
 
 Two needs converge here, and they are the same store. **Today:** name and keep a
@@ -435,6 +631,16 @@ makes this a credible replacement for the scripts, and what stops untwisted from
 place configurations get trapped the way the comments trap them now. Storage is args
 as a list and environment as a map, because the fit layer must rewrite one flag without
 parsing shell.
+
+**Superseded 2026-11-30: store the yaml config, not the argv list.** vLLM's `--config`
+yaml has since become the form configurations are actually used and shared in,
+including the plugin's recipes. A yaml map answers every point above better than a list
+does -- multi-valued flags are lists, structured values need no embedded quoting, and
+there is one syntax -- and it is the pasteable presentation in its current form. The
+argument against a key/value map was an argument against flattening the scripts, not
+against a map whose values may be structured. It is also simply closer to the thing
+being configured: the yaml mirrors vLLM's own configuration, where the command line is a
+translation of it. Environment still needs its own map. See `TODO: config-yaml`.
 
 ### An entry that has never launched is a draft, not a configuration
 

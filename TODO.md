@@ -38,7 +38,9 @@ interesting failures are reported rather than raised, and a supervisor that only
 watches the exit code learns nothing from them.
 
 Put the process boundary behind a thin `EngineRuntime` interface with one
-implementation. An engine record carries an id even though there is only ever one.
+implementation. An engine record carries an id; there will now be several (see
+`engine-slots`), and the supervisor stays a one-engine object that the manager holds
+one of per slot.
 **One engine start per process, always** -- vLLM's in-process leak makes process
 reuse unavailable, and this is the layer that has to enforce it.
 
@@ -200,19 +202,120 @@ Same failure shape as the compile-cache finding in [docs/design.md](docs/design.
 development conditions differ from deployment, the difference changes behaviour, and
 nothing announces it.
 
-## `router` -- One endpoint that survives engine restarts
+## `router` -- One endpoint that survives engine restarts, and applies modes
 
 A stable OpenAI-compatible address, so client configs are not rewritten on every
 model change, and so there is somewhere to answer a coherent 503 when nothing is
-loaded.
+loaded. It resolves a client's model name to an engine and a mode, rewrites the request
+-- LoRA name, sampling and reasoning defaults, the mode's chat template -- and starts
+the engine if it is not resident. Unblocks modes, swapping and API keys, all of which
+land here.
 
-**Candidate approach:** a reverse proxy with a single upstream slot and no routing
-logic -- a table that happens to hold one row. It is the candidate because it is the
-seam multi-engine lands on later, and it costs almost nothing to have on day one.
+**Candidate approach:** a reverse proxy over a table of engines, built first with one
+row and no rewriting, then modes, then on-demand start. One row first is the candidate
+because the two transport failures below are the hard part and are independent of
+routing.
 
 Two failure modes to test for deliberately, since both pass a smoke test: buffered
 SSE, and swallowed client disconnects (vLLM aborts generation on disconnect; a proxy
-that drops it leaves requests generating for nobody). See
+that drops it leaves requests generating for nobody).
+
+**The template rule is a requirement, not a feature:** once engines trust request
+templates, the router strips client-supplied `chat_template`, blocks LoRA load/unload,
+and is the only thing that can reach an engine port. Test the stripping as deliberately
+as the SSE cases. See [docs/design.md](docs/design.md).
+
+## `engine-slots` -- Several engines, started on demand, released when idle
+
+Named slots with fixed budgets; a request for an intent starts it in the smallest slot
+it fits, and an idle engine sleeps or unloads on a policy. Unblocks switching models
+without a manual stop and start, and giving back the host RAM an expert-cached model
+holds while nobody is using it.
+
+**Candidate approach:** one supervisor per slot under the manager, a static exclusion
+table derived from overlapping slot definitions, and idle policy as a box-wide default
+an intent may override. Static exclusion is the candidate because anything that weighs
+requests against each other is a scheduler, which is the complexity the original
+one-engine decision was right to refuse. All of it optional, since some uses cannot
+take a start in the foreground.
+
+Define a slot budget as what the engine process holds, CUDA context included, and
+derive `gpu_memory_utilization` from it -- a second engine on a card sees the first as
+missing free memory. See [docs/design.md](docs/design.md).
+
+## `sleep-mode` -- Find out whether sleeping beats shutting down
+
+Swapping does not depend on it; it is an optimization over a full stop and start.
+Unblocks choosing what "idle" does by default.
+
+**Candidate approach:** measure, on one 16 GiB card with an EXL3 model and with an
+expert-cached MoE: VRAM still held while asleep, host RAM still held while asleep, and
+wake-to-ready against the 24.1 s warm start. Measuring first is the candidate because
+each of the three can independently make sleep not worth having, and whether it works
+with the plugin's allocations at all is unknown. Default away from the level that parks
+weights in host RAM. See [docs/design.md](docs/design.md).
+
+## `intents` -- A layer for what someone wants, above what gets launched
+
+A catalogue of base-model knowledge (parsers, quants, draft models, templates, LoRAs,
+sampling configurations, modes) and intents that reference it, rendering to
+configurations per slot budget. Unblocks modes, the configurator, and fitting against
+a stated requirement rather than a hand-edited command line.
+
+**Candidate approach:** both as JSON documents in the existing store with opaque ids,
+the same way configurations are kept, with derived configurations recording the intent
+and slot they were rendered for. The store is the candidate because the provenance
+fields this needs already exist there. "Configuration" keeps its meaning -- a rendered
+invocation. Intents state concurrency alongside context, and an intent's modes feed
+LoRA sizing into the render. See [docs/design.md](docs/design.md).
+
+## `identity` -- IDs and references, settled before anything is stored
+
+Every new object -- catalogue entry, intent, mode, slot, API key -- has an opaque id and
+a mutable unique name; references hold ids. Unblocks storing intents and modes at all,
+since a reference scheme is the expensive thing to change after the fact.
+
+**Candidate approach:** the store's existing rule extended everywhere, with one
+exception designed deliberately: the client-visible model name, which is a contract
+written into other people's configs. It needs a namespacing rule (two intents may expose
+modes of the same name) and probably aliases so a rename does not break clients. See
+[docs/design.md](docs/design.md).
+
+## `request-progress` -- Say what a long wait is waiting on
+
+A per-request progress event on the manager's stream -- engine start phase, prefill
+tokens done -- filtered by API key, and a status page over it. Unblocks the empty wait
+before the first token, which the OpenAI API has no way to fill.
+
+**Candidate approach:** engine-start phases from `logscan`, which already parses them;
+prefill progress from a small fork change exposing the scheduler's computed-token count.
+The event stream is the candidate because it already exists and the status page is just
+another client of it. Not fake reasoning deltas -- rejected, see
+[docs/design.md](docs/design.md).
+
+## `recipe-render` -- Recipes generated, not gathered by hand
+
+The plugin's recipes rendered from catalogue intents plus benchmark results, instead of
+assembled and formatted by hand. Unblocks keeping recipes and the catalogue from
+drifting, and makes the benchmark tables reproducible.
+
+**Open first: where it lives.** Recipes are downstream of the catalogue, so generating
+them in the plugin means the plugin carries the catalogue and an intent renderer --
+appliance business. Keeping them in the plugin is still attractive because the plugin is
+used without the appliance. Settle the home before building the renderer. See
+[docs/design.md](docs/design.md).
+
+## `config-yaml` -- Store configurations as vLLM's yaml config
+
+Store and present a configuration as the map vLLM's `--config` takes, plus the
+environment map, instead of an argv list. Unblocks importing and exporting in the form
+configurations are actually shared in now, recipes included.
+
+**Candidate approach:** a map with structured values, which answers the reasons the
+argv list was chosen (multi-valued flags, quoted JSON, inconsistent syntax) more cleanly
+than the list does, and mirrors vLLM's own configuration rather than its command-line
+translation. Decided; the cost is `EngineConfig`, the shell importer and their tests.
+Do it before `intents`, which renders into this shape. See
 [docs/design.md](docs/design.md).
 
 ## `fit-shortlist` -- Answer "will it fit" without spending a launch
@@ -287,10 +390,10 @@ dishonest about why the tools exist.
 
 ## `start-latency` -- Measure what a model change costs
 
-With one engine, every model change pays a full engine start in the foreground.
-Unblocks the UX question of whether "change models" is a setting or an outage, and
-scopes whether load-time work (weight load, capture, compile cache) is worth
-optimizing.
+Unless sleep mode earns its place, every model change pays a full engine start in the
+foreground, now triggered by a request rather than by hand. Unblocks the UX question of
+whether "change models" is a setting or an outage, and scopes whether load-time work
+(weight load, capture, compile cache) is worth optimizing.
 
 **Candidate approach:** instrument the supervisor and break the wall time down by
 phase, on a checkpoint of each shape untwisted claims to serve. Phase breakdown is the
