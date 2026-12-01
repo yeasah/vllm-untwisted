@@ -699,6 +699,29 @@ becomes `description` too. An intent's and a mode's descriptions are what a clie
 listing models would most want, and can ride on `/v1/models` as an extra field, which
 OpenAI clients ignore and a UI may show.
 
+### Where a thing came from is recorded, because importing again has to decide
+
+A name collision on import is ambiguous. It may be a genuine clash between two
+different things, or it may be someone importing a newer version of something they
+imported before and wanting it updated in place. The importer's policy can wait; what it
+will need cannot, because it has to have been recorded at the first import.
+
+Every stored object records its **origin** -- `authored`, `imported`, `shipped`, or
+`derived` -- and an imported one also records:
+
+- **its source**: what it came from -- a file, another appliance's export, a URL;
+- **the source's own id for it**, when the source had one, which an export always does;
+- **a hash of its content as imported.**
+
+Those three separate the cases a flag alone cannot. The same source id means a newer
+version of the same thing, not a clash. Content still matching its import hash means
+nobody has edited it here, so replacing it loses nothing; content that has drifted means
+local edits a re-import would overwrite, which is a question for the user. The same name
+from a different source, or with no source id, is a genuine collision. Configurations
+already carry `origin`, set by both importers since 2026-12-01 (it had defaulted to
+`authored` for everything) and preserved through export and restore; the source, source
+id and hash arrive with the intent and catalogue tables.
+
 **Internal names never reach a client, in either direction.** The router rewrites the
 request's `model` to whatever the engine knows -- a served-model name or LoRA name that
 untwisted chooses, and should choose from ids, so it can never collide -- and rewrites

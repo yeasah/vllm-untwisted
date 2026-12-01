@@ -105,7 +105,17 @@ async def test_import_takes_content_not_a_path(client):
     r = await client.post("/api/configs/import-sh",
                           json={"filename": "/elsewhere/run-x.sh", "content": SCRIPT})
     assert r.json()["added"] == ["long-context"]
-    assert (await client.get("/api/configs/long-context")).status_code == 200
+    assert (await client.get("/api/configs/long-context")).json()["origin"] == "imported"
+
+
+async def test_where_a_configuration_came_from_is_recorded(client):
+    """A later import has to tell a newer version of the same thing from a collision,
+    and the first fact it needs is whether the existing one was imported at all."""
+    typed = (await client.post("/api/configs", json=fake_config())).json()
+    assert typed["origin"] == "authored"
+    added = (await client.post("/api/configs/import-yaml", json={
+        "name": "from-file", "content": "model: m\nmax_num_seqs: 1\n"})).json()
+    assert added["origin"] == "imported"
 
 
 async def test_a_dry_run_stores_nothing(client):

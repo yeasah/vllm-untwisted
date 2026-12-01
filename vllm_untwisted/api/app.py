@@ -65,9 +65,10 @@ def _run_out(run: RunRecord) -> RunOut:
     )
 
 
-def _add(app: FastAPI, config: EngineConfig, note: str | None) -> ConfigOut:
+def _add(app: FastAPI, config: EngineConfig, note: str | None,
+         origin: str = "authored") -> ConfigOut:
     try:
-        cid = app.state.store.add(config, note=note)
+        cid = app.state.store.add(config, note=note, origin=origin)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
     app.state.events.publish("config.added", id=cid, name=config.name)
@@ -121,7 +122,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
                                   launcher=tuple(body.launcher))
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
-        return _add(app, config, body.note)
+        return _add(app, config, body.note, body.origin)
 
     @api.post("/configs/import-yaml", response_model=ConfigOut, status_code=201)
     def import_yaml(body: ImportYamlIn) -> ConfigOut:
@@ -129,7 +130,9 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
             config = EngineConfig.from_yaml(body.name, body.content)
         except (ValueError, yaml.YAMLError) as exc:
             raise HTTPException(422, str(exc)) from exc
-        return _add(app, config, body.note)
+        # Imported: a later import of the same thing has to know this one did not start
+        # here (docs/design.md, "Where a thing came from").
+        return _add(app, config, body.note, origin="imported")
 
     @api.post("/configs/import-sh", response_model=ImportShOut)
     def import_sh(body: ImportShIn) -> ImportShOut:
@@ -140,7 +143,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
                 skipped.append(item.config.name)
                 continue
             if not body.dry_run:
-                app.state.store.add(item.config, note=item.note)
+                app.state.store.add(item.config, note=item.note, origin="imported")
             added.append(item.config.name)
         if added and not body.dry_run:
             app.state.events.publish("config.added", names=added)

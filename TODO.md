@@ -275,7 +275,9 @@ is at `vllm_untwisted/catalogue/models.yaml`. Identity follows the rules in
 [docs/design.md](docs/design.md) ("Identity"): kind-prefixed ids, which the existing
 `cfg`/`run` ids adopt in the same change, as configurations' `note` becomes the common
 `description`; shipped entries matched by natural key and read-only; client handles
-supplied by the user and owned by the intent, retired with a pointer when changed. "Configuration" keeps its meaning -- a rendered
+supplied by the user and owned by the intent, retired with a pointer when changed. Every
+imported object records its source, the source's id for it and a hash of the content as
+imported, so a later re-import can tell an update from a collision. "Configuration" keeps its meaning -- a rendered
 invocation. Intents state concurrency alongside context, and an intent's modes feed
 LoRA sizing into the render. See [docs/design.md](docs/design.md).
 

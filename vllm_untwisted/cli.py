@@ -161,7 +161,8 @@ async def cmd_export(client: httpx.AsyncClient, args) -> int:
         if not entries:
             print(f"error: no configuration {args.ref!r}", file=sys.stderr)
             return 1
-    print(json.dumps([{"name": e["name"], "note": e["note"], **e["doc"]} for e in entries],
+    print(json.dumps([{"name": e["name"], "note": e["note"], "origin": e["origin"],
+                       **e["doc"]} for e in entries],
                      indent=2))
     return 0
 

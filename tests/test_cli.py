@@ -59,6 +59,11 @@ def test_export_round_trips_through_json(tmp_path, capsys):
     path.write_text(json.dumps(doc))
     assert run(tmp_path / "other", "import-json", str(path)) == 0
 
+    # A restore keeps where things came from, rather than claiming they were typed in.
+    capsys.readouterr()
+    run(tmp_path / "other", "export")
+    assert {d["origin"] for d in json.loads(capsys.readouterr().out)} == {"imported"}
+
 
 def test_show_prints_a_vllm_config_file(tmp_path, capsys):
     run(tmp_path, "import-sh", script(tmp_path))

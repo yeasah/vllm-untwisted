@@ -6,7 +6,7 @@ front, so these describe what is actually exchanged today and are expected to mo
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -21,6 +21,9 @@ class ConfigDoc(BaseModel):
 class ConfigIn(BaseModel):
     name: str
     note: str | None = None
+    #: Where it came from. Defaults to authored; set when restoring an export, so a
+    #: restore keeps what the original said rather than claiming everything was typed in.
+    origin: Literal["authored", "imported", "derived"] = "authored"
     options: dict[str, Any]
     env: dict[str, str] = Field(default_factory=dict)
     launcher: list[str] = Field(default_factory=lambda: ["vllm", "serve"])
