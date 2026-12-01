@@ -437,17 +437,17 @@ One image carrying the vLLM fork, the exllamav3 fork, the shipped plugins, the
 manager and the frontend, on agreed CUDA and torch. Unblocks everything else being
 worth building: a system this hard to assemble by hand has no users without it.
 
-**Candidate approach:** keep `~/podman/vast-vllm`'s wheel/image split -- build wheels
-in a builder, install them in a runtime image derived from the fork's `vllm-base`
-stage. It is the candidate because half of it already works, and because compiling
-in the shipped image would drag the CUDA toolchain along with it.
+**Candidate approach:** `FROM` the plugin's published `yeasah/vllm-exl3-serve`, pinned
+by digest, adding the manager's own venv and replacing the entrypoint. It is the
+candidate because the whole engine environment is already built and published there,
+and running the manager in the image early is the only thing that catches what works in
+development by accident (see `resource-boundary`). Slot it after `router`.
 
-**Not blocked on vast-vllm**, and do not try to generalize it: that pile is
-vast-specific down to its base image, and its own staleness belongs to the rental
-workflow rather than here. It is a reference for the wheel half and nothing more.
-untwisted builds its own wheels against its own runtime base -- the invariant that
-transfers is only that the two agree.
+The base entrypoint's stale-lock sweep moves to manager start and runs exactly once:
+engines in one container share the cache, and a per-engine sweep would delete a live
+build's lock.
 
-Podman and CDI are the tested path; there is no docker on the development box. The
-image must be able to report both fork commits and every plugin version, since the
-fit cache is keyed on them. See [docs/design.md](docs/design.md).
+**One change belongs in the plugin first:** the base image records no plugin or
+exllamav3 commit, and the fit cache is keyed on them. Write the resolved commits into a
+manifest and OCI labels at build time. Podman and CDI are the tested path; there is no
+docker on the development box. See [docs/design.md](docs/design.md).

@@ -917,42 +917,34 @@ today, `kv-pager` and others if they land), the manager and frontend, on the CUD
 torch versions the forks were built against. Models are **not** in the image -- the
 HF cache is a volume, so the image is pullable and cacheable without them.
 
-### Half of this is already built
+### The engine half is already built and published
 
-`~/podman/vast-vllm` is a working podman-compose wheel builder: it produces both the
-patched vLLM wheel and the exllamav3 wheel for cp312/cu130, broad-arch
-(`TORCH_CUDA_ARCH_LIST='7.5 8.0 8.6 8.9 9.0 10.0 11.0 12.0'`), via
-`pip wheel . --no-build-isolation --no-deps` into a mounted `/dist`. **Stage one
-exists. The runtime image that installs those wheels is the new work.**
+*Rewritten 2026-12-01.* This section used to plan a wheel builder and a runtime image
+from `~/podman/vast-vllm` and the fork's own Dockerfile. Neither is needed now. The
+plugin publishes `yeasah/vllm-exl3-serve`
+([`vllm-exl3-plugin/docker/serve`](../../vllm-exl3-plugin/docker/serve/Dockerfile)), a
+two-stage build whose second stage is the serving image: the vLLM fork, exllamav3 with
+its extension prebuilt for a broad `TORCH_CUDA_ARCH_LIST`, the plugin, and the torch
+fix it needs, in a venv on a CUDA devel base (Ubuntu 24.04). The fork's series is
+Python-only on top of a released vLLM wheel's binaries, so nothing in vLLM is compiled
+at all -- which is what made the planned wheel builder unnecessary.
 
-Two things to carry over from it, and one not to:
+**untwisted's image is `FROM` that one**, adding the manager's own venv (see below) and
+replacing the entrypoint with the manager. The plugin keeps its image for running
+without the appliance, which is the same split as everything else between the two
+repos. Two things the base does that untwisted has to keep doing correctly:
 
-- **Carry: the wheel/image split.** Compiling in the shipped image would drag the
-  CUDA toolchain into it. Build wheels in a builder, install them in a runtime image.
-- **Carry: broad `TORCH_CUDA_ARCH_LIST`.** An appliance does not know the customer's
-  card. Breadth costs build time and image size and is the right trade here.
-- **Do not carry the base image.** vast-vllm builds on `vastai/pytorch:cuda-13.0.3-auto`
-  because the wheels had to run on *vast's* runtime image. That was correct there and
-  is meaningless here. What transfers is the invariant, not the tag: **the build base
-  must agree with the runtime base**, and for untwisted we choose both.
-
-[`vllm-fork/docker/Dockerfile`](../vllm-fork/docker/Dockerfile) is the reference for
-the half that does not exist yet -- pinned `CUDA_VERSION`/`PYTHON_VERSION` (13.0.3,
-3.12), wheels built against the same glibc floor as PyTorch's published wheels, and a
-runtime lineage (`vllm-runtime-base` -> `vllm-base` -> `vllm-openai`) that keeps the
-toolchain out of the serving image. untwisted's image belongs at **`vllm-base`, not
-`vllm-openai`**: it replaces the entrypoint rather than wrapping it.
-
-Read it as a reference, not as text to copy. The fork rebases on upstream; copied
-stage text drifts silently, and this project has already paid three times over for
-duplicating what upstream was maintaining.
-
-It is also stale -- pinned to `VLLM_VERSION=v0.27.0` and applying
-`vllm-exl3-plugin/patches/vllm-*.patch`, a directory that no longer exists now that
-both dependencies are submodules and the vLLM fork sits on a branch named, aptly,
-`appliance/v0.28.0`. That is the rental workflow's problem, not untwisted's: untwisted is
-not blocked on it, and the pile is vast-specific enough that generalizing it would
-cost more than starting from the invariants above.
+- **The entrypoint sweeps stale build locks, and it is only safe once.** torch's JIT
+  extension builds lock by file existence, and a process killed mid-build leaves the
+  lock behind and hangs every later build. The base entrypoint removes them on the
+  basis that at container start nothing holds a lock yet -- and says outright that this
+  is wrong when another live process shares the cache. Under untwisted, several engines
+  in one container share it. So the sweep runs **once, at manager start, before any
+  engine** -- never per engine start, where it would delete a live engine's lock in the
+  middle of its build.
+- **Pin the base by digest or exact tag, never `latest`.** The base image is part of
+  what a measurement was taken on; a floating tag changes the engine environment under
+  every stored result without anything recording it.
 
 ### Two venvs, one container
 
@@ -983,6 +975,13 @@ The fit cache is keyed partly on vLLM and plugin versions, so the image must be 
 to report exactly what it contains -- both fork commits, every shipped plugin's
 version, torch and CUDA. This is also the only honest way to attach a measurement to
 a build. Pin by submodule commit at build time and record it in the image.
+
+**The published base does not yet record this.** It clones the plugin's branch head
+and its submodules, and keeps no record of which commits it got. vLLM's version string
+carries the fork's short hash, but exllamav3's commit and the plugin's are not
+recoverable from the image. The fix belongs in the plugin's build -- write the resolved
+commits into a manifest file and OCI labels -- and helps the plugin's own bug reports as
+much as untwisted's fingerprint.
 
 ## What is fresh, and what might not be
 
