@@ -49,7 +49,7 @@ models:
     repo: 'sanjxz/Laguna-S-2.1-Agentic-Chat-Template-Jinja'
   quants:
   - name: 'EXL3-turboderp'
-    repo: 'poolside/Laguna-XS-2.1-NVFP4'
+    repo: 'turboderp/Laguna-XS-2.1-exl3'
     revisions: '[0-9.]+bpw'
   - name: 'FP8'
     repo: 'poolside/Laguna-XS-2.1-FP8'
@@ -113,13 +113,16 @@ models:
     lora: 'Swift-1.5'
     chat_template: 'Swift-1.5'
   quants:
-  - name: 'EXL3-yeasah'
-    repo: 'yeasah/Qwen3.6-35B-A3B-exl3'
-    revisions: '[0-9.]+bpw.*'
+  - name: 'EXL3-turboderp-plain'
+    repo: 'turboderp/Qwen3.8-Flash-Next-exl3'
+    revisions: '[0-9]\.0[0-9]bpw.*'
+  - name: 'EXL3-turboderp-SC'
+    repo: 'turboderp/Qwen3.8-Flash-Next-exl3'
+    revisions: '[0-9]\.[1-9][0-9]bpw.*'
   - name: 'FP8'
-    repo: 'Qwen/Qwen3.6-35B-A3B-FP8'
+    repo: 'Qwen/Qwen3.8-Flash-Next-FP8'
   - name: 'NVFP4'
-    repo: 'nvidia/Qwen3.6-35B-A3B-NVFP4'
+    repo: 'nvidia/Qwen3.8-Flash-Next-NVFP4'
 
 - model: 'ornith-ai/Ornith-1.5-9B'
   tool_parser: qwen3_coder
