@@ -76,6 +76,8 @@ class Attempt:
     startup_seconds: float | None = None
     #: The expert cache's placement, when there is one.
     experts: dict[str, str] | None = None
+    #: The `max_lora_rank` it started with, for the intent's adapters; None without LoRA.
+    lora_rank: int | None = None
 
     def to_doc(self) -> dict:
         return asdict(self)
@@ -184,6 +186,9 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                 failure_kind=failure.kind if failure else None,
                 failure=(failure.summary if failure else engine.error))
             attempt.tokens = _tokens(facts)
+            launched = engine.launched
+            if launched is not None and launched.option("enable_lora"):
+                attempt.lora_rank = int(launched.option("max_lora_rank"))
             attempt.compile_state = engine.supervisor.compile_state
             attempt.startup_seconds = record.startup_seconds if record else None
             experts = {k: facts[k] for k in EXPERT_FACTS if k in facts}
@@ -251,17 +256,44 @@ def keep(store: Store, intent: Intent, result: SlotResult, *,
         "need_tokens": need_tokens(intent.requirements),
         "slot": {"name": slot.name, "gpus": list(slot.gpus), "vram_gib": slot.vram_gib},
         "measured": winning.to_doc() if winning else None,
+        # What a change of modes is judged against (`lora_outgrown`).
+        "lora_rank": winning.lora_rank if winning else None,
         "attempts": [a.to_doc() for a in result.attempts],
         "software": software or {},
     })
 
 
-def stale(fit, intent: Intent, slot: Slot | None) -> list[str]:
+#: The LoRA rank an intent's modes need, when that cannot be known without a download.
+UNKNOWN = object()
+
+
+def lora_outgrown(fit_doc: dict, needed) -> str | None:
+    """Whether the intent's modes now need more LoRA than its fit was measured with.
+
+    The one way a change of modes reaches GPU memory. vLLM sizes its LoRA buffers from
+    `max_loras` (a concurrency knob, the configuration's) times `max_lora_rank`, and loads
+    adapters into them on demand -- so which adapters, how many, and every template and
+    sampling choice leave a fit standing, and so does a smaller rank. A larger rank bucket
+    does not, nor does LoRA where the fit had none. `needed` is the bucketed rank, None
+    for no LoRA, or `UNKNOWN`; a fit from before ranks were recorded is not judged."""
+    if "lora_rank" not in fit_doc or needed is UNKNOWN or needed is None:
+        return None
+    was = fit_doc["lora_rank"]
+    if was is None:
+        return f"its modes now use LoRA (rank {needed}), and it was fitted without"
+    if needed > was:
+        return f"its modes now need LoRA rank {needed}, and it was fitted with {was}"
+    return None
+
+
+def stale(fit, intent: Intent, slot: Slot | None, *, lora_rank=UNKNOWN) -> list[str]:
     """Why a fit no longer says anything about its intent and slot, if it does not: what
-    it was measured against has changed. Software is not judged here -- which changes
-    matter is a question for the system-knowledge layer, and the fingerprint is kept for
-    it."""
+    it was measured against has changed. Of the intent's modes, only LoRA rank can
+    (`lora_outgrown`). Software is not judged here -- which changes matter is a question
+    for the system-knowledge layer, and the fingerprint is kept for it."""
     reasons = []
+    if (outgrown := lora_outgrown(fit.doc, lora_rank)) is not None:
+        reasons.append(outgrown)
     if intent.requirements is None:
         reasons.append("the intent states no requirements now")
     elif fit.doc.get("requirements") != intent.requirements.to_doc():

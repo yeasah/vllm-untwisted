@@ -661,7 +661,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
                         "slot_id": f.slot_id or None, "tier": f.tier,
                         "config": config.name if config else None,
                         "config_id": f.config_id, "fitted_at": f.fitted_at,
-                        "stale": fit.stale(f, intent, slot),
+                        "stale": fit.stale(f, intent, slot,
+                                           lora_rank=app.state.manager.lora_rank(intent)),
                         "need_tokens": f.doc.get("need_tokens"),
                         "measured": f.doc.get("measured"),
                         "attempts": f.doc.get("attempts", [])})

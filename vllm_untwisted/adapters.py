@@ -67,6 +67,16 @@ def cached(entry: dict, cache: Path | None = None) -> Path | None:
     return local if (local / "adapter_config.json").is_file() else None
 
 
+def cached_rank(entry: dict, cache: Path | None = None) -> int | None:
+    """The adapter's rank, if its files are in the cache; None if they are not yet. For
+    judging a fit before anything starts -- `locate` is what a start uses."""
+    local = cached(entry, cache)
+    if local is None:
+        return None
+    rank = json.loads((local / "adapter_config.json").read_text()).get("r")
+    return rank if isinstance(rank, int) else None
+
+
 async def locate(entry: dict, launcher: Sequence[str]) -> Located:
     """Where a catalogue LoRA entry is -- downloading it if it is not -- and its rank."""
     local = cached(entry)

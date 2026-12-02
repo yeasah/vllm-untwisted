@@ -1439,9 +1439,20 @@ cards to itself leaves the default -- read from the definitions (`placement.util
    intent and slot: requirements, slot budget, software, what was measured). A fit that
    finds nothing is kept as a finding; one interrupted -- the slot in use, the fit cancelled
    -- is not. A refit replaces the configuration the last one found, and intents that ran it
-   run the new one. A fit is stale when
-   its intent's requirements or its slot's budget change; software is fingerprinted and left
-   to the system-knowledge layer to judge.
+   run the new one. A fit is stale when its intent's requirements or its slot's budget
+   change; software is fingerprinted and left to the system-knowledge layer to judge.
+
+   **Most changes of modes leave a fit standing**, which matters because changing them is
+   expected to be common. vLLM sizes its LoRA buffers from `max_loras` times
+   `max_lora_rank` and loads adapters into them on demand, so which adapters, how many, and
+   every template and sampling choice change nothing the engine allocates -- templates and
+   sampling are per-request, and host-side at most. What does is a larger rank: a fit
+   records the `max_lora_rank` its trial ran with (rounded up to vLLM's buckets, as it is
+   given), and goes stale only when the modes now need a larger bucket, or LoRA where it
+   had none. (`max_loras` would too, but it is a concurrency knob, the configuration's, not
+   a mode's.) The rank is read from the cache ahead of time; an adapter not yet downloaded
+   cannot be judged that way, so the start -- which knows the rank -- refuses an outgrown
+   fit rather than run something nobody measured.
 
    First run on real vLLM, Qwen3.8-27B 3.00bpw at 262,144 tokens on one 16 GiB card: three
    refusals, each with vLLM's own account of what it could hold -- 80,704 tokens as `auto`,

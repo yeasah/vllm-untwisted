@@ -6,6 +6,7 @@ Fits are written straight into the store here: what a fit finds is `test_fit.py`
 business; where its findings let an intent run is this file's.
 """
 
+import json
 import sys
 import textwrap
 from pathlib import Path
@@ -27,8 +28,23 @@ FAKE = str(Path(__file__).parent / "fake_engine.py")
 TWO = [Gpu(0, 16.0), Gpu(1, 16.0)]
 
 
+def cache_lora(cache: Path, repo: str, rank: int) -> None:
+    root = cache / f"models--{repo.replace('/', '--')}"
+    (root / "snapshots" / "abc123").mkdir(parents=True)
+    (root / "snapshots" / "abc123" / "adapter_config.json").write_text(json.dumps({"r": rank}))
+    (root / "refs").mkdir()
+    (root / "refs" / "main").write_text("abc123")
+
+
 @pytest.fixture
-async def manager(tmp_path):
+async def manager(tmp_path, monkeypatch):
+    cache = tmp_path / "hub"
+    monkeypatch.setenv("HF_HUB_CACHE", str(cache))
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    cache_lora(cache, "org/r32-lora", 32)
+    cache_lora(cache, "org/r20-lora", 20)   # also the 32 bucket
+    cache_lora(cache, "org/r8-lora", 8)
+    cache_lora(cache, "org/r64-lora", 64)
     store = Store(tmp_path / "s.db")
     path = tmp_path / "models.yaml"
     path.write_text(textwrap.dedent("""\
@@ -38,6 +54,13 @@ async def manager(tmp_path):
           - name: 'EXL3'
             repo: 'org/m-exl3'
             revisions: '.*bpw'
+          loras:
+          - {name: 'R32', repo: 'org/r32-lora'}
+          - {name: 'R20', repo: 'org/r20-lora'}
+          - {name: 'R8', repo: 'org/r8-lora'}
+          - {name: 'R64', repo: 'org/r64-lora'}
+          sampling_configs:
+          - {name: 'Cool', temperature: 0.3}
         """))
     load_shipped(store, path)
     store.add_slot("card0", [0], 15.5)
@@ -63,8 +86,10 @@ async def endpoint(manager):
             yield client
 
 
-def fitted(store: Store, slot_name: str, *, found: bool = True, intent: str = "Coder") -> str | None:
-    """A fit of the intent to a slot, as `fit.keep` writes one."""
+def fitted(store: Store, slot_name: str, *, found: bool = True, intent: str = "Coder",
+           lora_rank: int | None = None) -> str | None:
+    """A fit of the intent to a slot, as `fit.keep` writes one -- measured with LoRA buffers
+    of `lora_rank`, or none."""
     i = store.get_intent(intent)
     slot = store.get_slot(slot_name)
     cid = None
@@ -76,7 +101,7 @@ def fitted(store: Store, slot_name: str, *, found: bool = True, intent: str = "C
     store.put_fit(i.id, slot.id, cid, fit.TIER, {
         "requirements": i.requirements.to_doc(), "need_tokens": i.requirements.context,
         "slot": {"name": slot.name, "gpus": list(slot.gpus), "vram_gib": slot.vram_gib},
-        "measured": None, "attempts": [], "software": {}})
+        "measured": None, "attempts": [], "software": {}, "lora_rank": lora_rank})
     return cid
 
 
@@ -187,3 +212,74 @@ async def test_a_start_by_hand_goes_to_a_fitted_slot_and_never_displaces(manager
             manager.reserve_intent(manager.store.get_intent("Coder"))
     finally:
         manager.engines.pop(engine.id, None)
+
+
+# -- a change of modes -------------------------------------------------------------------
+
+def modes(store: Store, *names: str) -> None:
+    store.update_intent("Coder", model="Org/M", modes=[(n, None) for n in names])
+
+
+def holds(manager) -> bool:
+    return bool(manager.runnables(manager.store.get_intent("Coder")))
+
+
+@pytest.mark.parametrize("was, needed, outgrown", [
+    (32, 32, False), (32, 16, False), (32, None, False), (None, None, False),
+    (32, 64, True), (None, 16, True),
+    (32, fit.UNKNOWN, False),   # not judged until a start can say
+])
+def test_only_a_larger_lora_rank_outgrows_a_fit(was, needed, outgrown):
+    assert (fit.lora_outgrown({"lora_rank": was}, needed) is not None) is outgrown
+
+
+def test_a_fit_from_before_ranks_were_recorded_is_not_judged_on_them():
+    assert fit.lora_outgrown({}, 512) is None
+
+
+async def test_changing_modes_within_the_rank_it_was_fitted_with_keeps_the_fit(manager):
+    """Which adapters, how many, templates, sampling: none of it changes what the engine
+    allocates, so none of it calls for a refit."""
+    modes(manager.store, "R32")
+    fitted(manager.store, "card0", lora_rank=32)
+    for change in (["R32", "R8"], ["R8"], ["R20", "R8", "Cool"], ["Cool"], []):
+        modes(manager.store, *change)
+        assert holds(manager), change
+
+
+async def test_a_mode_needing_a_larger_rank_calls_for_a_refit(manager, endpoint):
+    modes(manager.store, "R32")
+    fitted(manager.store, "card0", lora_rank=32)
+    modes(manager.store, "R32", "R64")
+    r = await endpoint.post("/v1/chat/completions", json=chat("coder"))
+    assert r.status_code == 503 and r.json()["error"]["code"] == "intent_unfitted"
+    assert "LoRA rank 64, and it was fitted with 32" in r.json()["error"]["message"]
+    assert manager.engines == {}
+
+
+async def test_lora_where_the_fit_had_none_calls_for_a_refit(manager):
+    fitted(manager.store, "card0")
+    modes(manager.store, "Cool")
+    assert holds(manager)
+    modes(manager.store, "R8")
+    assert not holds(manager)
+
+
+async def test_an_adapter_not_yet_cached_is_judged_when_it_starts(manager, endpoint,
+                                                                 monkeypatch):
+    """Its rank cannot be read without a download, so the fit is offered -- and the start,
+    which has the rank, refuses rather than run something nobody measured."""
+    from vllm_untwisted import adapters
+    modes(manager.store, "R32")
+    fitted(manager.store, "card0", lora_rank=32)
+    modes(manager.store, "R64")
+    real = adapters.cached_rank
+    monkeypatch.setattr(adapters, "cached_rank",
+                        lambda entry, cache=None: None if "r64" in entry["repo"]
+                        else real(entry, cache))
+    assert holds(manager)
+    r = await endpoint.post("/v1/chat/completions", json=chat("coder"))
+    assert r.status_code == 503 and r.json()["error"]["code"] == "engine_failed"
+    assert "rank 64" in r.json()["error"]["message"]
+    assert "refit" in r.json()["error"]["message"]
+    assert manager.engines == {}

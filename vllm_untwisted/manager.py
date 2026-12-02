@@ -93,6 +93,9 @@ class Engine:
     #: The text of each template its modes enforce, by catalogue entry: read at its pinned
     #: revision when the engine started, and fixed for the engine's life.
     templates: dict[str, str] = field(default_factory=dict)
+    #: What it was started with: the configuration as sized for its slot, with the
+    #: intent's adapters and templates. Set once launched.
+    launched: EngineConfig | None = None
     #: Started by a fit to be measured, not to serve: it holds its slot like any engine,
     #: but no request is routed to it, and nothing stops it to make room or for idling.
     trial: bool = False
@@ -193,10 +196,12 @@ class Manager:
             entry = self.store.get(intent.configuration_id)
             return [Runnable(entry, None)] if entry is not None else []
         slots = {s.id: s for s in self.slots()}
+        rank = self.lora_rank(intent)
         out = []
         for f in fits:
             slot = slots.get(f.slot_id)
-            if f.config_id is None or slot is None or fit.stale(f, intent, slot):
+            if f.config_id is None or slot is None or fit.stale(f, intent, slot,
+                                                                 lora_rank=rank):
                 continue
             entry = self.store.get(f.config_id)
             if entry is not None:
@@ -246,8 +251,9 @@ class Manager:
 
         fits = [f for f in self.store.fits(intent.id) if f.config_id]
         slots = {s.id: s for s in self.slots()}
+        rank = self.lora_rank(intent)
         why = sorted({r for f in fits
-                      for r in (fit.stale(f, intent, slots.get(f.slot_id))
+                      for r in (fit.stale(f, intent, slots.get(f.slot_id), lora_rank=rank)
                                 if f.slot_id in slots else ["its slot is gone"])})
         if why:
             return (f"{intent.handle!r} has fits, but none holds now ({'; '.join(why)}): "
@@ -259,6 +265,44 @@ class Manager:
                     f"it needs less, or a larger slot")
         return (f"{intent.handle!r} has no configuration to run yet: fit it first "
                 f"(untwisted fit {intent.name!r})")
+
+    def lora_rank(self, intent: Intent):
+        """The `max_lora_rank` bucket the intent's modes need now: None for no LoRA, or
+        `fit.UNKNOWN` while an adapter is not in the cache to read -- a start finds out."""
+        from vllm_untwisted import fit
+
+        loras = self._loras(intent)
+        if not loras:
+            return None
+        ranks = [adapters.cached_rank(l.doc) for l in loras]
+        if any(r is None for r in ranks):
+            return fit.UNKNOWN
+        return adapters.slot_rank(ranks)
+
+    def _loras(self, intent: Intent) -> list:
+        loras = []
+        for link in intent.modes:
+            mode = self.store.get_entry(link.mode_id)
+            lora_id = mode.doc.get("lora") if mode is not None else None
+            if lora_id and lora_id not in [l.id for l in loras]:
+                loras.append(self.store.get_entry(lora_id))
+        return loras
+
+    def _outgrown(self, engine: Engine, config: EngineConfig) -> None:
+        """Refuse to start a fitted configuration whose intent's modes now need more LoRA
+        than it was fitted with -- found out here when an adapter was not in the cache to
+        judge by beforehand. It would run unmeasured."""
+        from vllm_untwisted import fit
+
+        found = next((f for f in self.store.fits(engine.intent.id)
+                      if f.config_id == engine.entry.id), None)
+        if found is None:
+            return
+        needed = int(config.option("max_lora_rank")) if config.option("enable_lora") else None
+        why = fit.lora_outgrown(found.doc, needed)
+        if why is not None:
+            raise adapters.AdapterError(f"{engine.intent.name!r}'s fit no longer holds: {why}; "
+                                        f"refit it (untwisted fit {engine.intent.name!r})")
 
     def engine_for(self, intent: Intent) -> Engine | None:
         for engine in self.live():
@@ -319,6 +363,8 @@ class Manager:
                                              **await self._adapters(engine.intent,
                                                                     engine.id, config),
                                              **trust)
+                if not engine.trial:
+                    self._outgrown(engine, config)
         except BaseException as exc:
             # Refused -- or cancelled -- before anything is spawned: say so, and free the
             # slot, since nothing else will.
@@ -334,6 +380,7 @@ class Manager:
             fingerprint = self._fixed_fingerprint
             if fingerprint is None:
                 fingerprint = self.box | await fp.software(config.launcher)
+            engine.launched = config
             record = await engine.supervisor.start(config, engine_id=engine.id)
         except BaseException:
             # Cancelled mid-start -- someone stopped it, or the manager is going -- or the
@@ -503,12 +550,7 @@ class Manager:
                         config: EngineConfig) -> dict:
         """The LoRA options for an intent's engine: every adapter its modes use, under
         its catalogue id, which is the name the router sends (`adapters.py`)."""
-        loras = []
-        for link in intent.modes:
-            mode = self.store.get_entry(link.mode_id)
-            lora_id = mode.doc.get("lora") if mode is not None else None
-            if lora_id and lora_id not in [l.id for l in loras]:
-                loras.append(self.store.get_entry(lora_id))
+        loras = self._loras(intent)
         if not loras:
             return {}
         located = [await adapters.locate(l.doc, config.launcher) for l in loras]

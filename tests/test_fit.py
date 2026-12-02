@@ -100,8 +100,16 @@ async def box(tmp_path, monkeypatch):
           - name: 'EXL3'
             repo: 'org/m-exl3'
             revisions: '.*bpw'
+          loras:
+          - {name: 'Wide', repo: 'org/wide-lora'}
         """))
     load_shipped(store, path)
+    hub = tmp_path / "hub" / "models--org--wide-lora"
+    (hub / "snapshots" / "abc123").mkdir(parents=True)
+    (hub / "snapshots" / "abc123" / "adapter_config.json").write_text('{"r": 24}')
+    (hub / "refs").mkdir()
+    (hub / "refs" / "main").write_text("abc123")
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "hub"))
     store.add_slot("card0", [0], 15.5)
     store.add_slot("card1", [1], 15.5)
     store.add_intent("Coder", "coder", model="Org/M",
@@ -326,3 +334,16 @@ async def test_shutting_down_ends_a_fit_rather_than_letting_it_start_the_next(bo
     await asyncio.sleep(0.5)  # long enough for a next candidate to have been started
     assert app.state.fitting.done()
     assert app.state.manager.engines == {} and store.list() == []
+
+
+async def test_a_fit_records_the_lora_rank_its_trial_ran_with(box):
+    """Its trial runs the intent's adapters, as its engine will; the rank it was measured
+    with is what a later change of modes is judged against."""
+    c, store, app = box
+    store.update_intent("Coder", model="Org/M", modes=[("Wide", None)])
+    await run_fit(c, app, slot="card0")
+    [f] = store.fits(store.get_intent("Coder").id)
+    assert f.doc["lora_rank"] == 32          # rank 24, in vLLM's 32 bucket
+    assert f.doc["measured"]["lora_rank"] == 32
+    [shown] = (await c.get("/api/intents/Coder/fits")).json()
+    assert shown["stale"] == []
