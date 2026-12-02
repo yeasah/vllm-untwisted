@@ -82,6 +82,9 @@ FACTS: tuple[Pattern, ...] = (
        r"Auto-fit max_model_len: reduced from (\d+) to (\d+)"),
     # 0.34 settles the length after warmup and says what it settled on either way.
     _p("auto_fit_len", r"Auto-fit max_model_len: using max_model_len=(\d+)"),
+    # With that refusal, what would have fitted instead.
+    _p("estimated_max_model_len",
+       r"the estimated maximum model length is (\d+)", LIKELY),
     # 0.34's extensible KV cache: the profile run gives a first figure, then the cache is
     # re-sized from what is free *after* graph capture and warmup, keeping back what warmup
     # showed transients actually take. These are the numbers the final cache came from;
@@ -176,8 +179,12 @@ EXPERTS: tuple[Pattern, ...] = (
 FAILURES: tuple[tuple[Pattern, FailureKind], ...] = (
     (_p("cuda_oom", r"torch\.(?:cuda\.)?OutOfMemoryError|CUDA out of memory", LIKELY),
      FailureKind.OOM),
+    # vLLM checks an explicit max_model_len against the cache it got -- in 0.34 again
+    # after warmup -- and refuses to start rather than serve less. Read from its source;
+    # the capital T is the one an earlier guess missed.
     (_p("no_kv_cache", r"No available memory for the cache blocks|"
-        r"to serve at least one request", GUESSED), FailureKind.NO_KV_CACHE),
+        r"To serve at least one request|Cannot auto-fit max_model_len", LIKELY),
+     FailureKind.NO_KV_CACHE),
     (_p("port_in_use", r"[Aa]ddress already in use|EADDRINUSE", LIKELY),
      FailureKind.PORT_IN_USE),
     (_p("model_not_found",

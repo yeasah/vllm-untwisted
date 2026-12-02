@@ -210,6 +210,9 @@ class Supervisor:
                 if (code := self._handle.returncode) is not None:
                     record.state = EngineState.FAILED
                     record.failure = self._classify_exit(code)
+                    # What it measured before it gave up is often why: the cache it got,
+                    # and the length that would have fitted it.
+                    record.facts = self._scanner.facts
                     return
                 with contextlib.suppress(httpx.HTTPError):
                     if (await client.get(url)).status_code == 200:
@@ -226,6 +229,7 @@ class Supervisor:
                 await asyncio.sleep(self.poll_interval)
 
         record.state = EngineState.FAILED
+        record.facts = self._scanner.facts
         record.failure = Failure(
             kind=FailureKind.START_TIMEOUT,
             summary=f"no health response within {self.start_timeout:.0f}s",
