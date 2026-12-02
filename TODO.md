@@ -372,8 +372,24 @@ their fits (step 5, same day): placement offers an intent only its fitted slots,
 the configuration found there. A fit gives back host RAM an offload allowance pinned and
 never used, and chooses KV precision against expert residency by an estimated decode
 slowdown the intent bounds (same day). What remains for residency: concurrency (the model
-and the curve are single-stream), whether 512 tokens warms every configuration's cache,
-and calibrating the model from what fits measure across boxes.
+and the curve are single-stream; the plugin has data on how hit rate degrades with it,
+which looked gradual), whether 512 tokens warms every configuration's cache, and
+calibrating the model from what fits measure across boxes.
+
+## `fit-priorities` -- Bounds and priorities rather than targets
+
+An intent states floors and ceilings that must hold and an order of priorities for the rest,
+and the fit finds the best a slot can do within the bounds, so an intent is hard to make
+impossible and a guider helps set bounds rather than reproducing the fit's knowledge.
+Unblocks the guidance layer.
+
+**Candidate approach:** as "Bounds and priorities" in [docs/design.md](docs/design.md):
+lexicographic priorities with fixed tolerances (performance, KV precision, context); three
+concurrency floors (sequences, KV reserve, LoRAs); exclusions; quants as a scored list
+supplied by the intent, surveyed from headers and predicted from one measured
+representative; the grid predicted from one measured decode and its winner confirmed; stale
+versus improvable; a failure report that names each bound's cheapest compromise.
+
 
 **Candidate approach:** explicit only, in the background with progress on the event stream
 -- several engine starts is not something a request should set off. One start measures:

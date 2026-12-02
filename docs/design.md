@@ -1553,6 +1553,82 @@ tiers (VRAM, host RAM, disk) moves performance a long way, it reports its exact 
 at startup, and predicting the effect needs host bus and disk
 timings that `host_survey` is the natural place to measure.
 
+## Bounds and priorities: intents that cannot ask the impossible
+
+Recorded 2026-12-02, as the plan after the fit tiers; not built.
+
+Requirements as targets invite the intent that says nothing -- all the context, no slowdown,
+every sequence at once -- and a fit that can only report it impossible. Helping a user from
+there to something a slot can do means knowing what it can do, which for an expert-cached
+MoE is the measuring and modelling the fit already does; a guidance layer reproducing that
+would be a second copy of the hardest part. So the intent changes shape instead: **floors
+and ceilings that must hold, and an order of priorities for everything above them**, and
+the fit finds the best the slot can do within the bounds. "No less than 64K of KV, no more
+than 50% slower than resident, prefer performance, then KV precision, then more context" is
+much harder to make impossible, and much easier for a guider to help someone reach.
+
+```yaml
+requirements:
+  quant: EXL3-yeasah@4.00bpw          # or a scored list -- below
+  at_least: {context: 65536, sequences: 4, kv_reserve: 2, loras: 1}
+  at_most:  {slowdown: 0.50}
+  exclude:  {kv_cache_dtype: [nvfp4]}
+  prefer:   [performance, kv_precision, context]
+```
+
+**Priorities are lexicographic with tolerances.** Without tolerance the first priority
+decides everything -- performance first would take the smallest KV for a 1% gain -- so each
+dimension has a band within which candidates count as tied and the next priority decides:
+performance ~3% (about the run-to-run noise measured), KV precision exact (its steps are
+discrete), context ~10%. Fixed, not per intent. The behaviour this gives falls out without
+special cases: a dense model's decode barely depends on context, so with performance first
+the context still grows to what the cache holds; an expert-cached MoE pays for context in
+residency, so it stays near its floor unless it is preferred.
+
+**The dimensions**, to start: performance (estimated slowdown against resident,
+`decode_cost.py`), KV precision (the dtype order), context. Bounds only, with static mappings
+where one follows from another: three concurrencies, which a user may care about separately
+-- sequences at once (`max_num_seqs`; throughput mode past four), KV in total (`kv_reserve`,
+as now), adapters in a batch (`max_loras`, which moves it from the configuration's knob to
+the intent's, and LoRA staleness from rank to rank x `max_loras`, what vLLM allocates).
+
+**Exclusions** filter candidates before anything is searched: a KV dtype, a quant, an
+offload family. An advanced option, but a system that cannot be told "not nvfp4" is being
+too clever.
+
+**Quant as a dimension, scored from outside.** What decides between quants is quality on
+something the user cares about -- KLD on an agentic mix, fact recall -- which the fitter can
+never measure. So the intent supplies it: a list of acceptable quants, each with its score
+on an axis, and "quality" placed in the priority order with a tolerance in that axis's own
+units; failing published scores, bpw. (A piece beside the catalogue that runs the pipeline's
+eval suite and publishes the same data as the model cards is in proposal, and would be where
+scores come from.) It does not blow up the measuring: performance across quants of a family
+is taken to follow from the size of their weights, which the facts already read from
+headers -- a survey of a dozen quants is kilobytes. One representative is started and
+measured; the others are predicted from it, scaling the expert bytes, the resident weights
+and the slots they leave; the winner is started to confirm, as KV dtypes are now. T0 does
+not separate fixed overhead from bandwidth, so predicting another quant's resident time
+takes one more assumption: that only the byte terms move, and the confirming start corrects
+the rest.
+
+**The search** gains axes -- quant, KV dtype, context -- and stays affordable because one
+measured decode predicts the grid: from its T0 and hit rate, each point's placement and
+slowdown are arithmetic. Predict everything, take the best under the priorities, start it to
+confirm; if the measurement lands outside the band, take the next. The prediction also
+yields each slot's trade curve -- context against slowdown, per dtype and quant -- nearly
+free, which a "survey" fit with loose bounds could return after a start or two: what a guider
+shows a user as the practical zone, rather than computing it again.
+
+**Two kinds of change to an intent.** A bound, a restriction that excludes what was kept,
+or the slot: the fit no longer holds -- stale. A preference, or a quant added to the list:
+it still holds, but a refit might do better -- *improvable*, reported rather than blocking,
+and a natural prompt for a guider to offer one.
+
+**When nothing meets the bounds**, the report is for the guider: for each bound, by how much
+the best candidate misses it, and the cheapest single compromise -- "64K of context would
+need 48K; or 50% slower would need 62%; or allowing nvfp4" -- which the predictions make
+nearly free, and which is the list of options a user is offered.
+
 ## Most of tier 0 already exists
 
 `vllm-exl3-plugin/tools/` holds four tools written to one philosophy -- screen
