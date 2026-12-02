@@ -858,10 +858,21 @@ weight on the selector and provenance machinery rather than the volume.
 So the effects an entry can have reduce to three -- *unsupported* (prunes), *sets* (options
 or environment a candidate must carry), *cost* (a term the cost model applies) -- with
 provenance as above: declared ones ship as data beside the catalogue, observed and probed
-ones live in the store (the box's measured bandwidths are already observations). The
-catalogue keeps what someone recommends for a particular model; how the stack behaves for a
-class of things -- an architecture, a GPU generation, a dtype -- is this layer's, which is
-why Gemma's vision batch size belongs here and its parsers do not.
+ones live in the store (the box's measured bandwidths are already observations).
+
+**The line with the catalogue is the checkpoint, not vLLM.** Two things in the catalogue
+could as well be system knowledge by subject -- **parsers**, a match between vLLM's
+implementation and how a checkpoint was trained to write tool calls and reasoning, and
+**draft models**, part catalogue and part vLLM configuration -- and stay in the catalogue
+because they belong to individual checkpoints: an Ornith shares Qwen's architecture but not
+its training or weights, so it has its own draft model, and its own parser match. Everything
+known for this layer so far applies at the level of an architecture (where models come into
+it at all): Gemma's vision batch size, a KV dtype on a backend. So, practically and until
+something requires otherwise: **what is specific to a checkpoint stays in the catalogue,
+even when it is vLLM-specific**, and system knowledge stays as brief as it can. One hole to
+watch: a parser that differed between LoRAs of one checkpoint would make it specific to an
+adapter -- not seen yet, and it would undermine the mode concept as well, which assumes a
+mode changes behaviour without changing how output is parsed.
 
 **What already exists as code is the first data.** Throughput mode past four sequences and
 the plugin hosting an EXL3 token embedding in RAM (`render.py`); the 4-bit KV dtypes'
