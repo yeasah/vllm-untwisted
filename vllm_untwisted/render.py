@@ -1,0 +1,209 @@
+"""Render an intent to candidate configurations for a slot (tier 1).
+
+Step 3 of fitting (`docs/design.md`, "Fitting, decomposed"): the intent's requirements, the
+catalogue's entries for its model and quant, the checkpoint's facts and a slot's budget give
+the configurations worth starting, each with an estimate of what it needs and the reasons for
+what it chose. Pure: everything comes in as arguments, nothing is fetched or started here.
+
+**The arithmetic ranks; it never decides.** Whether a configuration fits is what starting it
+answers (tier 2) -- the KV figure is an estimate from layer structure, the overhead a round
+number, and the facts that actually decide a fit are invisible to arithmetic by construction.
+So every candidate is returned, the ones the estimate says fit first, and a candidate the
+estimate rejects still says by how much.
+
+The first knobs, deliberately few:
+
+- context, concurrency and **KV reserve** -- the reserve as `EXL3_KV_RESERVE` for an EXL3
+  checkpoint, whose expert cache sizes itself from it, and as the KV the estimate counts;
+- KV dtype, as precise as fits: `auto` first, `fp8` where `auto` does not;
+- offload within the intent's allowance, only as much as the estimate says is needed;
+- the catalogue's parsers, for tools and reasoning;
+- `language_model_only` when a multimodal checkpoint is wanted for text, and the image-size
+  limit when it is wanted for images;
+- `performance_mode: throughput` past four sequences, where the expert cache otherwise
+  scales poorly.
+
+Speculative decoding, graph capture sizes, batched tokens and the rest are what a
+configuration may set by hand. Several of the choices above are system knowledge written as
+code until that layer exists (`TODO: system-knowledge`).
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+
+from vllm_untwisted import facts as F
+from vllm_untwisted.engine.config import EngineConfig
+from vllm_untwisted.placement import WHOLE_BOX, Gpu
+from vllm_untwisted.requirements import Requirements
+from vllm_untwisted.store import CatalogueEntry, Slot
+
+GiB = 2**30
+
+#: What an engine holds per card beyond weights and KV: CUDA context, peak activation, graph
+#: memory. A round number from what this box has measured (0.4 to 0.8 GiB of activation,
+#: ~0.4 GiB of context, graphs negligible), for ranking only.
+OVERHEAD_PER_GPU = 1.2 * GiB
+
+#: KV dtypes tried, most precise first, the plugin's 4-bit cache last. Which a backend
+#: supports is system knowledge the estimate does not have -- Gemma 4's mixed head
+#: dimensions force a backend that takes fp8 and little else -- so tier 2 is where an
+#: unsupported pairing is found out.
+KV_DTYPES = ("auto", "fp8", "turboquant_4bit_nc")
+
+#: Past this many sequences, `performance_mode: throughput` -- beyond vLLM's own behaviour
+#: it changes an expert-cache behaviour that otherwise scales poorly past four requests.
+THROUGHPUT_PAST = 4
+
+#: Offload families as the intent names them, and as vLLM's `cpu_offload_params` does.
+OFFLOAD_PARAMS = {"experts": "experts", "vision": "visual"}
+
+
+@dataclass(frozen=True, slots=True)
+class Estimate:
+    weights: float
+    kv: float
+    overhead: float
+    offloaded: float
+    budget: float
+
+    @property
+    def needed(self) -> float:
+        return self.weights - self.offloaded + self.kv + self.overhead
+
+    @property
+    def headroom(self) -> float:
+        return self.budget - self.needed
+
+    @property
+    def fits(self) -> bool:
+        return self.headroom >= 0
+
+
+@dataclass
+class Candidate:
+    slot: Slot
+    config: EngineConfig
+    estimate: Estimate
+    #: Why it is what it is, and anything a person should know before starting it.
+    notes: list[str] = field(default_factory=list)
+
+    @property
+    def fits(self) -> bool:
+        return self.estimate.fits
+
+
+class Unrenderable(ValueError):
+    """Nothing can be rendered for this slot at all, and why."""
+
+
+def render(name: str, req: Requirements, model: CatalogueEntry, quant: CatalogueEntry,
+           facts: dict, slot: Slot, gpus: Sequence[Gpu]) -> list[Candidate]:
+    """The candidates for one slot, ranked: those the estimate says fit first, the most
+    precise KV first, then the least offload."""
+    cards = _cards(slot, gpus)
+    degree = len(cards)
+    vision = req.vision and F.multimodal(facts)
+    if req.vision and not F.multimodal(facts):
+        raise Unrenderable(f"{quant.doc['repo']}@{req.revision} has no vision tower")
+    split = F.splittable(facts, degree, vision=vision)
+    if split is False:
+        if vision and F.splittable(facts, degree, vision=False):
+            raise Unrenderable(f"it splits across {degree} GPUs only without vision: its "
+                               f"vision tower cannot")
+        raise Unrenderable(f"it cannot be split across {degree} GPUs")
+    context_limit = F.text_config(facts).get("max_position_embeddings")
+    if context_limit and req.context > context_limit:
+        raise Unrenderable(f"it takes at most {context_limit:,} tokens of context, not "
+                           f"{req.context:,}")
+
+    budget = sum(min(slot.vram_gib * GiB, g.total_gib * GiB) for g in cards) if cards \
+        else slot.vram_gib * GiB * max(degree, 1)
+    overhead = OVERHEAD_PER_GPU * max(degree, 1)
+    weights = F.weight_bytes(facts, vision=vision)
+    offloadable = _offloadable(req, facts, vision)
+
+    candidates = []
+    for dtype in KV_DTYPES:
+        kv = F.kv_bytes(facts, req.context, dtype) * req.kv_reserve
+        short = weights + kv + overhead - budget
+        offloaded = 0.0
+        if short > 0 and offloadable > 0:
+            # As much as is needed, in whole GiB, within both the allowance and what can
+            # actually be moved; the plugin's expert cache uses the rest of VRAM.
+            offloaded = min(math.ceil(short / GiB) * GiB, req.offload_gib * GiB, offloadable)
+        est = Estimate(weights, kv, overhead, offloaded, budget)
+        config, notes = _config(name, req, model, quant, facts, slot, degree, vision,
+                                dtype, offloaded)
+        if dtype != "auto":
+            more_precise = [c for c in candidates if c.fits]
+            notes.append(f"KV as {dtype}: " + (
+                f"less precise than {more_precise[0].config.option('kv_cache_dtype') or 'auto'}"
+                f", which also fits" if more_precise
+                else "nothing more precise fits by the estimate"))
+        if not est.fits:
+            notes.append(f"estimated {-est.headroom / GiB:.1f} GiB over the slot's budget")
+        candidates.append(Candidate(slot, config, est, notes))
+    return sorted(candidates, key=lambda c: (not c.fits, KV_DTYPES.index(
+        c.config.option("kv_cache_dtype") or "auto"), c.estimate.offloaded))
+
+
+def _cards(slot: Slot, gpus: Sequence[Gpu]) -> list[Gpu]:
+    known = {g.index: g for g in gpus}
+    return [known[i] for i in slot.gpus if i in known]
+
+
+def _offloadable(req: Requirements, facts: dict, vision: bool) -> float:
+    if req.offload_gib <= 0:
+        return 0.0
+    b = facts["bytes"]
+    total = 0.0
+    if "experts" in req.offload:
+        total += b.get("experts", 0)
+    if "vision" in req.offload and vision:
+        total += b["vision"]
+    return total
+
+
+def _config(name: str, req: Requirements, model: CatalogueEntry, quant: CatalogueEntry,
+            facts: dict, slot: Slot, degree: int, vision: bool, dtype: str,
+            offloaded: float) -> tuple[EngineConfig, list[str]]:
+    notes: list[str] = []
+    options: dict = {"model": quant.doc["repo"]}
+    if req.revision != "main":
+        options["revision"] = req.revision
+    options["max_model_len"] = req.context
+    options["max_num_seqs"] = req.concurrency
+    if degree > 1:
+        options["tensor_parallel_size"] = degree
+    if dtype != "auto":
+        options["kv_cache_dtype"] = dtype
+    if req.tools and model.doc.get("tool_parser"):
+        options["enable_auto_tool_choice"] = True
+        options["tool_call_parser"] = model.doc["tool_parser"]
+    elif req.tools:
+        notes.append("tools wanted, but the catalogue names no tool parser for this model")
+    if req.reasoning and model.doc.get("reasoning_parser"):
+        options["reasoning_parser"] = model.doc["reasoning_parser"]
+    elif req.reasoning:
+        notes.append("reasoning wanted, but the catalogue names no reasoning parser")
+    if F.multimodal(facts) and not vision:
+        options["language_model_only"] = True
+    if vision and req.max_pixels:
+        options["mm_processor_kwargs"] = {"max_pixels": req.max_pixels}
+    if offloaded > 0:
+        options["cpu_offload_gb"] = round(offloaded / GiB)
+        options["cpu_offload_params"] = [OFFLOAD_PARAMS[f] for f in req.offload
+                                         if f != "vision" or vision]
+        notes.append(f"offloads {offloaded / GiB:.0f} GiB to host RAM, of the "
+                     f"{req.offload_gib:g} allowed")
+    if req.concurrency > THROUGHPUT_PAST:
+        options["performance_mode"] = "throughput"
+    env = {}
+    if (facts["config"].get("quantization_config") or {}).get("quant_method") == "exl3":
+        # The expert cache sizes itself from the KV it must leave room for.
+        env["EXL3_KV_RESERVE"] = f"{req.kv_reserve:g}"
+    budget = "whole box" if slot.id == WHOLE_BOX else slot.name
+    return EngineConfig(name=f"{name} @ {budget}", options=options, env=env), notes

@@ -28,7 +28,7 @@ from fastapi import APIRouter, FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
 
 from vllm_untwisted.api.events import CLOSED, EventBus
-from vllm_untwisted import engine_env, facts, templates
+from vllm_untwisted import engine_env, facts, render, templates
 from vllm_untwisted.adapters import snapshot
 from vllm_untwisted import fingerprint as fp
 from vllm_untwisted.catalogue import load_shipped
@@ -47,6 +47,7 @@ from vllm_untwisted.api.models import (
     SlotIn,
     SlotOut,
     RenameIn,
+    RenderSaveIn,
     RunOut,
     StartIn,
 )
@@ -465,6 +466,75 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
                 for kind in ("quant", "lora", "chat_template", "sampling", "mode")}})
         return out
 
+    async def _rendered(intent, slot_ref: str | None):
+        """Every slot's candidates for an intent (or one slot's), or why it has none."""
+        store, manager = app.state.store, app.state.manager
+        req = intent.requirements
+        if req is None:
+            raise HTTPException(409, f"{intent.name!r} states no requirements to render from")
+        model, quant = store.get_entry(intent.model_id), store.get_entry(req.quant)
+        found = await _facts(quant.doc["repo"], req.revision)
+        slots = manager.slots()
+        if slot_ref is not None:
+            slots = [s for s in slots if slot_ref in (s.id, s.name)]
+            if not slots:
+                raise HTTPException(404, f"no slot {slot_ref!r}")
+        out = []
+        for slot in slots:
+            try:
+                out.append((slot, render.render(intent.name, req, model, quant, found, slot,
+                                                manager.gpus), None))
+            except render.Unrenderable as exc:
+                out.append((slot, [], str(exc)))
+        return out
+
+    async def _facts(repo: str, revision: str) -> dict:
+        manager: Manager = app.state.manager
+        software = await fp.software(DEFAULT_LAUNCHER)
+        plugin = " ".join(filter(None, (software.get("pkg.vllm-exl3-plugin"),
+                                        software.get("pkg.vllm-exl3-plugin.commit"))))
+        degrees = [d for d in (1, 2, 4, 8) if d <= max(len(manager.gpus), 1)]
+        try:
+            return await facts.gather(app.state.store, repo, revision, DEFAULT_LAUNCHER,
+                                      degrees, plugin=plugin or None)
+        except engine_env.EngineEnvError as exc:
+            raise HTTPException(502, str(exc)) from exc
+
+    @api.get("/intents/{ref}/render")
+    async def render_intent(ref: str, slot: str | None = None) -> list[dict]:
+        """An intent's candidate configurations per slot, ranked, with the estimate behind
+        each and the reasons for its choices. Ranking only: tier 2 decides."""
+        intent = _or_404(app.state.store.get_intent(ref), "intent", ref)
+        return [{"slot": s.name, "unrenderable": why,
+                 "candidates": [_candidate_out(c) for c in cands]}
+                for s, cands, why in await _rendered(intent, slot)]
+
+    @api.post("/intents/{ref}/render", status_code=201)
+    async def save_render(ref: str, body: RenderSaveIn) -> dict:
+        """Keep a slot's best candidate as a derived configuration -- and, if asked, link
+        it to the intent, so it runs until a fitted one replaces it."""
+        store = app.state.store
+        intent = _or_404(store.get_intent(ref), "intent", ref)
+        [(slot, cands, why)] = await _rendered(intent, body.slot)
+        if why is not None:
+            raise HTTPException(422, f"nothing renders for {slot.name}: {why}")
+        best = cands[0]
+        if not best.fits and not body.force:
+            raise HTTPException(409, f"no candidate fits {slot.name} by the estimate "
+                                f"({'; '.join(best.notes)}); force to keep it anyway")
+        config = EngineConfig(name=body.name, options=best.config.options,
+                              env=best.config.env, launcher=best.config.launcher)
+        try:
+            cid = store.add(config, origin="derived", derived_by="render",
+                            description=f"rendered from {intent.name!r} for "
+                                        f"{slot.name}: {'; '.join(best.notes) or 'as stated'}")
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        if body.link:
+            store.update_intent(intent.id, configuration=cid)
+        return {"configuration": _config_out(store.get(cid)).model_dump(),
+                "candidate": _candidate_out(best), "linked": body.link}
+
     @api.get("/revisions")
     async def revisions(model: str, quant: str) -> dict:
         """The revisions of a catalogue quant that can be chosen: the repository's branches
@@ -656,6 +726,16 @@ def _engine_out(engine: Engine) -> EngineOut:
         facts=event["facts"], reclaimed_shm=event["reclaimed_shm"],
         in_flight=engine.in_flight, idle_seconds=round(engine.idle_for(), 1),
     )
+
+
+def _candidate_out(c) -> dict:
+    e = c.estimate
+    return {"fits": c.fits, "notes": c.notes, "rendered": c.config.render(),
+            "options": c.config.options, "env": c.config.env,
+            "estimate_gib": {k: round(v / 2**30, 2) for k, v in (
+                ("weights", e.weights), ("kv", e.kv), ("overhead", e.overhead),
+                ("offloaded", e.offloaded), ("needed", e.needed), ("budget", e.budget),
+                ("headroom", e.headroom))}}
 
 
 def _requirements_out(store, req) -> dict | None:

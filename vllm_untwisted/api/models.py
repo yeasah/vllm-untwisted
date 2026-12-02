@@ -205,3 +205,15 @@ class IntentOut(BaseModel):
     #: Each as {"id", "mode", "as"}: the catalogue mode and what clients send for it.
     modes: list[dict] = Field(default_factory=list)
     requirements: dict | None = None
+
+
+class RenderSaveIn(BaseModel):
+    #: The slot to render for.
+    slot: str
+    #: The configuration's name.
+    name: str
+    #: Also make it the intent's configuration, so it runs until a fitted one replaces it.
+    link: bool = False
+    #: Keep it even if the estimate says it does not fit -- the estimate ranks, it does not
+    #: decide, and starting it is how to find out.
+    force: bool = False

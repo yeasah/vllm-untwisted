@@ -22,6 +22,10 @@ import sys
 from importlib import metadata
 
 
+#: The shape of what this prints. A cached result of another shape is read as stale.
+SCHEMA = 2
+
+
 def snapshot(repo: str, revision: str) -> tuple[str | None, str | None]:
     """The cached snapshot for exactly this revision, and its commit, if it holds weights."""
     from huggingface_hub import constants
@@ -82,12 +86,15 @@ def gather(repo: str, revision: str, degrees: list[int]) -> dict:
 
     survey = checkpoint_survey.summarize(tensors, config)
     return {
+        "schema": SCHEMA,
         "repo": repo, "revision": revision, "commit": commit, "source": source,
         "plugin": metadata.version("vllm-exl3-plugin"),
         "config": config,
         "generation": _json_file(local, repo, revision, "generation_config.json"),
         "bytes": {"total": survey["bytes"], "vision": bytes_where(vision),
                   "mtp": bytes_where(("mtp",)),
+                  # Routed experts: what offloading experts to host RAM can free.
+                  "experts": bytes_where((".experts.",)),
                   "buckets": {k: v["bytes"] for k, v in survey["buckets"].items()}},
         "clean": survey["clean"],
         "unrecognized": survey["unrecognized_families"],

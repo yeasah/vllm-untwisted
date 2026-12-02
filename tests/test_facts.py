@@ -10,11 +10,13 @@ from vllm_untwisted import engine_env, facts
 from vllm_untwisted.store import Store
 
 
-def synthetic(config: dict, *, total=10 * 2**30, vision=0, mtp=0, tp=None,
+def synthetic(config: dict, *, total=10 * 2**30, vision=0, mtp=0, experts=0, tp=None,
               generation=None, commit="a" * 40) -> dict:
-    return {"repo": "org/m", "revision": "r", "commit": commit, "source": "cache",
-            "config": config, "generation": generation or {},
-            "bytes": {"total": total, "vision": vision, "mtp": mtp, "buckets": {}},
+    from vllm_untwisted.facts_probe import SCHEMA
+    return {"schema": SCHEMA, "repo": "org/m", "revision": "r", "commit": commit,
+            "source": "cache", "config": config, "generation": generation or {},
+            "bytes": {"total": total, "vision": vision, "mtp": mtp, "experts": experts,
+                      "buckets": {}},
             "clean": True, "unrecognized": {}, "tp": tp or {}}
 
 
@@ -136,3 +138,12 @@ async def test_the_probe_reads_the_revision_asked_for():
                                      (sys.executable,))
         got[rev] = found["config"]["quantization_config"]["bits"]
     assert got == {"3.00bpw": 3.0, "5.00bpw": 5.0}
+
+
+async def test_facts_from_an_older_probe_are_stale(store, probes):
+    """A cached result missing what the probe now reports is not read as zeros."""
+    old = synthetic(LLAMA)
+    old["schema"] = 1
+    store.put_model_facts("org/m", "r", old, "p1")
+    await facts.gather(store, "org/m", "r", ("vllm",), plugin="p1")
+    assert len(probes) == 1

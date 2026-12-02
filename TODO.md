@@ -345,8 +345,10 @@ context, concurrency and KV reserve -- and renders to candidate configurations p
 budget, ranked by arithmetic over facts looked up from the hub. Unblocks `fit-launch`, and
 intents that no longer need a hand-written configuration.
 
-Steps 1 and 2 exist: model facts (`untwisted facts`), and intent requirements with live
-revision listing (`untwisted revisions`). Step 3, rendering, remains.
+Steps 1 to 3 exist: model facts (`untwisted facts`), intent requirements with live
+revision listing (`untwisted revisions`), and rendering (`untwisted render`). What remains
+here is the arithmetic's reach: vision's minimum batched tokens, speculative decoding, and
+which KV dtypes a backend takes are system knowledge the renderer does not have yet.
 
 **Candidate approach:** steps 1 to 3 of "Fitting, decomposed" in
 [docs/design.md](docs/design.md): model facts through the plugin's installed screening tools

@@ -46,6 +46,8 @@ async def gather(store, repo: str, revision: str, launcher: Sequence[str],
 
 
 def _still_good(cached: dict, repo: str, revision: str, plugin: str | None) -> bool:
+    if cached["facts"].get("schema") != facts_probe.SCHEMA:
+        return False  # read by an older probe, missing what this one reports
     if plugin is not None and cached["plugin"] != plugin:
         return False
     ref = hub_cache() / f"models--{repo.replace('/', '--')}" / "refs" / revision

@@ -174,6 +174,41 @@ async def cmd_catalogue(client: httpx.AsyncClient, args) -> int:
     return 0
 
 
+async def cmd_render(client: httpx.AsyncClient, args) -> int:
+    if args.save:
+        r = await client.post(f"/api/intents/{args.intent}/render", json={
+            "slot": args.slot, "name": args.save, "link": args.link, "force": args.force},
+            timeout=180.0)
+        if r.status_code >= 400:
+            return _fail(r)
+        body = r.json()
+        print(f"saved {body['configuration']['name']}"
+              + ("  (linked: the intent runs it)" if body["linked"] else ""))
+        print(body["candidate"]["rendered"], end="")
+        return 0
+    r = await client.get(f"/api/intents/{args.intent}/render",
+                         params={"slot": args.slot} if args.slot else None, timeout=180.0)
+    if r.status_code >= 400:
+        return _fail(r)
+    for slot in r.json():
+        if slot["unrenderable"]:
+            print(f"{slot['slot']}: nothing renders -- {slot['unrenderable']}")
+            continue
+        for i, c in enumerate(slot["candidates"]):
+            e = c["estimate_gib"]
+            mark = "fits" if c["fits"] else "over"
+            print(f"{slot['slot']} #{i}: {mark} by estimate -- needs ~{e['needed']} of "
+                  f"{e['budget']} GiB (weights {e['weights']}, KV {e['kv']}, overhead "
+                  f"{e['overhead']}" + (f", {e['offloaded']} offloaded" if e["offloaded"]
+                                        else "") + ")")
+            for note in c["notes"]:
+                print(f"    {note}")
+            if args.verbose or (i == 0 and c["fits"]):
+                for line in c["rendered"].splitlines():
+                    print(f"    | {line}")
+    return 0
+
+
 async def cmd_revisions(client: httpx.AsyncClient, args) -> int:
     r = await client.get("/api/revisions", params={"model": args.model, "quant": args.quant},
                          timeout=90.0)
@@ -635,6 +670,16 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("catalogue", help="what is known about base models")
     p.add_argument("model", nargs="?", help="only models whose repo id contains this")
     p.set_defaults(func=cmd_catalogue)
+
+    p = sub.add_parser("render", help="an intent's candidate configurations (tier 1)")
+    p.add_argument("intent")
+    p.add_argument("--slot", help="one slot rather than every one")
+    p.add_argument("--save", metavar="NAME", help="keep the slot's best as a configuration")
+    p.add_argument("--link", action="store_true", help="with --save: the intent runs it")
+    p.add_argument("--force", action="store_true",
+                   help="with --save: keep it even if the estimate says it will not fit")
+    p.add_argument("-v", "--verbose", action="store_true", help="show every candidate")
+    p.set_defaults(func=cmd_render)
 
     p = sub.add_parser("revisions", help="the revisions of a catalogue quant, from the hub")
     p.add_argument("model", help="the base model, by repository id")

@@ -1385,6 +1385,17 @@ cards to itself leaves the default -- read from the definitions (`placement.util
    without vision, image size and batched tokens with it, performance mode. Speculative
    decoding, graph capture sizes and the rest stay what a configuration may set. The
    arithmetic ranks; it never decides.
+   *Built 2026-12-02* (`render.py`; `untwisted render INTENT [--slot S] [--save NAME
+   [--link]]`): every slot's candidates, ranked -- those the estimate fits first, the most
+   precise KV first (`auto`, `fp8`, then the plugin's `turboquant_4bit_nc`), then the least
+   offload -- each with its estimate and the reasons for its choices, and a slot that cannot
+   take the intent at all said as why (no vision tower; splits only without vision; cannot
+   split; more context than the model takes). A saved render is a derived configuration and
+   can be linked to the intent to run it by hand before tier 2 exists. Checked on real vLLM
+   the same day: LFM3-1.7B on one card (663K tokens of KV against 49K needed) and Qwen3.8-27B
+   text-only at TP=2 (290K against 196K, about 73 KiB per token against the estimate's 64)
+   both started as rendered. On one card, turboquant came out 0.8 GiB short for 196K tokens;
+   the measured capacity there is 172K, so short it is.
 4. **Launch check (tier 2)**, run only when asked -- `untwisted fit INTENT [--slot]`, in the
    background, progress on the event stream -- since several engine starts is not something
    a client's request should set off. A candidate is started in its slot; the KV capacity

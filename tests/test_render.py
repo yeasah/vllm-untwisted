@@ -1,0 +1,212 @@
+"""Rendering an intent for a slot: what it chooses, why, and what it refuses to render --
+with the estimate ranking candidates and never deciding them."""
+
+import httpx
+import pytest
+
+from vllm_untwisted import facts as F
+from vllm_untwisted import render as R
+from vllm_untwisted.facts_probe import SCHEMA
+from vllm_untwisted.placement import Gpu, whole_box
+from vllm_untwisted.requirements import Requirements
+from vllm_untwisted.store import CatalogueEntry, Slot
+
+GiB = 2**30
+TWO = [Gpu(0, 16.0), Gpu(1, 16.0)]
+CARD = Slot("slot_a", "card0", (0,), 15.5)
+PAIR = Slot("slot_p", "pair", (0, 1), 15.5)
+MODEL = CatalogueEntry("cat_m", "model", "", "Org/M", None,
+                       {"tool_parser": "qwen3_coder", "reasoning_parser": "qwen3"},
+                       "shipped", False)
+BARE = CatalogueEntry("cat_b", "model", "", "Org/B", None, {}, "shipped", False)
+QUANT = CatalogueEntry("cat_q", "quant", "cat_m", "EXL3", None, {"repo": "org/m-exl3"},
+                       "shipped", False)
+
+
+def facts(*, weights=8.0, vision=0.0, experts=0.0, mtp=0.0, layers=16, kv_heads=8,
+          head=128, tp=None, exl3=True, max_pos=131072) -> dict:
+    return {"schema": SCHEMA, "repo": "org/m-exl3", "revision": "4.0bpw", "commit": "c" * 40,
+            "source": "cache", "generation": {}, "clean": True, "unrecognized": {},
+            "config": {"num_hidden_layers": layers, "num_key_value_heads": kv_heads,
+                       "head_dim": head, "max_position_embeddings": max_pos,
+                       "quantization_config": {"quant_method": "exl3" if exl3 else "fp8"}},
+            "bytes": {"total": int((weights + vision + mtp) * GiB), "vision": int(vision * GiB),
+                      "mtp": int(mtp * GiB), "experts": int(experts * GiB), "buckets": {}},
+            "tp": tp or {}}
+
+
+def req(**kw) -> Requirements:
+    return Requirements(**{"quant": "cat_q", "revision": "4.0bpw", "context": 8192, **kw})
+
+
+def best(**kw):
+    model = kw.pop("model", MODEL)
+    slot = kw.pop("slot", CARD)
+    f = kw.pop("facts", facts())
+    return R.render("n", req(**kw), model, QUANT, f, slot, TWO)[0]
+
+
+def test_the_stated_needs_become_the_configuration():
+    c = best(context=16384, concurrency=2, kv_reserve=1.5, tools=True, reasoning=True)
+    o = c.config.options
+    assert (o["model"], o["revision"], o["max_model_len"], o["max_num_seqs"]) == \
+        ("org/m-exl3", "4.0bpw", 16384, 2)
+    assert (o["tool_call_parser"], o["reasoning_parser"], o["enable_auto_tool_choice"]) == \
+        ("qwen3_coder", "qwen3", True)
+    # The reserve is the expert cache's to size from, and the KV the estimate counts.
+    assert c.config.env == {"EXL3_KV_RESERVE": "1.5"}
+    assert c.estimate.kv == F.kv_bytes(facts(), 16384) * 1.5
+
+
+def test_a_parser_the_catalogue_does_not_name_is_said_not_invented():
+    c = best(model=BARE, tools=True)
+    assert "tool_call_parser" not in c.config.options
+    assert any("no tool parser" in n for n in c.notes)
+
+
+def test_the_most_precise_kv_that_fits_comes_first():
+    # Big enough a context that full precision does not fit one card, fp8 does.
+    f = facts(weights=9.0, layers=32)
+    cands = R.render("n", req(context=65536), MODEL, QUANT, f, CARD, TWO)
+    assert [c.config.option("kv_cache_dtype") for c in cands] == \
+        ["fp8", "turboquant_4bit_nc", None]
+    assert [c.fits for c in cands] == [True, True, False]
+    assert "nothing more precise fits" in cands[0].notes[0]
+    assert "less precise than fp8, which also fits" in cands[1].notes[0]
+
+
+def test_text_only_from_a_multimodal_checkpoint_leaves_the_tower_out():
+    c = best(facts=facts(vision=1.0))
+    assert c.config.option("language_model_only") is True
+    assert c.estimate.weights == 8 * GiB
+
+
+def test_vision_from_a_checkpoint_without_it_is_unrenderable():
+    with pytest.raises(R.Unrenderable, match="no vision tower"):
+        best(vision=True)
+
+
+def test_image_size_is_set_with_vision():
+    c = best(facts=facts(vision=1.0), vision=True, max_pixels=1 << 20)
+    assert c.config.option("mm_processor_kwargs") == {"max_pixels": 1 << 20}
+    assert c.config.option("language_model_only") is None
+
+
+def test_a_checkpoint_split_only_without_its_vision_tower():
+    """Hy4-flash's shape, said as what it is when vision is wanted."""
+    tp = {"2": {"usable": False, "usable_without_vision": True, "blocked": 4, "uneven": 0,
+                "busiest": 1.0, "provisional": False}}
+    f = facts(vision=1.0, tp=tp)
+    assert best(facts=f, slot=PAIR).config.option("tensor_parallel_size") == 2
+    with pytest.raises(R.Unrenderable, match="only without vision"):
+        best(facts=f, slot=PAIR, vision=True)
+
+
+def test_a_checkpoint_that_cannot_split_is_unrenderable_for_a_pair():
+    tp = {"2": {"usable": False, "usable_without_vision": False, "blocked": 90,
+                "uneven": 0, "busiest": 1.0, "provisional": False}}
+    with pytest.raises(R.Unrenderable, match="cannot be split"):
+        best(facts=facts(tp=tp), slot=PAIR)
+
+
+def test_more_context_than_the_model_takes_is_unrenderable():
+    with pytest.raises(R.Unrenderable, match="at most"):
+        best(context=262144)
+
+
+def test_offload_is_only_what_is_needed_within_what_is_allowed():
+    """A MoE whose experts do not fit with full-precision KV: offload in whole GiB, only as
+    much as the estimate is short, never past the allowance or the experts themselves."""
+    f = facts(weights=16.0, experts=12.0)
+    c = R.render("n", req(offload_gib=8, offload=("experts",)), MODEL, QUANT, f, CARD,
+                 TWO)[0]
+    off = c.config.option("cpu_offload_gb")
+    assert c.fits and 1 <= off <= 8 and off == c.estimate.offloaded / GiB
+    assert c.config.option("cpu_offload_params") == ["experts"]
+    # Nothing allowed, nothing offloaded -- and so nothing fits.
+    plain = R.render("n", req(), MODEL, QUANT, f, CARD, TWO)
+    assert not any(c.fits for c in plain) and plain[0].config.option("cpu_offload_gb") is None
+
+
+def test_vision_offload_is_named_as_vllm_names_it():
+    f = facts(weights=15.0, vision=2.0, experts=6.0)
+    c = best(facts=f, vision=True, offload_gib=8, offload=("experts", "vision"))
+    assert c.config.option("cpu_offload_params") == ["experts", "visual"]
+
+
+def test_throughput_mode_past_four_sequences():
+    assert best(concurrency=4).config.option("performance_mode") is None
+    assert best(concurrency=8, kv_reserve=2).config.option("performance_mode") == "throughput"
+
+
+def test_an_estimate_that_rejects_still_says_by_how_much():
+    c = best(facts=facts(weights=20.0))
+    assert not c.fits and any("over the slot's budget" in n for n in c.notes)
+
+
+def test_the_whole_box_renders_across_every_card():
+    c = best(slot=whole_box(TWO))
+    assert c.config.option("tensor_parallel_size") == 2
+    assert c.estimate.budget == 32 * GiB
+
+
+# -- over the API ----------------------------------------------------------------------------
+
+@pytest.fixture
+async def client(tmp_path, monkeypatch):
+    import textwrap
+
+    from vllm_untwisted.api import create_app
+    from vllm_untwisted.catalogue import load_shipped
+    from vllm_untwisted.engine import Supervisor
+    from vllm_untwisted.manager import Manager
+    from vllm_untwisted.store import Store
+
+    async def fake_gather(store, repo, revision, launcher, degrees=(), plugin=None,
+                          refresh=False):
+        return facts(weights=6.0)
+    monkeypatch.setattr(F, "gather", fake_gather)
+
+    async def no_probe(launcher, **kw):
+        return {}
+    from vllm_untwisted import fingerprint
+    monkeypatch.setattr(fingerprint, "software", no_probe)
+
+    store = Store(tmp_path / "s.db")
+    path = tmp_path / "models.yaml"
+    path.write_text(textwrap.dedent("""\
+        models:
+        - model: 'Org/M'
+          tool_parser: qwen3_coder
+          quants:
+          - name: 'EXL3'
+            repo: 'org/m-exl3'
+            revisions: '.*bpw'
+        """))
+    load_shipped(store, path)
+    store.add_slot("card0", [0], 15.5)
+    store.add_intent("Coder", "coder", model="Org/M",
+                     requirements=Requirements(quant="EXL3", revision="4.0bpw", tools=True))
+    app = create_app(store, Manager(store, lambda: Supervisor(), fingerprint={},
+                                    reap_orphans=False, gpus=TWO))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                 base_url="http://t") as c:
+        yield c, store
+    store.close()
+
+
+async def test_render_over_the_api(client):
+    c, _ = client
+    [slot] = (await c.get("/api/intents/Coder/render")).json()
+    assert slot["slot"] == "card0" and slot["candidates"][0]["fits"]
+    assert "tool_call_parser: qwen3_coder" in slot["candidates"][0]["rendered"]
+
+
+async def test_a_saved_render_is_a_derived_configuration_and_can_be_linked(client):
+    c, store = client
+    r = await c.post("/api/intents/Coder/render", json={"slot": "card0", "name": "coder-1",
+                                                         "link": True})
+    assert r.status_code == 201, r.text
+    saved = store.get("coder-1")
+    assert (saved.origin, saved.derived_by) == ("derived", "render")
+    assert store.get_intent("Coder").configuration_id == saved.id
