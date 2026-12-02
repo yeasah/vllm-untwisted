@@ -205,13 +205,14 @@ class IntentOut(BaseModel):
     #: Each as {"id", "mode", "as"}: the catalogue mode and what clients send for it.
     modes: list[dict] = Field(default_factory=list)
     requirements: dict | None = None
+    #: What it runs, and where: each fitted slot with its configuration, or the one linked
+    #: by hand (slot None: wherever it fits), which overrides its fits.
+    runs: list[dict] = Field(default_factory=list)
 
 
 class FitIn(BaseModel):
     #: One slot, by name or id; every slot if left out.
     slot: str | None = None
-    #: Make what is found the intent's configuration even if it runs another by hand.
-    link: bool = False
     #: Try at most this many candidates a slot.
     limit: int | None = None
 

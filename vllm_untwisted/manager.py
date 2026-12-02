@@ -50,6 +50,20 @@ STOPPED = "stopped"
 LIVE = (EngineState.STARTING, EngineState.READY, EngineState.STOPPING)
 
 
+class Unfitted(Exception):
+    """An intent has nothing it can run: no configuration of its own, and no fit that still
+    holds. Not retryable -- someone has to fit it first, and the message says so."""
+
+
+@dataclass(frozen=True, slots=True)
+class Runnable:
+    """A configuration an intent can run, and where: a fitted slot, or -- for one linked by
+    hand -- any slot that takes it."""
+    entry: ConfigEntry
+    #: The slot it was fitted to; None for anywhere it fits.
+    slot_id: str | None
+
+
 class NoRoom(Exception):
     """No slot can take this configuration without stopping something, or at all."""
 
@@ -164,6 +178,87 @@ class Manager:
     def options(self, config: EngineConfig) -> list[placement.Option]:
         return placement.options(placement.need(config), self.slots(),
                                  [e.slot for e in self.live()], self.gpus)
+
+    def runnables(self, intent: Intent) -> list[Runnable]:
+        """What an intent can run, and where (`docs/design.md`, "Fitting, decomposed", step
+        5). A configuration linked by hand overrides its fits and runs wherever it fits;
+        otherwise each slot with a fit that still holds runs what was found there. A link
+        to one of the intent's own fits is not an override -- it is what fitting did before
+        intents ran their fits."""
+        from vllm_untwisted import fit
+
+        fits = self.store.fits(intent.id)
+        own = {f.config_id for f in fits if f.config_id}
+        if intent.configuration_id is not None and intent.configuration_id not in own:
+            entry = self.store.get(intent.configuration_id)
+            return [Runnable(entry, None)] if entry is not None else []
+        slots = {s.id: s for s in self.slots()}
+        out = []
+        for f in fits:
+            slot = slots.get(f.slot_id)
+            if f.config_id is None or slot is None or fit.stale(f, intent, slot):
+                continue
+            entry = self.store.get(f.config_id)
+            if entry is not None:
+                out.append(Runnable(entry, f.slot_id))
+        return out
+
+    def intent_options(self, intent: Intent) -> list[tuple[placement.Option, ConfigEntry]]:
+        """Every slot an intent could run in, with what would have to stop -- ordered as
+        `placement.options` orders them. Raises `Unfitted` if it can run nothing at all."""
+        runnable = self.runnables(intent)
+        if not runnable:
+            raise Unfitted(self._unfitted(intent))
+        occupied = [e.slot for e in self.live()]
+        found = []
+        for r in runnable:
+            slots = self.slots() if r.slot_id is None else \
+                [s for s in self.slots() if s.id == r.slot_id]
+            for option in placement.options(placement.need(r.entry.config), slots,
+                                            occupied, self.gpus):
+                found.append((option, r.entry))
+        return sorted(found, key=lambda p: (len(p[0].displaced), len(p[0].slot.gpus),
+                                            p[0].slot.vram_gib))
+
+    def reserve_intent(self, intent: Intent, *, slot: str | None = None) -> Engine:
+        """Claim a free slot for an intent, with the configuration that runs there. Never
+        displaces anything; `NoRoom` carries what would fit if something stopped."""
+        opts = self.intent_options(intent)
+        if slot is not None:
+            chosen = self.store.get_slot(slot)
+            if chosen is None:
+                raise KeyError(f"no slot {slot!r}")
+            opts = [p for p in opts if p[0].slot.id == chosen.id]
+            if not opts:
+                raise NoRoom(f"{intent.name!r} has no fit for slot {chosen.name!r}")
+        free = [p for p in opts if p[0].free]
+        if not free:
+            if not opts:
+                raise NoRoom(f"{intent.name!r} fits no slot this box has")
+            busy = sorted({self._name_in(s) for o, _ in opts for s in o.displaced})
+            raise NoRoom(f"every slot {intent.name!r} can run in is in use (by "
+                         f"{', '.join(busy)})", [o for o, _ in opts])
+        option, entry = free[0]
+        return self.reserve(entry.id, slot=option.slot.id or None, intent=intent)
+
+    def _unfitted(self, intent: Intent) -> str:
+        from vllm_untwisted import fit
+
+        fits = [f for f in self.store.fits(intent.id) if f.config_id]
+        slots = {s.id: s for s in self.slots()}
+        why = sorted({r for f in fits
+                      for r in (fit.stale(f, intent, slots.get(f.slot_id))
+                                if f.slot_id in slots else ["its slot is gone"])})
+        if why:
+            return (f"{intent.handle!r} has fits, but none holds now ({'; '.join(why)}): "
+                    f"refit it (untwisted fit {intent.name!r})")
+        tried = [(f.doc.get("slot") or {}).get("name", f.slot_id)
+                 for f in self.store.fits(intent.id) if f.config_id is None]
+        if tried:
+            return (f"nothing {intent.handle!r} needs fits {', '.join(tried)}, as fitted: "
+                    f"it needs less, or a larger slot")
+        return (f"{intent.handle!r} has no configuration to run yet: fit it first "
+                f"(untwisted fit {intent.name!r})")
 
     def engine_for(self, intent: Intent) -> Engine | None:
         for engine in self.live():

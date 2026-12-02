@@ -260,8 +260,8 @@ class Intent:
     name: str
     #: What a client sends as its model. Owned here, never derived from the name.
     handle: str
-    #: The configuration it runs, if one is linked by hand -- an override of rendering, and
-    #: until an intent is fitted, the only way it can run.
+    #: A configuration linked by hand, which it runs instead of its fits, wherever it fits
+    #: (`Manager.runnables`). None to run its fits.
     configuration_id: str | None
     description: str | None
     #: Minutes of no requests before the engine is stopped; None for the box default,

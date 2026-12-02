@@ -206,15 +206,15 @@ def _publish_attempt(publish, intent: Intent, slot: Slot, attempt: Attempt, of: 
 
 
 def keep(store: Store, intent: Intent, result: SlotResult, *,
-         software: dict[str, str] | None, link: bool = False) -> bool:
-    """Record what a measured slot found, replacing an earlier fit of it; returns whether
-    the intent now runs the configuration found.
+         software: dict[str, str] | None) -> None:
+    """Record what a measured slot found, replacing an earlier fit of it. The intent runs
+    it there from now on (`Manager.runnables`), unless it runs a configuration of its own.
 
-    The configuration an earlier fit found is replaced by this one -- intents that ran it
-    run the new one -- unless nothing holds now, when it is kept for any intent that still
-    runs it, since a hand-made choice to keep running it is not this function's to undo.
-    Until intents run their fits (step 5), an intent with no configuration, or running the
-    one this replaces, is linked to what was found; `link` links it regardless.
+    The configuration an earlier fit found is replaced by this one -- another intent linked
+    to it by hand runs the new one -- unless nothing holds now, when it is kept for any
+    intent still linked to it, since a hand-made choice is not this function's to undo.
+    This intent's own link to one of its fits is undone: it is what fitting did before
+    intents ran their fits, and now only hides the rest of them.
     """
     if not result.measured:
         raise ValueError(f"{result.slot.name} was not measured: {result.interrupted}")
@@ -223,7 +223,9 @@ def keep(store: Store, intent: Intent, result: SlotResult, *,
     old_cid = old.config_id if old else None
     if old_cid is not None and store.get(old_cid) is None:
         old_cid = None
-    current = store.get_intent(intent.id)
+    own = {f.config_id for f in store.fits(intent.id) if f.config_id}
+    if store.get_intent(intent.id).configuration_id in own:
+        store.update_intent(intent.id, clear_configuration=True)
     if result.config_id is not None:
         winner = result.config_id
         if old_cid is not None:
@@ -252,12 +254,6 @@ def keep(store: Store, intent: Intent, result: SlotResult, *,
         "attempts": [a.to_doc() for a in result.attempts],
         "software": software or {},
     })
-    if result.config_id is None:
-        return False
-    if link or current.configuration_id in (None, old_cid):
-        store.update_intent(intent.id, configuration=result.config_id)
-        return True
-    return False
 
 
 def stale(fit, intent: Intent, slot: Slot | None) -> list[str]:

@@ -43,7 +43,7 @@ from starlette.types import Receive, Scope, Send
 
 from vllm_untwisted import modes, placement
 from vllm_untwisted.engine import EngineState
-from vllm_untwisted.manager import Engine, Manager
+from vllm_untwisted.manager import Engine, Manager, Unfitted
 from vllm_untwisted.store import CatalogueEntry, Intent
 
 log = logging.getLogger(__name__)
@@ -188,16 +188,17 @@ class Router:
         return JSONResponse({"object": "list", "data": data})
 
     def _context_of(self, intent: Intent) -> int | None:
-        """An intent's context length: its engine's, while one runs; otherwise what its
-        configuration pins, or failing that -- `auto` -- what the last start resolved it to.
-        A harness reading this may well do so while nothing is running."""
+        """An intent's context length: its engine's, while one runs; otherwise what what it
+        would run pins, or failing that -- `auto` -- what the last start resolved it to. A
+        harness reading this may well do so while nothing is running. Fitted slots all pin
+        the intent's context, so any of them answers."""
         engine = self.manager.engine_for(intent)
         if engine is not None and engine.max_model_len:
             return engine.max_model_len
-        entry = (self.store.get(intent.configuration_id)
-                 if intent.configuration_id else None)
-        if entry is None:
+        runnable = self.manager.runnables(intent)
+        if not runnable:
             return None
+        entry = runnable[0].entry
         pinned = entry.config.option("max_model_len")
         if isinstance(pinned, int):
             return pinned
@@ -339,20 +340,22 @@ class Router:
             return openai_error(503, f"{intent.handle!r} is not running, and starting on "
                                 "demand is off", type_="server_error",
                                 code="engine_unavailable")
-        entry = (self.store.get(intent.configuration_id)
-                 if intent.configuration_id else None)
-        if entry is None:
+        try:
+            # Each slot it can run in, with the configuration that runs there: fitted
+            # slots, or anywhere a hand-linked configuration fits.
+            pairs = self.manager.intent_options(intent)
+        except Unfitted as exc:
             # Not retryable: something has to be done first, and the message says what.
-            return openai_error(503, f"{intent.handle!r} has requirements but no "
-                                f"configuration to run yet: fit it first (untwisted fit "
-                                f"{intent.name!r})", type_="server_error",
-                                code="intent_unfitted")
-        opts = self.manager.options(entry.config)
-        if not opts:
-            why = "; ".join(placement.reasons(placement.need(entry.config),
-                                              self.manager.slots(), self.manager.gpus))
-            return openai_error(503, f"{intent.handle!r} fits no slot: {why}",
+            return openai_error(503, str(exc), type_="server_error", code="intent_unfitted")
+        if not pairs:
+            runnable = self.manager.runnables(intent)
+            why = "; ".join(r for x in runnable for r in placement.reasons(
+                placement.need(x.entry.config), self.manager.slots(), self.manager.gpus))
+            return openai_error(503, f"{intent.handle!r} fits no slot this box has"
+                                + (f": {why}" if why else ""),
                                 type_="server_error", code="engine_unfit")
+        opts = [o for o, _ in pairs]
+        config_in = {o.slot.id: entry for o, entry in pairs}
         chosen = next((o for o in opts if o.free), None)
         if chosen is None:
             threshold = float(settings["switch_idle_minutes"]) * 60
@@ -378,7 +381,8 @@ class Router:
                     f"idle long enough to switch; {when}", "engine_busy", wait)
             for holder in self._holders(chosen):
                 await self._stop(holder.id)
-        engine = self.manager.reserve(entry.id, slot=chosen.slot.id or None, intent=intent)
+        engine = self.manager.reserve(config_in[chosen.slot.id].id,
+                                      slot=chosen.slot.id or None, intent=intent)
         self._start(engine)
         return engine
 

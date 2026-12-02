@@ -1394,7 +1394,7 @@ cards to itself leaves the default -- read from the definitions (`placement.util
    quant without one), the reserve between one context and one per sequence, offload and
    image size consistent with what is wanted. An intent needs requirements or a
    configuration or both; one with requirements alone is listed to clients and refused with
-   a non-retryable 503 that says to fit it. `untwisted revisions MODEL QUANT` lists what a
+   a non-retryable 503 that says to fit it, until it has been (step 5). `untwisted revisions MODEL QUANT` lists what a
    quant can be: the repository's branches as the hub has them now, through its pattern,
    and which are downloaded -- weights present, not merely a ref, which reading one config
    file also leaves.
@@ -1439,8 +1439,7 @@ cards to itself leaves the default -- read from the definitions (`placement.util
    intent and slot: requirements, slot budget, software, what was measured). A fit that
    finds nothing is kept as a finding; one interrupted -- the slot in use, the fit cancelled
    -- is not. A refit replaces the configuration the last one found, and intents that ran it
-   run the new one. Until step 5, an intent with no configuration is linked to what was
-   found; one running a configuration by hand keeps it unless `--link`. A fit is stale when
+   run the new one. A fit is stale when
    its intent's requirements or its slot's budget change; software is fingerprinted and left
    to the system-knowledge layer to judge.
 
@@ -1456,6 +1455,20 @@ cards to itself leaves the default -- read from the definitions (`placement.util
    vLLM says what would have fitted.
 5. **Intents run their renders**: one certified configuration per slot budget, and placement
    offers an intent only the slots it has a fit for.
+   *Built 2026-12-02* (`Manager.runnables`, `intent_options`, `reserve_intent`). An intent
+   runs, in each slot it has a fit for that still holds, the configuration found there --
+   and nowhere else, however free another slot is. A configuration linked by hand is an
+   override: it runs instead of the fits, wherever it fits. A request for an intent whose
+   fitted slots are all in use is the same answer as before -- a retryable 429 saying when
+   the holder will have been idle long enough to switch -- and nothing holds its place:
+   whoever asks once the slot can switch, gets it. An intent with no fit that holds is a
+   non-retryable 503 that says which of three it is: never fitted, fitted and found
+   nothing, or fitted and since gone stale (and what changed). `/v1/models` gives a fitted
+   intent's context before anything has run. Fitting no longer links anything: a store in
+   which an earlier fit linked what it found reads that link as running its fits, and the
+   next fit of the intent clears it. Checked on real vLLM with the store from the first fit,
+   link and all: a request for the intent started its fitted configuration on its card and
+   was answered, 50 s from cold.
 
 The expert cache's startup lines are harvested already (`logscan.EXPERTS`): it is on
 whenever experts are offloaded, and its placement line gives each tier's GiB and share of all

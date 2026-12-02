@@ -134,6 +134,13 @@ async def run_fit(c, app, **body):
     return events
 
 
+def runs(app, store):
+    """What the intent runs, and in which slot -- None for wherever it fits."""
+    slots = {s.id: s.name for s in store.slots()}
+    return sorted((r.entry.name, slots.get(r.slot_id) if r.slot_id else None)
+                  for r in app.state.manager.runnables(store.get_intent("Coder")))
+
+
 def attempts(events):
     return [(e.data["kv_cache_dtype"], e.data["outcome"]) for e in events
             if e.type == "fit.attempt" and e.data["outcome"] != "starting"]
@@ -149,8 +156,9 @@ async def test_the_first_candidate_that_holds_is_kept_and_run(box):
     assert (kept.origin, kept.derived_by) == ("derived", "fit")
     assert kept.config.option("kv_cache_dtype") == "fp8"
     assert kept.config.launcher == (sys.executable, FAKE)
-    # The intent had no configuration, so it runs what was found.
-    assert store.get_intent("Coder").configuration_id == kept.id
+    # The intent runs it, there and only there; nothing is linked to do so.
+    assert runs(app, store) == [("Coder @ card0", "card0")]
+    assert store.get_intent("Coder").configuration_id is None
     # The losers' configurations are not kept; their attempts are.
     assert [e.name for e in store.list()] == ["Coder @ card0"]
     [f] = (await c.get("/api/intents/Coder/fits")).json()
@@ -178,7 +186,7 @@ async def test_nothing_fitting_is_kept_as_a_finding(box, monkeypatch):
     assert [o for _, o in attempts(events)] == ["short"] * 4
     [f] = (await c.get("/api/intents/Coder/fits")).json()
     assert f["config"] is None and f["measured"] is None and len(f["attempts"]) == 4
-    assert store.list() == [] and store.get_intent("Coder").configuration_id is None
+    assert store.list() == [] and runs(app, store) == []
     assert events[-1].data["fitted"] == []
 
 
@@ -192,19 +200,31 @@ async def test_a_refit_replaces_what_the_last_one_found(box, monkeypatch):
     kept = store.get("Coder @ card0")
     assert kept.id != first and store.get(first) is None
     assert kept.config.option("kv_cache_dtype") is None
-    assert store.get_intent("Coder").configuration_id == kept.id
+    assert runs(app, store) == [("Coder @ card0", "card0")]
 
 
-async def test_a_hand_linked_configuration_is_not_replaced_unless_asked(box):
+async def test_a_configuration_linked_by_hand_overrides_the_fits(box):
     from vllm_untwisted.engine import EngineConfig
     c, store, app = box
     mine = store.add(EngineConfig(name="mine", options={"model": "x"}))
     store.update_intent("Coder", configuration=mine)
     events = await run_fit(c, app, slot="card0")
     assert store.get_intent("Coder").configuration_id == mine
-    assert [e.data.get("linked") for e in events if e.type == "fit.slot"] == [False]
-    await run_fit(c, app, slot="card0", link=True)
-    assert store.get_intent("Coder").configuration_id == store.get("Coder @ card0").id
+    assert runs(app, store) == [("mine", None)]
+    assert [e.data["overridden_by"] for e in events if e.type == "fit.slot"] == ["mine"]
+    store.update_intent("Coder", clear_configuration=True)
+    assert runs(app, store) == [("Coder @ card0", "card0")]
+
+
+async def test_a_link_fitting_made_before_intents_ran_their_fits_is_not_an_override(box):
+    """Before step 5 a fit linked what it found; a store from then still has the link.
+    It reads as running the fits, and the next fit clears it."""
+    c, store, app = box
+    await run_fit(c, app, slot="card0")
+    store.update_intent("Coder", configuration=store.get("Coder @ card0").id)
+    await run_fit(c, app, slot="card1")
+    assert runs(app, store) == [("Coder @ card0", "card0"), ("Coder @ card1", "card1")]
+    assert store.get_intent("Coder").configuration_id is None
 
 
 async def test_every_slot_is_fitted_when_none_is_named(box):

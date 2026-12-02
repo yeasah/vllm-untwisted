@@ -53,7 +53,7 @@ from vllm_untwisted.api.models import (
     StartIn,
 )
 from vllm_untwisted.engine import EngineConfig, EngineState, Supervisor
-from vllm_untwisted.manager import Engine, Manager, NoRoom, Started
+from vllm_untwisted.manager import Engine, Manager, NoRoom, Started, Unfitted
 from vllm_untwisted.store import ConfigEntry, Store
 from vllm_untwisted.store.db import RunRecord
 from dataclasses import asdict
@@ -384,7 +384,12 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
                    if intent.model_id else None),
             modes=[_mode_out(app.state.store.get_entry(link.mode_id), link)
                    for link in intent.modes],
-            requirements=_requirements_out(app.state.store, intent.requirements))
+            requirements=_requirements_out(app.state.store, intent.requirements),
+            runs=[{"slot": next((s.name for s in app.state.manager.slots()
+                                 if s.id == r.slot_id), None),
+                   "configuration": r.entry.name, "configuration_id": r.entry.id,
+                   "fitted": r.slot_id is not None}
+                  for r in app.state.manager.runnables(intent)])
 
     def _or_404(thing, kind: str, ref: str):
         if thing is None:
@@ -601,15 +606,18 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
                                 detail=result.interrupted)
                     continue
                 software = _software_of(result)
-                linked = fit.keep(app.state.store, intent, result, software=software,
-                                  link=body.link)
+                fit.keep(app.state.store, intent, result, software=software)
+                # Whether the intent will run what was found, or a configuration of its
+                # own that overrides its fits.
+                own = app.state.manager.runnables(app.state.store.get_intent(intent.id))
+                overridden = next((r.entry.name for r in own if r.slot_id is None), None)
                 kept = app.state.store.get(result.config_id) if result.config_id else None
                 if kept is not None:
                     found.append(kept.name)
                 bus.publish("fit.slot", intent=intent.id, name=intent.name,
                             slot=slot.name, outcome=fit.FITS if kept else "nothing fits",
                             config=kept.name if kept else None,
-                            config_id=kept.id if kept else None, linked=linked,
+                            config_id=kept.id if kept else None, overridden_by=overridden,
                             detail="; ".join(f"#{a.n} {a.kv_cache_dtype}: {a.outcome}"
                                              for a in result.attempts))
         except asyncio.CancelledError:
@@ -754,14 +762,13 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
                 raise HTTPException(404, f"no intent {body.intent!r}")
             if manager.engine_for(intent) is not None:
                 raise HTTPException(409, f"{intent.handle!r} is already running")
-            if intent.configuration_id is None:
-                raise HTTPException(409, f"{intent.name!r} has no configuration to run yet;"
-                                    f" fit it first")
-            ref = intent.configuration_id
-        if ref is None:
+        elif ref is None:
             raise HTTPException(422, "name a configuration (ref) or an intent")
         try:
-            engine = manager.reserve(ref, slot=body.slot, intent=intent)
+            engine = (manager.reserve_intent(intent, slot=body.slot) if intent is not None
+                      else manager.reserve(ref, slot=body.slot))
+        except Unfitted as exc:
+            raise HTTPException(409, str(exc)) from exc
         except KeyError as exc:
             raise HTTPException(404, str(exc)) from exc
         except NoRoom as exc:

@@ -129,7 +129,10 @@ async def cmd_intent(client: httpx.AsyncClient, args) -> int:
         r = await client.get("/api/intents")
         if r.status_code < 400:
             for i in r.json():
-                runs = i["configuration"] or "(not fitted)"
+                runs = ", ".join(
+                    f"{r['configuration']} in {r['slot']}" if r["fitted"]
+                    else f"{r['configuration']} (by hand)" for r in i.get("runs") or []
+                ) or ("(not fitted)" if i.get("requirements") else "(nothing to run)")
                 print(f"{i['handle']:<24} {i['name']:<36} -> {runs}")
                 if req := i.get("requirements"):
                     wants = [o for o in ("tools", "reasoning", "vision") if req[o]]
@@ -259,8 +262,7 @@ async def _watch_fit(client: httpx.AsyncClient, args) -> int:
             if line.startswith(": connected"):
                 break
         r = await client.post(f"/api/intents/{args.intent}/fit", timeout=180.0,
-                              json={"slot": args.slot, "link": args.link,
-                                    "limit": args.limit})
+                              json={"slot": args.slot, "limit": args.limit})
         if r.status_code >= 400:
             return _fail(r)
         started = r.json()
@@ -296,7 +298,9 @@ async def _watch_fit(client: httpx.AsyncClient, args) -> int:
             elif event == "fit.slot":
                 if data["outcome"] == "fits":
                     print(f"{data['slot']}: kept {data['config']}"
-                          + ("  (the intent runs it)" if data.get("linked") else ""))
+                          + (f"  (but the intent runs {data['overridden_by']!r}, linked by "
+                             f"hand, until that is cleared)" if data.get("overridden_by")
+                             else ""))
                 else:
                     print(f"{data['slot']}: {data['outcome']}"
                           + (f" -- {data['detail']}" if data.get("detail") else ""))
@@ -809,8 +813,6 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("fit", help="fit an intent to its slots by starting candidates (tier 2)")
     p.add_argument("intent")
     p.add_argument("--slot", help="one slot rather than every one")
-    p.add_argument("--link", action="store_true",
-                   help="the intent runs what is found, even if it runs another by hand")
     p.add_argument("--limit", type=int, help="try at most this many candidates a slot")
     p.add_argument("--show", action="store_true", help="what earlier fits found")
     p.set_defaults(func=cmd_fit)
