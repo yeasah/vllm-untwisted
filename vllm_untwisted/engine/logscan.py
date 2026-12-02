@@ -13,8 +13,8 @@ KV cache it got, and how long each phase took. Harvesting those makes every laun
 tier-2 measurement instead of only a launch.
 
 Patterns carry their provenance. Most are now `attested` against a real capture
-(Qwen3.8-27B EXL3 3.00bpw, turboquant KV, fork v0.28.0, 2026-09-07) kept as
-`tests/data/`. vLLM's log text is not an API, so `python -m vllm_untwisted.calibrate <log>`
+(Qwen3.8-27B EXL3 3.00bpw, turboquant KV, fork v0.28.0, 2026-09-07; and the fork's 0.34
+with its extensible KV cache, 2026-12-02) kept as `tests/data/`. vLLM's log text is not an API, so `python -m vllm_untwisted.calibrate <log>`
 re-checks the table against any capture and reports what stopped matching.
 """
 
@@ -80,6 +80,18 @@ FACTS: tuple[Pattern, ...] = (
     # KV capacity, which makes a reported concurrency of 1.00x a tautology.
     _p("auto_fit_from auto_fit_to",
        r"Auto-fit max_model_len: reduced from (\d+) to (\d+)"),
+    # 0.34 settles the length after warmup and says what it settled on either way.
+    _p("auto_fit_len", r"Auto-fit max_model_len: using max_model_len=(\d+)"),
+    # 0.34's extensible KV cache: the profile run gives a first figure, then the cache is
+    # re-sized from what is free *after* graph capture and warmup, keeping back what warmup
+    # showed transients actually take. These are the numbers the final cache came from;
+    # `available_kv_cache_gib` above is only the profile run's.
+    _p("warmup_free_gib kv_committed_gib transient_kept_gib warmup_peak_gib",
+       r"Memory after warmup: ([\d.]+)\s*GiB free, ([\d.]+)\s*GiB committed to the KV "
+       r"cache, ([\d.]+)\s*GiB kept for transient activations \(([\d.]+)\s*GiB allocated "
+       r"at peak"),
+    _p("kv_extended_blocks kv_extended_gib",
+       r"Extended KV cache to (\d+) blocks \(([\d.]+)\s*GiB\)"),
     # Hybrid models force a large attention block so the mamba page size matches. This
     # is the floor on granularity for anything that works in blocks.
     _p("attention_block_size", r"Setting attention block size to (\d+)\s*tokens"),
@@ -97,8 +109,9 @@ FACTS: tuple[Pattern, ...] = (
     _p("profiling_warmup_seconds", r"Initial profiling/warmup run took ([\d.]+)\s*s"),
     _p("graph_compile_seconds",
        r"Compiling a graph for compile range \([^)]*\) takes ([\d.]+)\s*s"),
+    # Without the compilation figure when nothing compiled.
     _p("init_engine_seconds compilation_seconds",
-       r"init engine .*?took ([\d.]+)\s*s \(compilation: ([\d.]+)\s*s\)"),
+       r"init engine .*?took ([\d.]+)\s*s(?: \(compilation: ([\d.]+)\s*s\))?"),
     _p("graph_capture_seconds graph_capture_gib",
        r"Graph capturing finished in (\d+)\s*secs, took ([\d.]+)\s*GiB"),
     _p("checkpoint_gib", r"Checkpoint size:\s*([\d.]+)\s*GiB"),
@@ -109,6 +122,10 @@ FACTS: tuple[Pattern, ...] = (
 #: compilation -- see docs/design.md. A start that *populates* the cache also collects
 #: AOT artifacts during the warmup run and profiles a larger transient.
 FLAGS: tuple[Pattern, ...] = (
+    # Nothing compiles: the configuration turned it off, or the model does not support it
+    # (0.34's breakable CUDA graphs turn it off for Qwen3.5-family models by default).
+    _p("compile_off", r"(`torch\.compile` is turned on, but the model|"
+       r"'mode': <CompilationMode\.NONE)"),
     _p("compile_cache_disabled", r"(vLLM's torch\.compile cache is disabled)"),
     _p("compile_cache_populating", r"Using cache directory: (\S+) for vLLM's torch\.compile"),
     _p("compile_cache_hit", r"Directly load AOT compilation from path (\S+)"),
@@ -144,15 +161,17 @@ class LogScanner:
 
     @property
     def compile_state(self) -> str:
-        """`hit`, `populating`, `disabled`, or `unknown`.
+        """`off`, `hit`, `populating`, `disabled`, or `unknown`.
 
         Reported rather than judged. A populating start is known to profile a larger
         transient, but `disabled` is **not** therefore safe: a disabled start on a box
         where torch's own caches were also cold profiled the same inflated value. What
         the state cannot tell us is how much compiling happened below vLLM, so this
         identifies the one case we can name and leaves the rest to the measurement
-        protocol.
+        protocol. `off` is the one state with nothing to contaminate the profile.
         """
+        if "compile_off" in self.facts:
+            return "off"
         if "compile_cache_hit" in self.facts:
             return "hit"
         if "compile_cache_populating" in self.facts:
@@ -167,7 +186,8 @@ class LogScanner:
                 continue  # first occurrence wins; a restart makes a new scanner
             if m := pat.regex.search(line):
                 for key, value in zip(pat.keys, m.groups(), strict=False):
-                    self.facts[key] = value
+                    if value is not None:
+                        self.facts[key] = value
         if self.failure_kind is None:
             for pat, kind in FAILURES:
                 if pat.regex.search(line):

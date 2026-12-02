@@ -76,10 +76,10 @@ def test_auto_fit_is_visible_so_the_tautology_can_be_detected():
     assert (f["auto_fit_from"], f["auto_fit_to"]) == ("262144", "172032")
 
 
-def test_every_pattern_fires_across_the_three_compile_states():
+def test_every_pattern_fires_across_the_compile_states():
     """No single capture can fire every pattern -- the states are mutually exclusive and
-    vLLM reports different lines in each -- so coverage is checked against their union.
-    A pattern matching none of the three has stopped working."""
+    vLLM reports different lines in each, and two vLLM versions are kept -- so coverage is
+    checked against their union. A pattern matching none of them has stopped working."""
     seen: set[str] = set()
     states = set()
     for path in sorted(CAPTURE.parent.glob("vllm-start-*.log")):
@@ -90,7 +90,7 @@ def test_every_pattern_fires_across_the_three_compile_states():
         seen |= set(s.facts)
         states.add(s.compile_state)
 
-    assert states == {"hit", "populating", "disabled"}, states
+    assert states == {"off", "hit", "populating", "disabled"}, states
     unmatched = [p.keys for p in (*FACTS, *FLAGS) if not any(k in seen for k in p.keys)]
     assert not unmatched, f"patterns stopped matching a real log: {unmatched}"
 
@@ -162,3 +162,46 @@ def test_the_two_captures_disagree_about_capacity():
     # Same card, same weights: the difference is not the configuration.
     assert early["memory_total_gib"] == late["memory_total_gib"]
     assert early["weights_gib"] == late["weights_gib"]
+
+
+def scan_file(name: str) -> LogScanner:
+    s = LogScanner()
+    with (CAPTURE.parent / name).open() as fh:
+        for line in fh:
+            s.feed(line)
+    return s
+
+
+def test_a_model_that_does_not_compile_is_reported_as_off():
+    # The same Qwen3.8 configuration as the 0.28 captures: in 0.34 it does not compile at
+    # all, so it has nothing to contaminate its profile with.
+    s = scan_file("vllm-start-0.34-uncompiled.log")
+    assert s.compile_state == "off"
+    assert s.facts["init_engine_seconds"] == "26.67"
+    assert "compilation_seconds" not in s.facts
+    assert scan("INFO ... compilation_config={'mode': <CompilationMode.NONE: 0>, "
+                "'debug_dump_path': None}").compile_state == "off"
+
+
+def test_the_extensible_cache_is_sized_after_warmup():
+    """In 0.34 the profile run's figure is a first guess; the cache is re-sized from what
+    is free after graph capture and warmup. Both are kept, and the final one is what the
+    token count comes from."""
+    f = scan_file("vllm-start-0.34-uncompiled.log").facts
+    assert f["available_kv_cache_gib"] == "5.47"          # the profile run's figure
+    assert f["kv_extended_gib"] == "4.75"                 # what it was extended to
+    assert f["transient_kept_gib"] == "0.45" and f["warmup_peak_gib"] == "0.34"
+    assert f["auto_fit_len"] == "262144"
+
+
+def test_compiling_still_costs_a_cold_start_a_little_cache():
+    """The 0.28 contamination, re-measured on 0.34 (2026-12-02): a start that compiles
+    still keeps back more for transients than one that loads its compilation, but the
+    re-sizing after warmup leaves it under 1% of the cache rather than 14%. Cold is the
+    smaller, so a fit measured cold stays true warm."""
+    cold = scan_file("vllm-start-0.34-populating.log")
+    warm = scan_file("vllm-start-0.34-hit.log")
+    assert (cold.compile_state, warm.compile_state) == ("populating", "hit")
+    assert float(cold.facts["warmup_peak_gib"]) > float(warm.facts["warmup_peak_gib"])
+    c, w = (int(x.facts["kv_cache_size_tokens"].replace(",", "")) for x in (cold, warm))
+    assert c < w and (w - c) / w < 0.01

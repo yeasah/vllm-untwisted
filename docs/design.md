@@ -124,9 +124,26 @@ small one.
 
 ### The profiling run is contaminated by compilation, and it sizes the KV cache
 
-> **Reported fixed in vLLM 0.34** (2026-12-01), alongside its extensible KV cache.
-> Unverified here: re-measure cold against warm on the current fork before the fit tiers
-> rely on either answer.
+> **Much reduced in vLLM 0.34, not gone** (re-measured 2026-12-02, fork 0.34.1.dev12).
+> The extensible KV cache re-sizes itself from what is free *after* graph capture and
+> warmup, so the profile run's figure is no longer final. Four interleaved cold/warm
+> starts (every cache fresh for cold), on one 16 GiB card:
+>
+> | configuration | compile state | warmup peak | KV cache | tokens |
+> |---|---|---|---|---|
+> | Qwen3.8-27B EXL3 3.00bpw, turboquant | off | 0.34 GiB | 4.75 GiB | 273,181 cold and warm |
+> | Qwen3-8B EXL3 4.0bpw, auto KV | populating (cold) | 0.31 GiB | 10.62 GiB | 224,960 |
+> | | hit (warm) | 0.19 GiB | 10.72 GiB | 226,880 |
+>
+> The configuration measured below **no longer compiles at all**: 0.34 turns breakable
+> CUDA graphs on for Qwen3.5-family architectures, which sets compilation off, and with
+> them forced off vLLM reports the model does not support `torch.compile`. So its cold and
+> warm starts are identical for want of anything to contaminate. A model that does compile
+> still gives a cold start less cache -- 0.85% here, against 14% in 0.28 -- and the
+> difference runs one way: **a fit measured cold stays true warm**, so no warm-up protocol
+> is needed before measuring, only the state recorded beside the number (`logscan`'s
+> `compile_state`, now with `off`). The 0.28 account follows for the mechanism; the
+> figures in it are history.
 
 vLLM profiles peak activation in the same process that has just compiled the model, and
 sizes the KV cache from what it measures. When substantial compilation lands in that
@@ -156,7 +173,7 @@ start after it**, silently, and `--max-model-len auto` resolves against the cont
 figure. Pinning `--kv-cache-memory` from that start freezes it permanently, since pinning
 also suppresses the profile run that would later have found the larger number.
 
-`logscan` reports `compile_state` (`hit` / `populating` / `disabled` / `unknown`) plus
+`logscan` reports `compile_state` (`off` / `hit` / `populating` / `disabled` / `unknown`) plus
 the compile and warmup timings, so a measurement can be labelled with the state it was
 taken in. It identifies the case it can name and does not pretend to detect the rest:
 nothing in vLLM's log says whether torch's own caches were warm.
@@ -1267,17 +1284,20 @@ The practical lesson from the capacity result is not mainly about caches, it is 
 **warmup should be applied wherever it can be**, and the measurement protocol should
 assume it has not been.
 
-- **Tier 2 does not trust a first start.** Discard it, measure the second, and require a
-  third to agree before a result is stored as certified rather than provisional. That
-  costs two extra process launches on a fresh box and nothing thereafter, which is cheap
-  against the alternative of storing a number that is 14% wrong and cannot be told apart
-  from a right one.
+- **Tier 2 trusts the start it measures, and records its compile state.** In 0.28 this
+  read: discard a first start, measure the second, have a third agree -- two extra launches
+  against storing a number 14% wrong. Since 0.34 (see the re-measurement above) a cold
+  start gets at most about 1% less cache than a warm one, and always less, never more. So
+  a fit measured on a start that compiled is conservative as it stands, one measured on a
+  cache hit is allowed only with that 1% to spare, and one with compilation `off` is
+  exact. One start, not three.
 - **The appliance warms on provisioning, not on first request.** A fresh container has
   neither vLLM's compile cache nor torch's inductor cache, so the first start of a model
   costs 74-81 s where later ones cost 24 s. That belongs to whoever set the appliance up,
   not to whoever first asks it a question.
 
-**And the two must match, or the measurement lies.** Capacity is fixed at engine start,
+**And the two must match, or the measurement lies** -- in 0.28 by 14%, in 0.34 by under 1%,
+which is the margin the rule above keeps. Capacity is fixed at engine start,
 so a fit certified against a warm start does not hold for a cold one -- the cold engine
 gets the smaller cache and the certified context is simply unavailable. Warming only for
 measurement would produce exactly the failure the tiers exist to prevent: a stored number
@@ -1401,8 +1421,9 @@ cards to itself leaves the default -- read from the definitions (`placement.util
 4. **Launch check (tier 2)**, run only when asked -- `untwisted fit INTENT [--slot]`, in the
    background, progress on the event stream -- since several engine starts is not something
    a client's request should set off. A candidate is started in its slot; the KV capacity
-   logscan already harvests is checked against the need; a cold first start is not trusted,
-   and a second that agrees certifies. The result is a derived configuration carrying the
+   logscan already harvests is checked against the need; one start decides, its compile
+   state recorded beside it, since in 0.34 a cold start costs a compiled model under 1% of
+   its cache ("The profiling run is contaminated", re-measured). The result is a derived configuration carrying the
    intent, the slot budget, the tier and the fingerprint.
 5. **Intents run their renders**: one certified configuration per slot budget, and placement
    offers an intent only the slots it has a fit for.

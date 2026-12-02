@@ -366,10 +366,10 @@ configuration with its provenance. Unblocks intents running renders instead of h
 configurations.
 
 **Candidate approach:** explicit only, in the background with progress on the event stream
--- several engine starts is not something a request should set off. Warm before measuring:
-a cold first start is discarded, a second measures, a third must agree before a result is
-certified rather than provisional. Re-verify first whether 0.34 fixed the compilation
-contamination of the profiler, since it decides how much of that protocol is still needed.
+-- several engine starts is not something a request should set off. One start measures:
+0.34 re-measured (2026-12-02), a cold start that compiles gets under 1% less cache than a
+warm one and never more, so a cold measurement is conservative and a cache-hit one needs
+that 1% spare. The compile state is recorded beside the result.
 See [docs/design.md](docs/design.md) ("Fitting, decomposed", "Warm before measuring").
 
 ## `fit-certify` -- Prove a config survives a full-context session
