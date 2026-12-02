@@ -153,6 +153,7 @@ class RequirementsIn(BaseModel):
     vision: bool = False
     max_pixels: int | None = None
     offload_gib: float = 0.0
+    max_slowdown: float = 0.10
     offload: list[str] = Field(default_factory=list)
 
 

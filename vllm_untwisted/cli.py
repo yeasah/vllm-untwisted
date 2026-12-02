@@ -108,7 +108,8 @@ def _requirements(args) -> dict | None:
            "kv_reserve": args.kv_reserve if args.kv_reserve is not None else 1.0,
            "tools": args.tools, "reasoning": args.reasoning, "vision": args.vision,
            "max_pixels": args.max_pixels, "offload_gib": args.offload_gib,
-           "offload": [f for f in (args.offload or "").split(",") if f]}
+           "offload": [f for f in (args.offload or "").split(",") if f],
+           "max_slowdown": args.max_slowdown / 100}
     return req
 
 
@@ -290,6 +291,15 @@ async def _watch_fit(client: httpx.AsyncClient, args) -> int:
                 took = (f" in {data['startup_seconds']:.0f}s"
                         if data.get("startup_seconds") else "")
                 print(f"{head}: {data['outcome']}{took} -- {data['detail']}")
+                decode = data.get("decode")
+                if decode:
+                    print(f"    decode: {decode['warm_ms']:.1f} ms a token warm "
+                          f"({decode['first_ms']:.1f} over the first half)"
+                          + (f", {decode['hit_pct']:.0f}% of routed experts from VRAM"
+                             if decode.get("hit_pct") is not None else "")
+                          + (f"; resident ~{data['resident_ms']:.1f} ms, so ~"
+                             f"{data['slowdown']:.0%} slower" if data.get("slowdown")
+                             is not None else ""))
                 experts = data.get("experts")
                 if experts:
                     print(f"    experts: VRAM {experts.get('experts_vram_pct')}%, host "
@@ -332,6 +342,9 @@ async def _show_fits(client: httpx.AsyncClient, intent: str) -> int:
         if m:
             print(f"    KV {m['kv_cache_dtype']}: {m['detail']}"
                   + (f"; compile {m['compile_state']}" if m.get("compile_state") else ""))
+            if m.get("slowdown") is not None:
+                print(f"    decode ~{m['slowdown']:.0%} slower than resident, estimated "
+                      f"({m['decode']['warm_ms']:.1f} ms a token measured)")
         for why in f["stale"]:
             print(f"    stale: {why}")
         if not m:
@@ -796,6 +809,9 @@ def build_parser() -> argparse.ArgumentParser:
     need.add_argument("--offload-gib", type=float, default=0.0, dest="offload_gib",
                       help="host RAM offloaded weights may take")
     need.add_argument("--offload", help="what may be offloaded: experts, vision")
+    need.add_argument("--max-slowdown", type=float, default=10.0, dest="max_slowdown",
+                      metavar="PCT", help="with experts offloaded: how much slower than "
+                      "fully resident decode may be, estimated (default 10)")
     p.set_defaults(func=cmd_intent)
 
     p = sub.add_parser("catalogue", help="what is known about base models")

@@ -169,6 +169,14 @@ CREATE TABLE IF NOT EXISTS fits (
     fitted_at  TEXT NOT NULL,
     PRIMARY KEY (intent_id, slot_id)
 );
+-- What has been measured about this box, by key -- `link:gpu0`, `disk:dev2065` -- as JSON:
+-- observed facts for the system-knowledge layer to come (docs/design.md, "System
+-- knowledge"), kept until re-measured.
+CREATE TABLE IF NOT EXISTS observations (
+    key         TEXT PRIMARY KEY,
+    value       TEXT NOT NULL,
+    observed_at TEXT NOT NULL
+);
 -- Box-wide policy, one JSON value per key.
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
@@ -967,6 +975,20 @@ class Store:
             " (SELECT config_id FROM fits WHERE config_id IS NOT NULL)").fetchall()
         used = {i.configuration_id for i in self.intents()}
         return [r["id"] for r in rows if r["id"] not in used]
+
+    # -- observations --------------------------------------------------------------
+
+    @_locked
+    def observe(self, key: str, value: dict) -> None:
+        self.db.execute("INSERT OR REPLACE INTO observations VALUES (?, ?, ?)",
+                        (key, json.dumps(value), _now()))
+        self.db.commit()
+
+    @_locked
+    def observation(self, key: str) -> dict | None:
+        row = self.db.execute("SELECT * FROM observations WHERE key = ?", (key,)).fetchone()
+        return None if row is None else {**json.loads(row["value"]),
+                                         "observed_at": row["observed_at"]}
 
     # -- settings ------------------------------------------------------------------
 

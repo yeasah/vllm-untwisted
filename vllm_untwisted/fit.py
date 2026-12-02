@@ -28,11 +28,19 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import math
+import re
+import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
+from pathlib import Path
 
+import httpx
+
+from vllm_untwisted import decode_cost as D
+from vllm_untwisted import facts as F
 from vllm_untwisted.engine import EngineConfig
 from vllm_untwisted.engine.state import FailureKind
 from vllm_untwisted.manager import Engine, NoRoom, Started
@@ -61,7 +69,22 @@ FAILED = "failed"
 EXPERT_FACTS = ("experts_vram_pct", "experts_host_pct", "experts_disk_pct",
                 "experts_vram_gib", "experts_host_gib", "experts_disk_gib",
                 "experts_pinned_gib", "experts_spare_gib", "experts_idle_gib",
-                "offloaded_gib")
+                "offloaded_gib", "moe_layers", "experts_per_layer",
+                "experts_offloadable_gib", "expert_kv_planned_gib")
+
+#: Decode tokens a trial with an expert cache generates to be timed: the second half is
+#: what counts, once the cache has had the first to warm.
+DECODE_TOKENS = 512
+#: How often the expert cache reports its hit rate while a trial decodes; kept only on
+#: trials, and taken off the configuration that is kept.
+STATS_ENV = "EXL3_CACHE_STATS"
+STATS_EVERY = "64"
+HIT_LINE = re.compile(r"expert cache: step \d+; last \d+: VRAM hit ([\d.]+)% of routed")
+#: Something to say at length, varied enough to route like ordinary use.
+DECODE_PROMPT = ("Write a long, detailed essay on how cities shaped the history of science: "
+                 "the libraries of Alexandria and Baghdad, the universities of medieval "
+                 "Europe, the coffee houses of London, and the laboratories of the "
+                 "twentieth century. Include dates, people, and the ideas they argued about.")
 
 #: Host RAM pinned and idle below which trimming the allowance is not worth a start.
 TRIM_AT_GIB = 1.0
@@ -70,6 +93,11 @@ TRIM_AT_GIB = 1.0
 TRIM_VRAM_SLACK_PCT = 1
 #: An attempt that trimmed the host allowance and was not kept: no worse, or not at all.
 UNTRIMMED = "untrimmed"
+#: An alternative started on the estimate's advice that did not do better.
+UNCHOSEN = "unchosen"
+#: How much faster a less precise KV must decode, measured, to be kept over a more
+#: precise one -- more than timing noise.
+FASTER_BY = 0.02
 
 
 @dataclass
@@ -90,6 +118,15 @@ class Attempt:
     lora_rank: int | None = None
     #: Whether it was the winner again with less host RAM allowed (`trimmed_allowance`).
     trim: bool = False
+    #: Whether it was started because another held but decoded too slowly, and the
+    #: estimate said this would do better (`alternative`).
+    choice: bool = False
+    #: With an expert cache, a timed decode: ms a token over the first and second halves,
+    #: and the hit rate the cache reported at the end.
+    decode: dict | None = None
+    #: With an expert cache, the estimate from that decode (`decode_cost.py`).
+    slowdown: float | None = None
+    resident_ms: float | None = None
 
     def to_doc(self) -> dict:
         return asdict(self)
@@ -190,9 +227,15 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                    candidates: Sequence[Candidate], launcher: Sequence[str],
                    launch: Callable[[Engine], Awaitable[Started | None]],
                    stop: Callable[[str], Awaitable[None]],
-                   publish: Callable[..., None], limit: int | None = None) -> SlotResult:
-    """Start a slot's candidates in order until one holds; then, if it pinned host RAM it
-    never used, once more with less allowed (`trimmed_allowance`), kept only if it measures
+                   publish: Callable[..., None], limit: int | None = None,
+                   moe: tuple[int, int] | None = None,
+                   bandwidth: Callable[[], Awaitable[D.Link | None]] | None = None,
+                   ) -> SlotResult:
+    """Start a slot's candidates in order until one holds. With an expert cache, if it
+    decodes slower than the intent allows, start the alternative the estimate says does
+    better (`alternative`), and keep whichever measures faster. Then, if the one kept
+    pinned host RAM it never used, once more with less allowed (`trimmed_allowance`), kept
+    only if it measures
     no worse. Each runs as the intent's trial -- with its adapters and templates, since they
     take memory too -- and is stopped once measured. Configurations not kept are removed
     whatever happens."""
@@ -206,8 +249,11 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         """Start one configuration and judge it into `attempt`; its id, or None if the slot
         was taken (and the result marked interrupted)."""
         result.attempts.append(attempt)
+        env = dict(config.env)
+        if "experts" in (config.option("cpu_offload_params") or []):
+            env[STATS_ENV] = STATS_EVERY
         cid = store.add(EngineConfig(name=f"{name} (fit trial {attempt.n})",
-                                     options=config.options, env=config.env,
+                                     options=config.options, env=env,
                                      launcher=tuple(launcher)),
                         origin="derived", derived_by="fit",
                         description=f"a trial of fitting {intent.name!r} to {slot.name}")
@@ -229,6 +275,12 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
             record = started.record if started is not None else None
             facts = dict(record.facts) if record is not None else {}
             failure = record.failure if record is not None else None
+            if ready and "experts_vram_gib" in facts:
+                attempt.decode = await measure_decode(record.port, engine.id)
+                if attempt.decode is not None:
+                    hits = [m for line in engine.supervisor.log_tail(400)
+                            if (m := HIT_LINE.search(line))]
+                    attempt.decode["hit_pct"] = float(hits[-1][1]) if hits else None
         finally:
             # Measured, or failed: either way it has done its job. Shielded, so a
             # cancelled fit still stops what it started.
@@ -247,6 +299,45 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         attempt.experts = {k: facts[k] for k in EXPERT_FACTS if k in facts} or None
         return cid
 
+    link: D.Link | None = None
+
+    async def estimate(attempt: Attempt) -> D.Estimate | None:
+        nonlocal link
+        if attempt.decode is None or moe is None or bandwidth is None:
+            return None
+        if link is None:
+            link = await bandwidth()   # with the trial stopped: the probe needs the card
+        est = _estimate(attempt, moe, link)
+        if est is not None:
+            attempt.slowdown = round(est.slowdown, 4)
+            attempt.resident_ms = round(est.resident_ms, 2)
+        return est
+
+    async def _trim(attempt: Attempt, cand: Candidate) -> None:
+        less = trimmed_allowance(cand.config, attempt.experts)
+        if less is None:
+            return
+        allowed = cand.config.option("cpu_offload_gb")
+        trimmed = Attempt(len(result.attempts) + 1, attempt.kv_cache_dtype, float(less),
+                          trim=True)
+        detail = (f"{attempt.experts['experts_idle_gib']} GiB of the {allowed} GiB host "
+                  f"allowance pinned and idle")
+        tcid = await trial(trimmed, cand.config.name,
+                           cand.config.with_options(cpu_offload_gb=less))
+        if tcid is None:
+            result.interrupted = None   # what held is still a finding
+            trimmed.outcome = UNTRIMMED
+            return
+        if trimmed.outcome == FITS:
+            await estimate(trimmed)
+        if (worse := no_worse(attempt, trimmed)) is None:
+            result.config_id = tcid
+            trimmed.detail = f"{detail}; {trimmed.detail}; kept with {less} GiB rather than {allowed}"
+        else:
+            trimmed.outcome = UNTRIMMED
+            trimmed.detail = f"{detail}; kept {allowed} GiB allowed: with {less}, {worse}"
+        _publish_attempt(publish, intent, slot, trimmed, of)
+
     try:
         for n, cand in enumerate(tried, 1):
             attempt = Attempt(n, cand.config.option("kv_cache_dtype") or "auto",
@@ -258,32 +349,47 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                 _publish_attempt(publish, intent, slot, attempt, of)
                 continue
             result.config_id, result.name = cid, cand.config.name
-            less = trimmed_allowance(cand.config, attempt.experts)
-            if less is None:
-                _publish_attempt(publish, intent, slot, attempt, of)
-                return result
-            idle = attempt.experts["experts_idle_gib"]
-            attempt.detail += (f"; {idle} GiB of the {cand.config.option('cpu_offload_gb')} "
-                               f"GiB host allowance pinned and idle -- trying {less}")
+            kept, kept_cand = attempt, cand
+            est = await estimate(attempt)
+            if est is not None:
+                attempt.detail += (f"; decode ~{est.slowdown:.0%} slower than resident, "
+                                   f"estimated ({req.max_slowdown:.0%} allowed)")
+            alt = None
+            if est is not None and est.slowdown > req.max_slowdown:
+                alt = alternative(attempt, est, moe, link, tried[n:], req.max_slowdown)
+                if alt is not None:
+                    attempt.detail += (f"; {alt[0].config.option('kv_cache_dtype') or 'auto'} "
+                                       f"KV predicted {alt[1].slowdown:.0%} -- trying it")
             _publish_attempt(publish, intent, slot, attempt, of)
-            trimmed = Attempt(n + 1, attempt.kv_cache_dtype, float(less), trim=True)
-            tcid = await trial(trimmed, cand.config.name,
-                               cand.config.with_options(cpu_offload_gb=less))
-            if tcid is None:
-                result.interrupted = None   # what held is still a finding
-                result.attempts[-1].outcome = UNTRIMMED
-                return result
-            if (worse := no_worse(attempt, trimmed)) is None:
-                result.config_id = tcid
-                trimmed.detail += (f"; with {less} GiB of host RAM allowed rather than "
-                                   f"{cand.config.option('cpu_offload_gb')}")
-            else:
-                trimmed.outcome = UNTRIMMED
-                trimmed.detail = (f"kept {cand.config.option('cpu_offload_gb')} GiB allowed: "
-                                  f"with {less}, {worse}")
-            _publish_attempt(publish, intent, slot, trimmed, of)
-            return result
-        return result
+            if alt is not None:
+                other, predicted = alt
+                chosen = Attempt(len(result.attempts) + 1,
+                                 other.config.option("kv_cache_dtype") or "auto",
+                                 round(other.estimate.offloaded / GiB, 2), choice=True)
+                ocid = await trial(chosen, other.config.name, other.config)
+                if ocid is None:
+                    result.interrupted = None   # what held is still a finding
+                    return _settled(store, result)
+                oest = await estimate(chosen) if chosen.outcome == FITS else None
+                if oest is not None and better(oest, est, req.max_slowdown):
+                    result.config_id, result.name = ocid, other.config.name
+                    kept, kept_cand = chosen, other
+                    chosen.detail += (f"; decode {oest.token_ms:.1f} ms a token (~"
+                                      f"{oest.slowdown:.0%} slower than resident) against "
+                                      f"{est.token_ms:.1f} with {attempt.kv_cache_dtype} KV -- "
+                                      f"kept")
+                elif chosen.outcome == FITS:
+                    chosen.outcome = UNCHOSEN
+                    chosen.detail += ("; " + (f"decode {oest.token_ms:.1f} ms a token "
+                                              f"(~{oest.slowdown:.0%} slower than resident), "
+                                              f"no better than {est.token_ms:.1f}"
+                                              if oest is not None
+                                              else "its decode could not be timed")
+                                      + f" -- kept {attempt.kv_cache_dtype} KV")
+                _publish_attempt(publish, intent, slot, chosen, of)
+            await _trim(kept, kept_cand)
+            return _settled(store, result)
+        return _settled(store, result)
     except asyncio.CancelledError:
         # Nothing is kept from a cancelled fit, even a winner found before the trim.
         result.config_id = None
@@ -293,6 +399,165 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
             if cid != result.config_id:
                 with contextlib.suppress(Exception):
                     store.delete(cid)
+
+
+async def measure_decode(port: int, model: str, tokens: int | None = None) -> dict | None:
+    """Time one greedy decode of `tokens` on a running engine: ms a token over the first
+    half and the second, once the expert cache has warmed. None if it could not be timed."""
+    tokens = tokens or DECODE_TOKENS
+    body = {"model": model, "messages": [{"role": "user", "content": DECODE_PROMPT}],
+            "max_tokens": tokens, "temperature": 0, "ignore_eos": True, "stream": True}
+    stamps: list[float] = []
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(300.0, connect=5.0)) as client:
+            async with client.stream("POST", f"http://127.0.0.1:{port}/v1/chat/completions",
+                                     json=body) as r:
+                if r.status_code != 200:
+                    return None
+                async for line in r.aiter_lines():
+                    if not line.startswith("data: {"):
+                        continue
+                    delta = (json.loads(line[6:]).get("choices") or [{}])[0].get("delta") or {}
+                    if any(delta.get(k) for k in ("content", "reasoning_content", "reasoning")):
+                        stamps.append(time.perf_counter())
+    except (httpx.HTTPError, ValueError):
+        return None
+    if len(stamps) < 16:
+        return None
+    half = len(stamps) // 2
+
+    def per_token(a: int, b: int) -> float:
+        return (stamps[b] - stamps[a]) / (b - a) * 1000
+
+    return {"tokens": len(stamps), "first_ms": round(per_token(0, half), 2),
+            "warm_ms": round(per_token(half, len(stamps) - 1), 2)}
+
+
+PROBE = str(Path(__file__).with_name("bandwidth_probe.py"))
+
+
+async def box_link(store: Store, gpu: int, snapshot, launcher: Sequence[str]) -> D.Link | None:
+    """This box's rates for expert misses: the link to `gpu`, and the disk the checkpoint
+    at `snapshot` is on. Measured once each (`bandwidth_probe.py`), kept as observations,
+    and measured again only if forgotten. None if the link cannot be measured."""
+    import os
+    from vllm_untwisted import engine_env
+
+    link_key = f"link:gpu{gpu}"
+    disk_key = None
+    files: list[str] = []
+    if snapshot is not None:
+        disk_key = f"disk:dev{os.stat(snapshot).st_dev}"
+        files = sorted(str(p.resolve()) for p in snapshot.glob("*.safetensors"))
+    request: dict = {}
+    if store.observation(link_key) is None:
+        request["gpu"] = gpu
+    if disk_key and files and store.observation(disk_key) is None:
+        request["files"] = files
+    if request:
+        try:
+            got = await engine_env.run(PROBE, request, launcher, timeout=120.0)
+        except engine_env.EngineEnvError:
+            return None
+        if "link" in got:
+            store.observe(link_key, got["link"])
+        if "disk" in got and disk_key:
+            store.observe(disk_key, got["disk"])
+    link = store.observation(link_key)
+    if link is None:
+        return None
+    disk = store.observation(disk_key) if disk_key else None
+    return D.Link(float(link["uva_gbps"]), float(disk["gbps"]) if disk else None)
+
+
+def _shape(experts: dict[str, str], moe: tuple[int, int]) -> D.Shape | None:
+    """What a token's routing reads, from the placement line -- printed whatever the
+    allowance -- and the checkpoint's routing: (top-k, routed experts a layer). The layer
+    count cancels: a token reads top-k of a layer's experts in every layer."""
+    placement = D.Placement.of(experts)
+    top_k, per_layer = moe
+    if placement is None or not placement.total or not per_layer:
+        return None
+    try:
+        layers = int(experts.get("moe_layers") or 1)
+    except ValueError:
+        layers = 1
+    return D.Shape(layers, top_k, placement.total * GiB / (layers * per_layer))
+
+
+def _estimate(attempt: Attempt, moe: tuple[int, int],
+              link: D.Link | None) -> D.Estimate | None:
+    """An attempt's decode slowdown, from its timed decode at its own placement."""
+    e = attempt.experts or {}
+    placement, shape = D.Placement.of(e), _shape(e, moe)
+    if placement is None or shape is None or link is None or not attempt.decode:
+        return None
+    hit = attempt.decode.get("hit_pct")
+    scale = D.calibrate(placement, None if hit is None else hit / 100)
+    return D.from_measurement(shape, placement, link, attempt.decode["warm_ms"], scale)
+
+
+def alternative(attempt: Attempt, est: D.Estimate, moe: tuple[int, int], link: D.Link,
+                later: Sequence[Candidate], allowed: float):
+    """The candidate to try when one held but decodes too slowly: of those not yet tried,
+    the first the estimate says decodes within what is allowed, or else the one it says
+    decodes fastest if that is a real improvement -- with its prediction. None if no
+    candidate is predicted to do better.
+
+    A smaller KV dtype frees VRAM the expert cache gives to slots: what the KV was planned
+    at, less the same tokens in the smaller dtype. Predicted from the measured attempt's
+    T0 and hit rate -- the decode kernels a dtype brings can move T0 too, which is why the
+    prediction is then started and measured, not trusted."""
+    e = attempt.experts or {}
+    placement, shape = D.Placement.of(e), _shape(e, moe)
+    try:
+        kv = float(e["expert_kv_planned_gib"])
+        rows = float(e["experts_pinned_gib"]) - float(e["experts_spare_gib"])
+    except (KeyError, ValueError):
+        return None
+    if placement is None or shape is None:
+        return None
+    hit = (attempt.decode or {}).get("hit_pct")
+    scale = D.calibrate(placement, None if hit is None else hit / 100)
+    size = F.KV_DTYPE_BYTES[attempt.kv_cache_dtype]
+    predicted = []
+    for cand in later:
+        dtype = cand.config.option("kv_cache_dtype") or "auto"
+        freed = kv * (1 - F.KV_DTYPE_BYTES[dtype] / size)
+        if freed <= 0:
+            continue
+        p = D.predict(est, shape, D.moved(placement, freed, rows), link, scale)
+        predicted.append((cand, p))
+    within = [c for c in predicted if c[1].slowdown <= allowed]
+    if within:
+        return within[0]
+    best = min(predicted, key=lambda c: c[1].slowdown, default=None)
+    if best is not None and best[1].slowdown < est.slowdown - 0.01:
+        return best
+    return None
+
+
+def better(alt: D.Estimate, held: D.Estimate, allowed: float) -> bool:
+    """Whether a less precise KV that held is worth keeping over the more precise one.
+
+    The intent's allowance is a floor on residency, set by estimated slowdown: one within
+    it beats one outside it, unless it decodes measurably slower -- possible, since each
+    slowdown is relative to its own resident time, and a dtype with slower kernels has a
+    larger one. Both outside it, or both within: only for decoding measurably faster."""
+    if alt.slowdown <= allowed < held.slowdown:
+        return alt.token_ms <= held.token_ms * (1 + FASTER_BY)
+    return alt.token_ms < held.token_ms * (1 - FASTER_BY)
+
+
+def _settled(store: Store, result: SlotResult) -> SlotResult:
+    """Take the trial-only stats setting off the configuration that is kept."""
+    if result.config_id is not None:
+        entry = store.get(result.config_id)
+        if entry is not None and STATS_ENV in entry.config.env:
+            env = {k: v for k, v in entry.config.env.items() if k != STATS_ENV}
+            store.update(entry.id, EngineConfig(name=entry.name, options=entry.config.options,
+                                                env=env, launcher=entry.config.launcher))
+    return result
 
 
 def _publish_attempt(publish, intent: Intent, slot: Slot, attempt: Attempt, of: int) -> None:
@@ -377,6 +642,18 @@ def lora_outgrown(fit_doc: dict, needed) -> str | None:
     return None
 
 
+def _sizing(doc: dict | None) -> dict | None:
+    """A fit's recorded requirements as `Requirements.sizing` gives them -- a fit from
+    before a field existed read with its default."""
+    if doc is None:
+        return None
+    known = {f: v for f, v in doc.items() if f in Requirements.__dataclass_fields__}
+    try:
+        return Requirements.from_doc(known).sizing()
+    except TypeError:
+        return None
+
+
 def stale(fit, intent: Intent, slot: Slot | None, *, lora_rank=UNKNOWN) -> list[str]:
     """Why a fit no longer says anything about its intent and slot, if it does not: what
     it was measured against has changed. Of the intent's modes, only LoRA rank can
@@ -387,7 +664,7 @@ def stale(fit, intent: Intent, slot: Slot | None, *, lora_rank=UNKNOWN) -> list[
         reasons.append(outgrown)
     if intent.requirements is None:
         reasons.append("the intent states no requirements now")
-    elif fit.doc.get("requirements") != intent.requirements.to_doc():
+    elif _sizing(fit.doc.get("requirements")) != intent.requirements.sizing():
         reasons.append("the intent's requirements have changed")
     if slot is None and fit.slot_id != WHOLE_BOX:
         reasons.append("the slot is gone")

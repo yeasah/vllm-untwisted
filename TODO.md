@@ -370,8 +370,10 @@ estimate's order, the first that holds kept per intent and slot with every attem
 replacing, staleness on requirement and slot-budget changes; run on real vLLM. Intents run
 their fits (step 5, same day): placement offers an intent only its fitted slots, each with
 the configuration found there. A fit gives back host RAM an offload allowance pinned and
-never used (same day). What remains is the expert cache's residency, recorded with each
-attempt; choosing on it is the expert-cache fit dimension.
+never used, and chooses KV precision against expert residency by an estimated decode
+slowdown the intent bounds (same day). What remains for residency: concurrency (the model
+and the curve are single-stream), whether 512 tokens warms every configuration's cache,
+and calibrating the model from what fits measure across boxes.
 
 **Candidate approach:** explicit only, in the background with progress on the event stream
 -- several engine starts is not something a request should set off. One start measures:

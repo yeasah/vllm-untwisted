@@ -1,0 +1,156 @@
+"""What the expert cache's placement costs decode, estimated: the fit's measure of residency.
+
+With experts offloaded, the plugin keeps the KV cache at its reserve and gives every other
+byte of VRAM to expert slots, so the choices a fit makes -- the KV dtype above all -- trade
+KV precision for experts in VRAM. Whether a trade is worth it is a question of decode speed,
+and the plugin's own residency target (`target_share`) was an artifact of the box it was
+tuned on. This answers it from the box instead:
+
+    a token's time = T0 + misses x expert bytes / the rate of the tier each miss comes from
+
+- **misses**: the routed expert reads VRAM does not serve, `1 - hit(share)`. The hit rate
+  is the plugin's recorded LRU curve (docs/expert-cache.md, "Routing": lag 2, 6 promotions
+  a token, near its default of 8) -- scaled by a hit rate measured at one share when there
+  is one, since content and model move it.
+- **the tiers**: misses on host rows cost the link, as a kernel reads it over UVA; misses
+  on disk cost an O_DIRECT read (`bandwidth_probe.py`). Misses split between them as their
+  experts do -- pessimistic for disk, which holds the coldest.
+- **T0**, the token's time were every expert in VRAM: what no fit can start, so it is
+  backed out of one measured decode, less the misses modelled at that placement. Per-token
+  overhead dominates it and varies by box (25 ms where bandwidth alone says 11 on the
+  3060 data), which is why it is measured rather than computed.
+
+The slowdown is `misses' time / the token's time`: the share of decode spent waiting on
+experts outside VRAM. Checked against the plugin's 3060 series (Qwen3.6-35B-A3B 4.00bpw,
+45% / 31% / 23% in VRAM): from the 45% measurement it predicts the other two within 2%.
+
+Single-stream: concurrency routes more experts a step but serves more tokens with them,
+and the curve was recorded single-stream. A first model, to be calibrated by what fits
+measure.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+GB = 1e9
+GiB = 2**30
+
+#: Hit rate by share of a layer's experts in VRAM: LRU, lag 2, 6 promotions a token.
+HIT_CURVE = ((0.0, 0.0), (0.10, 0.45), (0.20, 0.66), (0.30, 0.77), (0.40, 0.85),
+             (0.50, 0.90), (0.60, 0.94), (0.75, 0.97), (1.0, 1.0))
+
+
+def hit_rate(share: float) -> float:
+    share = min(max(share, 0.0), 1.0)
+    for (s0, h0), (s1, h1) in zip(HIT_CURVE, HIT_CURVE[1:]):
+        if share <= s1:
+            return h0 + (h1 - h0) * (share - s0) / (s1 - s0)
+    return 1.0
+
+
+@dataclass(frozen=True, slots=True)
+class Placement:
+    """Where a rank's routed experts are, in GiB."""
+    vram: float
+    host: float
+    disk: float
+
+    @property
+    def total(self) -> float:
+        return self.vram + self.host + self.disk
+
+    @property
+    def share(self) -> float:
+        return self.vram / self.total if self.total else 1.0
+
+    @classmethod
+    def of(cls, facts: dict[str, str]) -> Placement | None:
+        """From the expert cache's placement line, as logscan harvests it."""
+        try:
+            return cls(float(facts["experts_vram_gib"]), float(facts["experts_host_gib"]),
+                       float(facts["experts_disk_gib"]))
+        except (KeyError, ValueError):
+            return None
+
+
+@dataclass(frozen=True, slots=True)
+class Shape:
+    """What one token's routing reads: `top_k` experts in each of `layers` MoE layers,
+    `expert_bytes` each (its three projections, on this rank)."""
+    layers: int
+    top_k: int
+    expert_bytes: float
+
+    @property
+    def routed_bytes(self) -> float:
+        return self.layers * self.top_k * self.expert_bytes
+
+
+@dataclass(frozen=True, slots=True)
+class Link:
+    """GB/s: host rows read over UVA, and the disk tier's O_DIRECT reads."""
+    host_gbps: float
+    disk_gbps: float | None = None
+
+
+def miss_ms(shape: Shape, placement: Placement, link: Link, *, scale: float = 1.0) -> float:
+    """Milliseconds a token spends on experts outside VRAM. `scale` corrects the curve's
+    miss rate by one measured at some share (`calibrate`)."""
+    outside = placement.host + placement.disk
+    if outside <= 0:
+        return 0.0
+    misses = shape.routed_bytes * min((1 - hit_rate(placement.share)) * scale, 1.0)
+    on_disk = placement.disk / outside
+    ms = misses * (1 - on_disk) / (link.host_gbps * GB) * 1000
+    if on_disk:
+        disk = link.disk_gbps or link.host_gbps / 10   # unmeasured: assume it is slow
+        ms += misses * on_disk / (disk * GB) * 1000
+    return ms
+
+
+def calibrate(placement: Placement, measured_hit: float | None) -> float:
+    """How much more (or less) a measured hit rate misses than the curve does at the same
+    share: 1 with nothing measured, or nothing outside VRAM to miss."""
+    expected = 1 - hit_rate(placement.share)
+    if measured_hit is None or expected <= 0:
+        return 1.0
+    return max(1 - measured_hit, 0.0) / expected
+
+
+@dataclass(frozen=True, slots=True)
+class Estimate:
+    #: Milliseconds a token, all told, and of that waiting on experts outside VRAM.
+    token_ms: float
+    miss_ms: float
+    #: The token's time were every expert in VRAM.
+    resident_ms: float
+
+    @property
+    def slowdown(self) -> float:
+        """Share of a token's time spent on misses: how much slower than resident."""
+        return self.miss_ms / self.token_ms if self.token_ms else 0.0
+
+
+def from_measurement(shape: Shape, placement: Placement, link: Link, token_ms: float,
+                     scale: float = 1.0) -> Estimate:
+    """Back T0 out of one measured decode at a known placement."""
+    miss = miss_ms(shape, placement, link, scale=scale)
+    return Estimate(token_ms, miss, max(token_ms - miss, 0.0))
+
+
+def predict(base: Estimate, shape: Shape, placement: Placement, link: Link,
+            scale: float = 1.0) -> Estimate:
+    """Another placement's estimate, from a measured one's T0."""
+    miss = miss_ms(shape, placement, link, scale=scale)
+    return Estimate(base.resident_ms + miss, miss, base.resident_ms)
+
+
+def moved(placement: Placement, freed_gib: float, host_rows_gib: float) -> Placement:
+    """The placement after `freed_gib` more VRAM goes to expert slots -- what a smaller KV
+    cache gives them -- with host rows (`host_rows_gib`, what the allowance holds) taking
+    what VRAM does not, and the disk the rest."""
+    vram = min(max(placement.vram + freed_gib, 0.0), placement.total)
+    outside = placement.total - vram
+    host = min(outside, host_rows_gib)
+    return Placement(vram, host, outside - host)

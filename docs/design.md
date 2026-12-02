@@ -1511,6 +1511,42 @@ it offered only what the estimate was short. Qwen3.6-35B-A3B 4.00bpw at 32K on o
 12 GiB allowed: 6.97 GiB pinned and idle; trimmed to 5 GiB, the same 74% / 26% / 0%
 placement, 0.12 GiB idle -- 7 GiB of host RAM back, for one more start.
 
+*Built 2026-12-02*: **residency, decided by estimated decode slowdown.** With experts
+offloaded the plugin plans the KV cache at its reserve and gives the rest of VRAM to expert
+slots (its own residency target, `target_share`, was an artifact of the box it was tuned on
+and no longer drives anything), so a KV dtype is a trade of precision against experts in
+VRAM. An intent states how much slower than fully resident decode may be
+(`max_slowdown`, default 10%) -- a preference, so changing it leaves fits standing.
+
+- **The cost model** (`decode_cost.py`): a token's time is T0 plus the routed expert reads
+  VRAM misses, each at the rate of the tier it comes from -- host rows over the link as a
+  kernel reads them through UVA, disk at O_DIRECT's rate. The miss rate is the plugin's
+  recorded LRU hit curve, scaled by a hit rate measured at one share. T0, the resident time
+  no fit can start, is backed out of a measured decode: per-token overhead dominates it and
+  varies by box. From the plugin's 3060 series at 45% in VRAM it predicts the 31% and 23%
+  points within 2%.
+- **The box's rates** (`bandwidth_probe.py`) are measured once a GPU and once a disk, the
+  way the plugin moves bytes, and kept as observations: here UVA 23.7 GB/s, pinned DMA
+  28.7, O_DIRECT 5.0 from the checkpoint's NVMe -- the plugin's own figures for this host.
+- **A trial with an expert cache decodes** 512 greedy tokens, timed over the second half
+  once the cache has warmed (the first half kept beside it, as a measure of warm-up), with
+  the plugin's hit-rate reports switched on for trials only.
+- **The choice**: if what held is estimated over the allowance, the remaining KV dtypes are
+  predicted -- what a smaller one frees becomes slots, from that decode's T0 and hit rate --
+  and the most precise one predicted within it (or failing that, the fastest, if markedly)
+  is started and measured. The allowance is a floor: within it beats outside it unless it
+  decodes measurably slower (2%); otherwise only measurably faster wins, since each
+  slowdown is relative to its own resident time and a dtype with slower kernels has a
+  larger one. Then the allowance trim, on whichever was kept.
+
+Qwen3.6-35B-A3B 4.00bpw at 262,144 tokens on one card, 16 GiB of host RAM allowed: `auto`
+held with 45% of experts in VRAM, 91% of routed reads from VRAM, 15.8 ms a token warm
+against 17.4 over the first half -- ~12% slower than resident, estimated; `fp8` predicted
+5%, measured 56% in VRAM, 95% hit, 15.6 ms, ~7% -- kept; then trimmed to 8 GiB of host RAM
+with the same placement. The two decode times differ by less than the model's slowdowns
+suggest, and the same placement measured 15.6 and 16.0 ms in two starts: noise is about the
+2% margin, which is the first thing to revisit if choices flap.
+
 Kept apart, for after: tier 3's depth walk; the interactive configurator; and the plugin's
 **expert cache** as a fit dimension in its own right -- its residency at each of its three
 tiers (VRAM, host RAM, disk) moves performance a long way, it reports its exact allocations

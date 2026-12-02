@@ -111,6 +111,24 @@ def weight_bytes(facts: dict, *, vision: bool = True, mtp: bool = False,
             - (0 if embedding else b.get("embedding", 0)))
 
 
+def top_k(facts: dict) -> int | None:
+    """Experts routed a token per MoE layer, under whichever name the model uses."""
+    c = text_config(facts)
+    for key in ("num_experts_per_tok", "top_k_experts", "moe_topk", "num_experts_per_token"):
+        if isinstance(c.get(key), int):
+            return c[key]
+    return None
+
+
+def routed_experts(facts: dict) -> int | None:
+    """Routed experts per MoE layer, under whichever name the model uses."""
+    c = text_config(facts)
+    for key in ("num_experts", "n_routed_experts", "num_local_experts", "moe_num_experts"):
+        if isinstance(c.get(key), int):
+            return c[key]
+    return None
+
+
 def exl3(facts: dict) -> bool:
     return (facts["config"].get("quantization_config") or {}).get("quant_method") == "exl3"
 

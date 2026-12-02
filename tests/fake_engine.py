@@ -53,7 +53,13 @@ MAX_LEN = 4096
 KV_SCALE = {"auto": 1.0, "fp8": 2.0, "nvfp4": 3.6, "turboquant_4bit_nc": 3.6}
 
 
-def expert_cache(allowed: float, tokens: int) -> int:
+#: With an expert cache: how fast it decodes, and the hit rate it reports (`expert_cache`).
+DECODE: dict | None = None
+#: KV planned per dtype, as a share of `auto`'s: what a smaller one frees for experts.
+KV_SHARE = {"auto": 1.0, "fp8": 0.5, "nvfp4": 0.4, "turboquant_4bit_nc": 0.3}
+
+
+def expert_cache(allowed: float, tokens: int, dtype: str = "auto") -> int:
     """The plugin's expert cache, when FAKE_EXPERTS_GIB says there are experts: VRAM slots
     hold FAKE_EXPERTS_VRAM_GIB of them whatever is allowed; host rows hold what the
     allowance lets them, less a spare GiB; the rest is on disk. FAKE_NO_SPILL=N stands for
@@ -63,7 +69,11 @@ def expert_cache(allowed: float, tokens: int) -> int:
     total = float(os.environ.get("FAKE_EXPERTS_GIB", 0))
     if not total or not allowed:
         return tokens
-    vram = float(os.environ.get("FAKE_EXPERTS_VRAM_GIB", 0))
+    # FAKE_KV_GIB: the KV cache `auto` plans at its reserve. A smaller dtype plans less,
+    # and the slots take the difference -- the trade a fit weighs.
+    kv_auto = float(os.environ.get("FAKE_KV_GIB", 0))
+    kv = kv_auto * KV_SHARE.get(dtype, 1.0)
+    vram = min(float(os.environ.get("FAKE_EXPERTS_VRAM_GIB", 0)) + kv_auto - kv, total)
     spare = 1.0
     pinned = min(allowed, total)
     outside = total - vram
@@ -73,12 +83,40 @@ def expert_cache(allowed: float, tokens: int) -> int:
     disk = outside - held
     idle = max(pinned - held - spare, 0.0)
     pct = lambda x: round(100 * x / total)  # noqa: E731
+    per_layer = 256
+    hosted = round(per_layer * pinned / total)
+    if pinned < total:   # as the plugin: said only when the allowance limits hosting
+        print(f"(EngineCore pid=1) WARNING [cpu_offload.py:859] cpu-offload: hosting {hosted} "
+              f"of {per_layer} experts per layer, {pinned:.2f} of {total:.2f} GiB; "
+              f"{total - pinned:.2f} GiB spill to disk, less what the expert cache's slots "
+              f"take: --cpu-offload-gb allows {allowed:.2f} GiB a rank", flush=True)
+    print(f"(EngineCore pid=1) INFO [expert_cache.py:1402] expert cache: slots are placed "
+          f"after the KV cache is sized; KV is planned at its reserve, {kv:.2f} GiB (1 x "
+          f"--max-model-len), and {vram:.2f} GiB stay free for slots", flush=True)
+    print(f"(EngineCore pid=1) INFO [expert_cache.py:1471] expert cache: "
+          f"{round(per_layer * vram / total)} slots per layer over 40 layers placed after the "
+          f"KV cache ({vram * 1024:.0f} MiB), {pct(vram)}% of experts in VRAM; done, 0.50 "
+          f"GiB free after.", flush=True)
     print(f"(EngineCore pid=1) INFO [cpu_offload.py:1662] cpu-offload: {pinned:.2f} GiB of "
           f"EXL3 weights in 100 tensors across 40 layers offloaded to host memory", flush=True)
     print(f"(EngineCore pid=1) INFO [expert_cache.py:785] expert placement: VRAM {vram:.2f} "
           f"GiB ({pct(vram)}%), host RAM {held:.2f} GiB ({pct(held)}%) in {pinned:.2f} GiB "
           f"pinned ({spare:.2f} GiB of spare rows to swap through, {idle:.2f} GiB idle), "
           f"disk {disk:.2f} GiB ({pct(disk)}%)", flush=True)
+    # Decode as the cost model has it, so a fit's estimate has something true to find:
+    # FAKE_T0_MS resident, plus the misses over FAKE_LINK_GBPS (8 of 256 experts a token).
+    if os.environ.get("FAKE_T0_MS"):
+        global DECODE
+        from vllm_untwisted import decode_cost as D
+        shape = D.Shape(40, 8, total * D.GiB / (40 * per_layer))
+        placement = D.Placement(vram, held, disk)
+        link = D.Link(float(os.environ.get("FAKE_LINK_GBPS", 20)), 2.0)
+        # FAKE_DTYPE_MS=dtype=ms: a KV dtype whose kernels are that much slower a token.
+        slower = dict(kv.split("=") for kv in os.environ.get("FAKE_DTYPE_MS", "").split(",")
+                      if "=" in kv)
+        DECODE = {"token_ms": float(os.environ["FAKE_T0_MS"]) + float(slower.get(dtype, 0))
+                  + D.miss_ms(shape, placement, link),
+                  "hit_pct": 100 * D.hit_rate(placement.share)}
     return tokens
 
 
@@ -117,14 +155,23 @@ class Engine(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
+        # A decode the expert cache is timed on: as many tokens as asked, at the rate the
+        # placement allows, then the hit rate the plugin would report.
+        timed = DECODE is not None and body.get("ignore_eos")
+        chunks = body.get("max_tokens", 3) if timed else body.get("chunks", 3)
+        interval = DECODE["token_ms"] / 1000 if timed else body.get("interval", 0.0)
         try:
-            for i in range(body.get("chunks", 3)):
+            for i in range(chunks):
                 chunk = {"object": "chat.completion.chunk", "model": body.get("model"),
                          "choices": [{"delta": {"content": f"t{i}"}}]}
                 self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
                 self.wfile.flush()
-                if not self._wait(body.get("interval", 0.0)):
+                if not self._wait(interval):
                     return record("aborted")
+            if timed and os.environ.get("EXL3_CACHE_STATS"):   # as the plugin: only asked
+                print(f"(EngineCore pid=1) INFO [expert_cache.py:378] expert cache: step "
+                      f"{chunks}; last {chunks}: VRAM hit {DECODE['hit_pct']:.1f}% of routed, "
+                      f"slot hit 50.0% of offloaded, 3 promotions", flush=True)
             self.wfile.write(b"data: [DONE]\n\n")
             self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError):
@@ -237,7 +284,7 @@ def main() -> int:
               f"available memory, the estimated maximum model length is {tokens}.",
               flush=True)
         return 1
-    tokens = expert_cache(args.cpu_offload_gb, tokens)
+    tokens = expert_cache(args.cpu_offload_gb, tokens, args.kv_cache_dtype)
     if 0 < args.cpu_offload_gb < float(os.environ.get("FAKE_SLOW_BELOW_GB", 0)):
         time.sleep(30)  # a slow start, for only some configurations
     print(f"(EngineCore pid=1) INFO [kv_cache_utils.py:1883] GPU KV cache size: "

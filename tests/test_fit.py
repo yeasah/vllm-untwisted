@@ -12,6 +12,7 @@ import httpx
 import pytest
 
 from vllm_untwisted import facts as F
+from vllm_untwisted import decode_cost as D
 from vllm_untwisted import fit
 from vllm_untwisted.engine.state import FailureKind
 from vllm_untwisted.requirements import Requirements
@@ -391,7 +392,10 @@ def offloading(box, monkeypatch):
     c, store, app = box
 
     async def moe(*a, **kw):
-        return facts(weights=20.0, experts=15.0, layers=4, max_pos=262144)
+        f = facts(weights=20.0, experts=15.0, layers=4, max_pos=262144)
+        f["config"]["num_experts_per_tok"] = 8
+        f["config"]["num_experts"] = 256
+        return f
     monkeypatch.setattr(F, "gather", moe)
     monkeypatch.setenv("FAKE_EXPERTS_GIB", "15")
     monkeypatch.setenv("FAKE_EXPERTS_VRAM_GIB", "11")
@@ -412,7 +416,7 @@ async def test_host_ram_pinned_and_never_used_is_given_back(offloading):
     [f] = (await c.get("/api/intents/Coder/fits")).json()
     assert f["measured"]["trim"] is True and f["measured"]["offload_gib"] == 5
     assert f["measured"]["experts"]["experts_idle_gib"] == "0.00"
-    assert "7.00 GiB of the 12 GiB host allowance pinned and idle" in f["attempts"][1]["detail"]
+    assert "7.00 GiB of the 12 GiB host allowance pinned and idle" in f["attempts"][2]["detail"]
     assert [e.name for e in store.list()] == ["Coder @ card0"]
 
 
@@ -442,3 +446,123 @@ async def test_a_fit_cancelled_while_trimming_keeps_nothing(offloading, monkeypa
         assert (await c.post("/api/fit/cancel")).json() == {"cancelled": True}
     assert app.state.manager.engines == {}
     assert store.list() == [] and store.fits() == []
+
+
+# -- decode speed against KV precision -----------------------------------------------------
+
+@pytest.fixture
+def trading(offloading, monkeypatch):
+    """An expert cache where KV precision costs residency: 6 GiB of the 15 GiB of experts in
+    VRAM with `auto` KV planned at 4 GiB, and every GiB a smaller KV frees going to slots.
+    The fake decodes as the cost model has it, over a 20 GB/s link, 10 ms a token resident."""
+    from vllm_untwisted import fit as fit_module
+    c, store, app = offloading
+    monkeypatch.setattr(fit_module, "DECODE_TOKENS", 64)
+    monkeypatch.setenv("FAKE_EXPERTS_VRAM_GIB", "6")
+    monkeypatch.setenv("FAKE_KV_GIB", "4")
+    monkeypatch.setenv("FAKE_T0_MS", "10")
+    monkeypatch.setenv("FAKE_LINK_GBPS", "20")
+    store.observe("link:gpu0", {"uva_gbps": 20.0})   # as the probe would have found
+    return offloading
+
+
+def slowdown_allowed(store, share):
+    req = store.get_intent("Coder").requirements
+    store.update_intent("Coder", requirements=Requirements(**{
+        **req.to_doc(), "offload": tuple(req.offload), "max_slowdown": share}))
+
+
+async def test_decode_within_the_allowance_keeps_the_most_precise_kv(trading):
+    c, store, app = trading
+    slowdown_allowed(store, 0.20)
+    events = await run_fit(c, app, slot="card0")
+    held = [e.data for e in events if e.type == "fit.attempt" and e.data["outcome"] == "fits"]
+    # fp8 held (auto is short of KV) at ~18% slower than resident: within 20%.
+    assert held[0]["kv_cache_dtype"] == "fp8"
+    assert held[0]["slowdown"] == pytest.approx(0.18, abs=0.01)
+    assert held[0]["decode"]["hit_pct"] is not None
+    assert not any(e.data.get("choice") for e in events if e.type == "fit.attempt")
+    assert store.get("Coder @ card0").config.option("kv_cache_dtype") == "fp8"
+
+
+async def test_decode_too_slow_trades_kv_precision_for_experts_in_vram(trading):
+    c, store, app = trading
+    slowdown_allowed(store, 0.10)
+    events = await run_fit(c, app, slot="card0")
+    tried = [(e.data["kv_cache_dtype"], e.data["outcome"], e.data.get("choice"))
+             for e in events if e.type == "fit.attempt" and e.data["outcome"] != "starting"]
+    # fp8 at ~18%: nothing is predicted within 10%, turboquant fastest (~14%) -- tried,
+    # measured faster, kept; and then trimmed, since its larger slot share left rows idle.
+    assert tried[:3] == [("auto", "short", False), ("fp8", "fits", False),
+                         ("turboquant_4bit_nc", "fits", True)]
+    kept = store.get("Coder @ card0")
+    assert kept.config.option("kv_cache_dtype") == "turboquant_4bit_nc"
+    [f] = (await c.get("/api/intents/Coder/fits")).json()
+    assert f["measured"]["kv_cache_dtype"] == "turboquant_4bit_nc"
+    assert f["measured"]["slowdown"] == pytest.approx(0.14, abs=0.01)
+    assert "predicted 14%" in f["attempts"][1]["detail"]
+    # The stats switch was for the trials; the kept configuration does not carry it.
+    assert "EXL3_CACHE_STATS" not in kept.config.env
+
+
+async def test_an_alternative_that_decodes_no_faster_is_not_kept(trading, monkeypatch):
+    """The estimate predicts from one dtype's resident time; a dtype whose kernels are
+    slower has a larger one. It is started and measured, and the measurement decides."""
+    c, store, app = trading
+    slowdown_allowed(store, 0.10)
+    monkeypatch.setenv("FAKE_DTYPE_MS", "turboquant_4bit_nc=5")
+    events = await run_fit(c, app, slot="card0")
+    [choice] = [e.data for e in events if e.type == "fit.attempt" and e.data.get("choice")
+                and e.data["outcome"] != "starting"]
+    assert choice["outcome"] == "unchosen" and "no better than" in choice["detail"]
+    assert store.get("Coder @ card0").config.option("kv_cache_dtype") == "fp8"
+
+
+async def test_a_change_of_preference_does_not_stale_a_fit(trading):
+    c, store, app = trading
+    await run_fit(c, app, slot="card0")
+    slowdown_allowed(store, 0.30)
+    [f] = (await c.get("/api/intents/Coder/fits")).json()
+    assert f["stale"] == []
+
+
+async def test_an_allowance_holding_every_expert_is_estimated_too(trading):
+    """The plugin says how many experts it hosts only when the allowance limits it; the
+    estimate reads its shape from the placement line and the checkpoint, which are always
+    there."""
+    c, store, app = trading
+    req = store.get_intent("Coder").requirements
+    store.update_intent("Coder", requirements=Requirements(**{
+        **req.to_doc(), "offload": tuple(req.offload), "offload_gib": 20.0,
+        "max_slowdown": 0.20}))
+    events = await run_fit(c, app, slot="card0")
+    held = [e.data for e in events if e.type == "fit.attempt" and e.data["outcome"] == "fits"]
+    assert held[0]["offload_gib"] == 15        # every expert
+    assert "experts_offloadable_gib" not in held[0]["experts"]
+    assert held[0]["slowdown"] == pytest.approx(0.18, abs=0.01)
+
+
+async def test_within_the_allowance_beats_outside_it_unless_measurably_slower(trading,
+                                                                            monkeypatch):
+    """As measured on real vLLM: auto ~11% slower than resident against 10% allowed, fp8
+    ~7% -- yet only 2% faster a token. The allowance is the floor: within it wins, as long
+    as it does not decode slower."""
+    c, store, app = trading
+    slowdown_allowed(store, 0.15)
+    # turboquant's kernels make it ~1% slower a token than fp8, though well within 15%.
+    monkeypatch.setenv("FAKE_DTYPE_MS", "turboquant_4bit_nc=0.7")
+    events = await run_fit(c, app, slot="card0")
+    [choice] = [e.data for e in events if e.type == "fit.attempt" and e.data.get("choice")
+                and e.data["outcome"] != "starting"]
+    assert choice["kv_cache_dtype"] == "turboquant_4bit_nc" and choice["outcome"] == "fits"
+    assert choice["slowdown"] <= 0.15
+    assert store.get("Coder @ card0").config.option("kv_cache_dtype") == "turboquant_4bit_nc"
+
+
+def test_which_measured_estimate_is_better():
+    est = lambda ms, slow: D.Estimate(ms, ms * slow, ms * (1 - slow))  # noqa: E731
+    assert fit.better(est(15.6, 0.07), est(15.9, 0.11), 0.10)       # the real case
+    assert not fit.better(est(17.0, 0.07), est(15.9, 0.11), 0.10)   # within, but slower
+    assert not fit.better(est(15.7, 0.12), est(15.9, 0.13), 0.10)   # both outside, ~same
+    assert fit.better(est(14.0, 0.12), est(15.9, 0.13), 0.10)       # both outside, faster
+    assert not fit.better(est(15.7, 0.05), est(15.9, 0.08), 0.10)   # both within, ~same

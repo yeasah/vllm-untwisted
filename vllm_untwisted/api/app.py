@@ -588,6 +588,16 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
                     slots=[s.name for s, _, _ in plan])
         found = []
         cancelled = False
+        store = app.state.store
+        quant = store.get_entry(intent.requirements.quant)
+        revision = intent.requirements.revision
+        try:
+            checkpoint = await _facts(quant.doc["repo"], revision)
+        except HTTPException:
+            checkpoint = None
+        moe = None
+        if checkpoint and facts.top_k(checkpoint) and facts.routed_experts(checkpoint):
+            moe = (facts.top_k(checkpoint), facts.routed_experts(checkpoint))
         try:
             for slot, cands, why in plan:
                 if why is not None:
@@ -599,7 +609,10 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
                     slot=slot, candidates=cands, launcher=app.state.launcher,
                     launch=lambda engine: launch(app, engine),
                     stop=lambda engine_id: stop_engines(app, engine_id),
-                    publish=bus.publish, limit=body.limit)
+                    publish=bus.publish, limit=body.limit, moe=moe,
+                    bandwidth=lambda slot=slot: fit.box_link(
+                        store, (slot.gpus or (0,))[0],
+                        snapshot(quant.doc["repo"], revision), DEFAULT_LAUNCHER))
                 if not result.measured:
                     bus.publish("fit.slot", intent=intent.id, name=intent.name,
                                 slot=slot.name, outcome="interrupted",

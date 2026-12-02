@@ -46,6 +46,9 @@ class Requirements:
     offload_gib: float = 0.0
     #: Which families may go there.
     offload: tuple[str, ...] = field(default_factory=tuple)
+    #: With experts offloaded: how much slower than fully resident decode may be, as a
+    #: share of a token's time (`decode_cost.py`) -- what KV precision is traded against.
+    max_slowdown: float = 0.10
 
     def to_doc(self) -> dict:
         doc = asdict(self)
@@ -55,6 +58,18 @@ class Requirements:
     @classmethod
     def from_doc(cls, doc: dict) -> Requirements:
         return cls(**{**doc, "offload": tuple(doc.get("offload", ()))})
+
+    def sizing(self) -> dict:
+        """What a fit's measurement depends on: everything but preferences, which change
+        which candidate is chosen and not whether one holds."""
+        doc = self.to_doc()
+        for preference in PREFERENCES:
+            doc.pop(preference, None)
+        return doc
+
+
+#: Fields that choose between candidates rather than size them.
+PREFERENCES = ("max_slowdown",)
 
 
 def check(req: Requirements, store, model_id: str | None) -> Requirements:
@@ -82,6 +97,9 @@ def check(req: Requirements, store, model_id: str | None) -> Requirements:
                          f"what can is {', '.join(OFFLOADABLE)}")
     if req.offload and req.offload_gib <= 0:
         raise ValueError("offloading needs host RAM to offload to (offload_gib)")
+    if not 0 < req.max_slowdown < 1:
+        raise ValueError(f"the decode slowdown allowed is a share between 0 and 1, not "
+                         f"{req.max_slowdown}")
     if req.max_pixels is not None and not req.vision:
         raise ValueError("an image size means nothing without vision")
     if "vision" in req.offload and not req.vision:
