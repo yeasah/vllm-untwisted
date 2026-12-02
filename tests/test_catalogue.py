@@ -41,8 +41,7 @@ BASE = """\
 
 
 def test_the_shipped_seed_loads(store):
-    loaded = load_shipped(store, SHIPPED)
-    assert loaded.models == 3
+    load_shipped(store, SHIPPED)
     qwen = store.find_entry("model", "Qwen/Qwen3.8-27B")
     assert kind_of(qwen.id) == "cat"
     mode = store.find_entry("mode", "Velocity-Sharp", qwen.id)

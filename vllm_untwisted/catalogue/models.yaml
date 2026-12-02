@@ -23,7 +23,10 @@
 #                        so it is offered only inside the modes that complete it
 #   default_reasoning    the reasoning level a mode applies when the client asks for none
 #   chat_templates[].type
-#                        hf_repo: `repo`, plus `path` within it when the repo holds several
+#                        hf_repo: `repo`; the template is `chat_template.jinja` at its root,
+#                        Hugging Face's default name. `path` is given only when it is not --
+#                        and then must be -- since the default name stays put however the
+#                        repo grows, where "the only one there" does not
 #                        vllm: `path` within vLLM's own source tree
 #   description          optional free text on any named entry
 #   renamed_from         a list of an entry's earlier names, so a store loaded under one of
@@ -240,7 +243,6 @@ models:
   - name: 'Heretic'
     type: 'hf_repo'
     repo: 'nchapman/Qwen3.6-35B-A3B-Heretic-LoRA'
-    path: 'chat_template.jinja'
     standalone: false
   sampling_configs:
   - name: 'Thinking'
@@ -309,27 +311,22 @@ models:
   - name: 'think-pi-adapted'
     type: 'hf_repo'
     repo: 'harness-hub/Qwen3.8-27B-think-pi-adapted'
-    path: 'chat_template.jinja'
     standalone: false
   - name: 'pi-adapted'
     type: 'hf_repo'
     repo: 'harness-hub/Qwen3.8-27B-pi-adapted'
-    path: 'chat_template.jinja'
     standalone: false
   - name: 'hermes-adapted'
     type: 'hf_repo'
     repo: 'harness-hub/Qwen3.8-27B-hermes-adapted'
-    path: 'chat_template.jinja'
     standalone: false
   - name: 'opencode-adapted'
     type: 'hf_repo'
     repo: 'harness-hub/Qwen3.8-27B-opencode-adapted'
-    path: 'chat_template.jinja'
     standalone: false
   - name: 'super-adapter'
     type: 'hf_repo'
     repo: 'harness-hub/Qwen3.8-27B-super-adapter'
-    path: 'chat_template.jinja'
     standalone: false
   loras:
   - name: 'Velocity'

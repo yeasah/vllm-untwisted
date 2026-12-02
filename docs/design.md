@@ -399,11 +399,12 @@ said nothing about reasoning -- `reasoning_effort` on chat completions, which vL
 turns into the template's `enable_thinking`, so a client's own `enable_thinking` counts;
 `reasoning.effort` on the Responses API. What a mode filled in is named in an
 `x-untwisted-applied` header. An intent's engine starts with every adapter its modes use,
-named by catalogue id, which is what the router sends; an adapter is given to vLLM by
-local path when cached (the only way to load one from a repo subfolder), and its rank --
-which vLLM fixes at start, 16 by default -- comes from the catalogue entry or the cached
-`adapter_config.json`, or the start is refused with the reason before anything is
-spawned. `max_loras` is left alone: it is how many adapters one batch may mix, with
+named by catalogue id, which is what the router sends. An adapter not in the cache is
+downloaded -- its own files, not the rest of its repo -- since it must be local to serve
+anyway, and is given to vLLM by local path (the only way to load one from a repo
+subfolder). Its rank, which vLLM fixes at start (16 by default), is read from its
+`adapter_config.json`, never stated in the catalogue; a download that fails refuses the
+start with the reason before anything is spawned. `max_loras` is left alone: it is how many adapters one batch may mix, with
 buffers that scale with it times the rank, so it is the configuration's to choose and
 vLLM's default of one otherwise -- every adapter is still served. A configuration's own
 `max_lora_rank` is raised to what the adapters need, never lowered. On real vLLM with the EXL3 plugin the same day, `qwen:pi-adapted` (Qwen3.8-27B
@@ -466,12 +467,16 @@ it from the server -- a client can make the appliance request any address it can
 its own network included. vLLM's `allowed_media_domains` and the router are both places
 to close it. See `TODO: media-fetch`.
 
-Built 2026-12-01. A mode's template is fetched once, in the engine's environment (which
-has `huggingface_hub` and vLLM's own files; the manager's has neither), and pinned in the
-store with the path and revision it was read at -- re-read only when asked, so a template
-cannot change under a running mode. Hugging Face's convention finds a repo's template when
-the entry names no file: a root `chat_template.jinja` is it, which matters because both
-seed repos keep dozens of archived versions beside it. An engine trusts request templates
+Built 2026-12-01. A mode's template is read in the engine's environment (which has
+`huggingface_hub` and vLLM's own files; the manager's has neither), from the hub's cache, at
+a **pinned** revision: the store keeps the revision, the path and a hash -- the judgement
+that this mode means this template as of this commit -- never the text, which stays the
+hub's. An engine reads it at its pin when it starts, fetching that exact commit again if the
+cache was pruned, and holds the text for its life; a cached file that differs from the hash
+at the same commit is refused, since a commit's files never change. A template is the
+repo's `chat_template.jinja` -- Hugging Face's default name -- unless the entry names a path,
+which it must when it is not: the default name stays put however a repo grows, where "the
+only template there" stops being true the day one is added. An engine trusts request templates
 only if one of its modes has a template; the router sets the mode's on a document the
 client's has already been scrubbed from, and never serves the mode without it. **Only
 `/v1/chat/completions` can carry a request template in this vLLM** -- the Responses API
@@ -709,6 +714,34 @@ is guidance over the top layer, as fitting is over the bottom one.
 than one sequence is overcommitted by construction (see the generator traps below), and
 the plugin's own example configurations have that shape. An intent that says only
 "256K context" leaves the renderer to choose concurrency silently.
+
+### What the catalogue is for, and what it must not hold
+
+Recorded 2026-12-01. The catalogue serves three purposes, all of them judgement or
+published information no machine can parse:
+
+- **curation** -- the hub holds far more than is worth running, and choosing is the work;
+- **grouping** -- this repo's revisions fall into three quant families by these patterns;
+  this adapter, sampling configuration and template go together;
+- **collection** of what is published but not machine-readable -- the sampling parameters
+  on a model card, the parser a recipe names.
+
+**Anything that can be looked up mechanically is not in it.** Holding it would make the
+catalogue a second source for something stored authoritatively elsewhere, and a second
+source drifts. It is fetched when it is needed, by whatever needs it, and what is kept of
+it is a cache -- most of it in the hub's own, since what is fetched lands there anyway. So:
+an adapter's rank is read from its `adapter_config.json` by the render that loads it; a
+template is the repo's default `chat_template.jinja` unless the entry says otherwise; the
+revisions of a quant repo would be listed by whatever offers them to someone choosing;
+`config.json` and the tensor manifest are read where fitting needs them. A template's *pin*
+is kept, because "this mode means this commit" is a judgement; its text is not.
+
+**Redundancy is mechanical too.** A sampling configuration recorded from a model card may
+just restate the model's defaults, and offered on its own it would be a mode that differs
+from no mode. Whether it does is answered authoritatively by the model's
+`generation_config.json`, so the system should prune such modes from what it offers, rather
+than the catalogue hiding them by hand (`standalone: false` is for items that are wrong
+alone, not for ones that are merely redundant). See `TODO: redundant-modes`.
 
 ### Recipes are a rendering, which raises where they live
 

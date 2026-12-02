@@ -229,7 +229,7 @@ class Router:
             if target.rename is not None:
                 doc["model"] = target.rename[0]
             if target.mode is not None:
-                applied = self._apply(target.mode, doc, request.url.path)
+                applied = self._apply(target.mode, doc, request.url.path, target.engine)
             body = json.dumps(doc, ensure_ascii=False).encode()
         engine = target.engine
         if engine is not None:
@@ -272,7 +272,7 @@ class Router:
         if isinstance(engine, Response):
             return engine
         if mode is not None and mode.doc.get("chat_template") and \
-                self.store.template(mode.doc["chat_template"]) is None:
+                mode.doc["chat_template"] not in engine.templates:
             # Never served without it: that would be the mode in name only.
             return openai_error(503, f"the template {model!r} is applied through is not "
                                 "available", type_="server_error", code="template_missing")
@@ -282,7 +282,8 @@ class Router:
         return Target(f"http://127.0.0.1:{engine.record.port}", engine,
                       rename=(internal, model), mode=mode)
 
-    def _apply(self, mode: CatalogueEntry, doc: dict, path: str) -> list[str]:
+    def _apply(self, mode: CatalogueEntry, doc: dict, path: str,
+               engine: Engine) -> list[str]:
         sampling = None
         if mode.doc.get("sampling"):
             entry = self.store.get_entry(mode.doc["sampling"])
@@ -292,9 +293,9 @@ class Router:
         if mode.doc.get("chat_template"):
             # Enforced, not a default: set on a document the client's template has already
             # been scrubbed from, so this is the only template the engine sees.
-            pinned = self.store.template(mode.doc["chat_template"])
-            if pinned is not None:
-                doc["chat_template"] = pinned["text"]
+            text = engine.templates.get(mode.doc["chat_template"])
+            if text is not None:
+                doc["chat_template"] = text
                 applied.append("chat_template")
         return applied
 

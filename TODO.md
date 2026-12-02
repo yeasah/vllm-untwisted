@@ -265,6 +265,22 @@ imported, so a later re-import can tell an update from a collision. Intents stat
 concurrency alongside context, and an intent's modes feed LoRA sizing into the render.
 See [docs/design.md](docs/design.md).
 
+## `redundant-modes` -- Offer only modes that change something
+
+A sampling configuration that restates the model's own defaults is, offered on its own, a
+mode that differs from no mode. The catalogue records what a model card publishes,
+defaults included; what is offered should leave out what changes nothing. Unblocks
+recording a model card's parameter sets whole, without hiding the default-equal ones by
+hand -- which `standalone: false` was being used for, though it means "wrong on its own".
+
+**Candidate approach:** compare each implicit sampling mode, and any explicit mode that is
+sampling alone, against the base model's `generation_config.json` -- fetched as needed,
+cached by the hub -- and leave out the ones that match, where modes are offered: the intent
+tool, `untwisted catalogue`, and the check when an intent is given modes. Reasoning is not
+part of the comparison until whether a model reasons by default is itself looked up rather
+than assumed. The candidate because the defaults are authoritative there and nowhere else.
+See [docs/design.md](docs/design.md) ("What the catalogue is for").
+
 ## `system-knowledge` -- What the stack can and cannot do, as data
 
 Facts true of vLLM version x GPU architecture x attention backend x model architecture

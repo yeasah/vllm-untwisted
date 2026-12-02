@@ -41,6 +41,8 @@ CATALOGUE = """\
     """
 
 SHARP = "{{ 'the mode template' }}"
+PINNED = "c0ffee" + "0" * 34
+LATER = "beef00" + "0" * 34
 
 
 @pytest.fixture
@@ -48,12 +50,14 @@ def cache(tmp_path, monkeypatch) -> Path:
     """A Hugging Face cache holding a template repo, read offline."""
     cache = tmp_path / "hub"
     root = cache / "models--org--templates"
-    snap = root / "snapshots" / "c0ffee"
+    # Real-shaped commits: huggingface_hub takes a revision as a commit only if it is 40 hex
+    # digits, and looks anything else up as a branch.
+    snap = root / "snapshots" / PINNED
     snap.mkdir(parents=True)
     (snap / "sharp.jinja").write_text(SHARP)
     (snap / "other.jinja").write_text("{{ 'another' }}")
     (root / "refs").mkdir()
-    (root / "refs" / "main").write_text("c0ffee")
+    (root / "refs" / "main").write_text(PINNED)
     monkeypatch.setenv("HF_HUB_CACHE", str(cache))
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
     return snap
@@ -136,23 +140,49 @@ async def test_an_endpoint_that_cannot_carry_the_template_refuses_the_mode(manag
     assert manager.engines == {}
 
 
-async def test_a_template_is_pinned_once_fetched(manager, endpoint, events, cache):
+def sharp_id(store) -> str:
+    return store.find_entry("chat_template", "Sharp",
+                            store.find_entry("model", "Org/Base").id).id
+
+
+async def test_a_template_is_pinned_and_the_repo_moving_on_does_not_move_it(
+        manager, endpoint, events, cache):
+    """The hub changes by new commits; a mode keeps meaning the commit it was pinned at.
+    And untwisted keeps the pin, not the text, which stays the hub's."""
     await endpoint.post("/v1/chat/completions", json=chat("alpha:sharp"))
-    (cache / "sharp.jinja").write_text("{{ 'changed underneath' }}")
+    root = cache.parent.parent
+    newer = root / "snapshots" / LATER
+    newer.mkdir()
+    (newer / "sharp.jinja").write_text("{{ 'a later version' }}")
+    (root / "refs" / "main").write_text(LATER)
     await manager.stop()
-    await endpoint.post("/v1/chat/completions", json=chat("alpha:sharp"))
+    r = await endpoint.post("/v1/chat/completions", json=chat("alpha:sharp"))
+    assert r.status_code == 200  # served, at the pin -- not refused
     assert sent(events)["chat_template"] == SHARP
-    pinned = manager.store.template(
-        manager.store.find_entry("chat_template", "Sharp",
-                                 manager.store.find_entry("model", "Org/Base").id).id)
-    assert pinned["revision"] == "c0ffee"
+    pin = manager.store.template_pin(sharp_id(manager.store))
+    assert (pin["revision"], pin["path"]) == (PINNED, "sharp.jinja")
+    assert "text" not in pin
+
+
+async def test_a_pruned_cache_is_read_again_and_its_absence_said(manager, endpoint, cache):
+    """The cache is only a cache: gone, the pinned revision is fetched again -- and offline,
+    as here, the start is refused with why rather than served without the template."""
+    await endpoint.post("/v1/chat/completions", json=chat("alpha:sharp"))
+    await manager.stop()
+    import shutil
+    shutil.rmtree(cache)
+    r = await endpoint.post("/v1/chat/completions", json=chat("alpha:sharp"), timeout=30.0)
+    assert r.status_code == 503 and r.json()["error"]["code"] == "engine_failed"
+    assert "cannot fetch" in r.json()["error"]["message"]
 
 
 async def test_a_template_that_cannot_be_found_refuses_the_start_with_the_reason(
         manager, endpoint):
     r = await endpoint.post("/v1/chat/completions", json=chat("broken"), timeout=30.0)
     assert r.status_code == 503 and r.json()["error"]["code"] == "engine_failed"
-    assert "to find its template" in r.json()["error"]["message"]
+    # A pathless entry means the default name -- which, offline, cannot be told apart from
+    # being absent, and is said as what it is. (Online, absence is: see the next test.)
+    assert "cannot fetch chat_template.jinja" in r.json()["error"]["message"]
     assert manager.engines == {}
 
 
@@ -164,31 +194,37 @@ async def test_a_vllm_template_is_read_from_vllms_own_tree():
     assert got["text"] and got["revision"].startswith("vllm ")
 
 
-@pytest.mark.parametrize("files,expect", [
-    # The convention wins over any history kept beside it, as both seed repos do.
-    (["archive/v21/chat_template.jinja", "chat_template.jinja", "README.md"],
+@pytest.mark.parametrize("entry,present,expect", [
+    # Hugging Face's default name, at the root: no path needed, whatever else is there.
+    ({"repo": "org/t"}, {"chat_template.jinja", "archive/v1/chat_template.jinja"},
      "chat_template.jinja"),
-    (["templates/only-one.jinja"], "templates/only-one.jinja"),
-    (["a.jinja", "b.jinja"], None),
+    # Anything else must be named -- even a single template, since "the only one" stops
+    # being true the day another is added, where the default name stays put.
+    ({"repo": "org/t"}, {"templates/only-one.jinja"}, None),
+    ({"repo": "org/t", "path": "templates/only-one.jinja"}, {"templates/only-one.jinja"},
+     "templates/only-one.jinja"),
 ])
-def test_a_repo_template_is_found_by_convention(monkeypatch, tmp_path, files, expect):
+def test_a_repo_template_is_the_default_name_or_a_named_path(monkeypatch, tmp_path,
+                                                             entry, present, expect):
     import huggingface_hub
+    from huggingface_hub.errors import EntryNotFoundError
 
-    from vllm_untwisted import fetch_template
+    from vllm_untwisted import hub_fetch
 
     def download(repo, path, revision=None):
+        if path not in present:
+            raise EntryNotFoundError(path)
         local = tmp_path / "snapshots" / "abc" / path
         local.parent.mkdir(parents=True, exist_ok=True)
         local.write_text("{{ x }}")
         return str(local)
 
-    monkeypatch.setattr(huggingface_hub, "list_repo_files", lambda repo, revision=None: files)
     monkeypatch.setattr(huggingface_hub, "hf_hub_download", download)
     if expect is None:
-        with pytest.raises(SystemExit, match="none at the root"):
-            fetch_template.from_repo("org/t", None, None)
+        with pytest.raises(SystemExit, match="at its root"):
+            hub_fetch.template({"type": "hf_repo", **entry})
     else:
-        got = fetch_template.from_repo("org/t", None, None)
+        got = hub_fetch.template({"type": "hf_repo", **entry})
         assert (got["path"], got["revision"]) == (expect, "abc")
 
 
@@ -199,3 +235,13 @@ async def test_a_templated_mode_says_up_front_where_it_can_be_used(endpoint):
     assert models["alpha:sharp"]["endpoints"] == ["/v1/chat/completions"]
     assert "endpoints" not in models["alpha:plain"]
     assert "endpoints" not in models["alpha"]
+
+
+async def test_a_cached_file_that_differs_from_its_pin_is_refused(manager, endpoint, cache):
+    """A commit's files never change on the hub, so the same commit reading differently means
+    the cache is not what it claims -- served from, it would make the mode something else."""
+    await endpoint.post("/v1/chat/completions", json=chat("alpha:sharp"))
+    await manager.stop()
+    (cache / "sharp.jinja").write_text("{{ 'not what was pinned' }}")
+    r = await endpoint.post("/v1/chat/completions", json=chat("alpha:sharp"), timeout=30.0)
+    assert r.status_code == 503 and "is not what was pinned" in r.json()["error"]["message"]

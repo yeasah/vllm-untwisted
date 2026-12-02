@@ -9,16 +9,20 @@ known before the engine starts, because vLLM fixes both at construction:
   lives in `l07`) has to be named by local path, so an adapter already in the cache is
   always named that way -- which also spares a start the network.
 - **Its rank.** `max_lora_rank` sizes the LoRA buffers and defaults to 16; an adapter of
-  larger rank fails the load. So the rank is the catalogue entry's if it states one, or
-  read from the cached `adapter_config.json`, rounded up to a size vLLM accepts. Unknown
-  is a refusal with the reason, not a guess -- guessing high wastes VRAM on every engine,
-  guessing low fails the start after it has paid for loading the model.
+  larger rank fails the load. The rank is read from the adapter's `adapter_config.json`,
+  rounded up to a size vLLM accepts -- never stated in the catalogue, which would be a
+  second copy of something the hub holds (`docs/design.md`, "What the catalogue is for").
+
+An adapter not yet in the cache is downloaded -- its own files, not the rest of its repo --
+since it has to be local to serve anyway. A download that fails refuses the start with the
+reason, before anything is spawned.
 """
 
 from __future__ import annotations
 
 import json
 import os
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -54,26 +58,31 @@ def snapshot(repo: str, revision: str = "main", cache: Path | None = None) -> Pa
     return found if found.is_dir() else None
 
 
-def locate(entry: dict, cache: Path | None = None) -> Located:
-    """Where a catalogue LoRA entry is, and its rank."""
-    repo, sub = entry["repo"], entry.get("path")
-    snap = snapshot(repo, entry.get("revision", "main"), cache)
-    local = None if snap is None else (snap / sub if sub else snap)
-    if local is not None and not local.is_dir():
-        raise AdapterError(f"{repo} has no {sub!r} in its cached snapshot")
-    rank = entry.get("rank")
-    if rank is None and local is not None:
-        config = local / "adapter_config.json"
-        if config.is_file():
-            rank = json.loads(config.read_text()).get("r")
-    if rank is None:
-        raise AdapterError(f"the rank of {repo}{'/' + sub if sub else ''} is unknown: it is "
-                           f"not cached and its catalogue entry does not say. Download it, "
-                           f"or give the entry a rank.")
-    if local is None and sub:
-        raise AdapterError(f"{repo}/{sub} is in a subfolder, which vLLM can only load from "
-                           f"a local copy, and it is not cached. Download it first.")
-    return Located(str(local) if local is not None else repo, int(rank))
+def cached(entry: dict, cache: Path | None = None) -> Path | None:
+    """The adapter's directory in the cache, if its files are there."""
+    snap = snapshot(entry["repo"], entry.get("revision") or "main", cache)
+    if snap is None:
+        return None
+    local = snap / entry["path"] if entry.get("path") else snap
+    return local if (local / "adapter_config.json").is_file() else None
+
+
+async def locate(entry: dict, launcher: Sequence[str]) -> Located:
+    """Where a catalogue LoRA entry is -- downloading it if it is not -- and its rank."""
+    local = cached(entry)
+    if local is None:
+        from vllm_untwisted.templates import HubError, run
+        try:
+            fetched = await run({"op": "adapter", **{k: entry.get(k) for k in
+                                                    ("repo", "path", "revision")}}, launcher)
+        except HubError as exc:
+            raise AdapterError(str(exc)) from None
+        local = Path(fetched["path"])
+    rank = json.loads((local / "adapter_config.json").read_text()).get("r")
+    if not isinstance(rank, int):
+        name = entry["repo"] + (f"/{entry['path']}" if entry.get("path") else "")
+        raise AdapterError(f"{name}'s adapter_config.json states no rank")
+    return Located(str(local), rank)
 
 
 def slot_rank(ranks: list[int]) -> int:

@@ -131,15 +131,16 @@ CREATE TABLE IF NOT EXISTS catalogue (
     updated_at  TEXT NOT NULL,
     UNIQUE (kind, parent, name)
 );
--- Chat templates as fetched for the catalogue's template entries: the text, and the
--- revision it was read at. Pinned: re-read only when asked (templates.py).
-CREATE TABLE IF NOT EXISTS templates (
+-- What each catalogue template entry is pinned to: the revision and path it was read at,
+-- and a hash of what was read. Not the text, which is the hub's and lives in its cache
+-- (templates.py). A first table here held the text; it is dropped.
+DROP TABLE IF EXISTS templates;
+CREATE TABLE IF NOT EXISTS template_pins (
     entry_id   TEXT PRIMARY KEY,
-    text       TEXT NOT NULL,
     revision   TEXT,
     path       TEXT,
     sha256     TEXT NOT NULL,
-    fetched_at TEXT NOT NULL
+    pinned_at  TEXT NOT NULL
 );
 -- Box-wide policy, one JSON value per key.
 CREATE TABLE IF NOT EXISTS settings (
@@ -818,23 +819,24 @@ class Store:
                               bool(row["withdrawn"]))
 
     @_locked
-    def put_template(self, entry_id: str, text: str, revision: str | None = None,
-                     path: str | None = None) -> None:
-        self.db.execute("INSERT OR REPLACE INTO templates VALUES (?,?,?,?,?,?)",
-                        (entry_id, text, revision, path,
+    def pin_template(self, entry_id: str, text: str, revision: str | None,
+                     path: str | None) -> None:
+        self.db.execute("INSERT OR REPLACE INTO template_pins VALUES (?,?,?,?,?)",
+                        (entry_id, revision, path,
                          hashlib.sha256(text.encode()).hexdigest(), _now()))
         self.db.commit()
 
     @_locked
-    def template(self, entry_id: str) -> dict | None:
-        row = self.db.execute("SELECT * FROM templates WHERE entry_id = ?",
+    def template_pin(self, entry_id: str) -> dict | None:
+        row = self.db.execute("SELECT * FROM template_pins WHERE entry_id = ?",
                               (entry_id,)).fetchone()
         return None if row is None else dict(row)
 
     @_locked
-    def forget_template(self, entry_id: str) -> None:
-        """Drop a pinned template, so the next engine that needs it fetches it afresh."""
-        self.db.execute("DELETE FROM templates WHERE entry_id = ?", (entry_id,))
+    def unpin_template(self, entry_id: str) -> None:
+        """Let the next engine that needs this template read it at the repo's current
+        revision, and pin that."""
+        self.db.execute("DELETE FROM template_pins WHERE entry_id = ?", (entry_id,))
         self.db.commit()
 
     # -- settings ------------------------------------------------------------------

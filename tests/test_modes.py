@@ -70,6 +70,7 @@ def cache_lora(cache: Path, repo: str, rank: int, sub: str | None = None) -> Pat
 def cache(tmp_path, monkeypatch) -> Path:
     cache = tmp_path / "hub"
     monkeypatch.setenv("HF_HUB_CACHE", str(cache))
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
     cache_lora(cache, "org/fast-lora", 32)
     cache_lora(cache, "org/deep-lora", 8, sub="l07")
     return cache
@@ -151,22 +152,21 @@ def test_reasoning_yields_to_anything_the_client_said_about_it():
 
 # -- adapters ---------------------------------------------------------------------------
 
-def test_a_cached_adapter_is_named_by_local_path_with_its_rank(cache):
-    found = adapters.locate({"repo": "org/fast-lora"})
+async def test_a_cached_adapter_is_named_by_local_path_with_its_rank(cache):
+    found = await adapters.locate({"repo": "org/fast-lora"}, (sys.executable,))
     assert Path(found.path).is_dir() and found.rank == 32
 
 
-def test_an_adapter_in_a_subfolder_is_found_there(cache):
-    found = adapters.locate({"repo": "org/deep-lora", "path": "l07"})
+async def test_an_adapter_in_a_subfolder_is_found_there(cache):
+    found = await adapters.locate({"repo": "org/deep-lora", "path": "l07"}, (sys.executable,))
     assert found.path.endswith("l07") and found.rank == 8
 
 
-def test_an_unknown_rank_is_a_refusal_not_a_guess(cache):
-    with pytest.raises(adapters.AdapterError, match="rank"):
-        adapters.locate({"repo": "org/not-downloaded"})
-    # Stated in the catalogue, it is downloadable by vLLM itself.
-    assert adapters.locate({"repo": "org/not-downloaded", "rank": 16}).path == \
-        "org/not-downloaded"
+async def test_an_adapter_not_in_the_cache_is_fetched_and_a_failure_said(cache):
+    """Downloaded rather than refused -- it has to be local to serve anyway -- and the rank
+    read from it, never stated in the catalogue. Offline, as here, the refusal says why."""
+    with pytest.raises(adapters.AdapterError, match="cannot download"):
+        await adapters.locate({"repo": "org/not-downloaded"}, (sys.executable,))
 
 
 def test_the_slot_rank_is_the_smallest_vllm_size_that_holds_them():
@@ -279,7 +279,7 @@ async def test_an_adapter_that_cannot_be_loaded_refuses_the_start_and_says_why(
     store.add_intent("Remote", "remote", cid, model="Org/Base", modes=[("remote", None)])
     r = await endpoint.post("/v1/chat/completions", json=chat("remote"), timeout=5.0)
     assert r.status_code == 503 and r.json()["error"]["code"] == "engine_failed"
-    assert "rank" in r.json()["error"]["message"]
+    assert "cannot download" in r.json()["error"]["message"]
     assert manager.engines == {}
 
 

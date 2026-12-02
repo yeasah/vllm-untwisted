@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import time
 
@@ -75,6 +76,9 @@ class Engine:
     error: str | None = None
     #: The context length in force, as the engine itself reports it -- `auto` resolved.
     max_model_len: int | None = None
+    #: The text of each template its modes enforce, by catalogue entry: read at its pinned
+    #: revision when the engine started, and fixed for the engine's life.
+    templates: dict[str, str] = field(default_factory=dict)
 
     @property
     def state(self) -> EngineState:
@@ -207,14 +211,14 @@ class Manager:
         try:
             config = self._sized(engine.entry.config, engine.slot)
             if engine.intent is not None:
-                trust = await self._templates(engine.intent, config.launcher)
+                trust = await self._templates(engine, config.launcher)
                 # Inside the engine, the model is called by the engine's id: an internal
                 # name that cannot collide, and that the router translates to and from
                 # whatever the client sent (`docs/design.md`, "Internal names never reach
                 # a client").
                 config = config.with_options(served_model_name=engine.id,
-                                             **self._adapters(engine.intent, engine.id,
-                                                              config),
+                                             **await self._adapters(engine.intent,
+                                                                    engine.id, config),
                                              **trust)
         except BaseException as exc:
             # Refused -- or cancelled -- before anything is spawned: say so, and free the
@@ -363,28 +367,41 @@ class Manager:
                 return int(model["max_model_len"])
         return None
 
-    async def _templates(self, intent: Intent, launcher) -> dict:
-        """Have every template the intent's modes enforce in hand, fetching any not yet
-        pinned; and if there are any, the option that lets the router send them.
+    async def _templates(self, engine: Engine, launcher) -> dict:
+        """Read every template the intent's modes enforce, at its pinned revision -- the
+        repo's current one, pinned now, the first time -- and hold the text for the
+        engine's life; and if there are any, the option that lets the router send them.
 
         The engine trusts request templates only then. With it on, the router is the only
         thing between a client and that trust -- which holds, since engines listen on
         loopback and the router strips a client's template before setting the mode's.
         """
         needed = []
-        for link in intent.modes:
+        for link in engine.intent.modes:
             mode = self.store.get_entry(link.mode_id)
             if mode is not None and mode.doc.get("chat_template"):
                 needed.append(mode.doc["chat_template"])
         for entry_id in dict.fromkeys(needed):
-            if self.store.template(entry_id) is None:
-                entry = self.store.get_entry(entry_id)
-                fetched = await templates.fetch(entry.doc, launcher)
-                self.store.put_template(entry_id, fetched["text"], fetched.get("revision"),
-                                        fetched.get("path"))
+            entry = self.store.get_entry(entry_id)
+            pin = self.store.template_pin(entry_id)
+            got = await templates.fetch(entry.doc, launcher,
+                                        revision=pin["revision"] if pin else None)
+            digest = hashlib.sha256(got["text"].encode()).hexdigest()
+            if pin is None or (pin["revision"] != got.get("revision")
+                               and entry.doc.get("type") == "vllm"):
+                # First use; or a template from vLLM's own tree after vLLM itself changed,
+                # where the stack moving is the change and the pin follows it.
+                self.store.pin_template(entry_id, got["text"], got.get("revision"),
+                                        got.get("path"))
+            elif pin["sha256"] != digest:
+                raise templates.TemplateError(
+                    f"{entry.name} at its pinned revision {pin['revision']} is not what was "
+                    f"pinned: the cache has a different file for the same commit")
+            engine.templates[entry_id] = got["text"]
         return {"trust_request_chat_template": True} if needed else {}
 
-    def _adapters(self, intent: Intent, engine_id: str, config: EngineConfig) -> dict:
+    async def _adapters(self, intent: Intent, engine_id: str,
+                        config: EngineConfig) -> dict:
         """The LoRA options for an intent's engine: every adapter its modes use, under
         its catalogue id, which is the name the router sends (`adapters.py`)."""
         loras = []
@@ -395,7 +412,7 @@ class Manager:
                 loras.append(self.store.get_entry(lora_id))
         if not loras:
             return {}
-        located = [adapters.locate(l.doc) for l in loras]
+        located = [await adapters.locate(l.doc, config.launcher) for l in loras]
         # Not `max_loras`: it is how many adapters one batch may mix, a concurrency knob
         # whose buffers scale with it times the rank -- the configuration's to choose, and
         # vLLM's default of one otherwise. Every adapter is still served; a batch simply
