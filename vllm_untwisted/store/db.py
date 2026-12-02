@@ -142,6 +142,17 @@ CREATE TABLE IF NOT EXISTS template_pins (
     sha256     TEXT NOT NULL,
     pinned_at  TEXT NOT NULL
 );
+-- A cache of model facts (facts.py): what a checkpoint's own files say, read through the
+-- plugin's tools. Never a source -- recomputable at any time, and stale when the commit or
+-- the plugin that judged it changes.
+CREATE TABLE IF NOT EXISTS model_facts (
+    repo        TEXT NOT NULL,
+    revision    TEXT NOT NULL,
+    plugin      TEXT,
+    facts       TEXT NOT NULL,
+    computed_at TEXT NOT NULL,
+    PRIMARY KEY (repo, revision)
+);
 -- Box-wide policy, one JSON value per key.
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
@@ -837,6 +848,21 @@ class Store:
         """Let the next engine that needs this template read it at the repo's current
         revision, and pin that."""
         self.db.execute("DELETE FROM template_pins WHERE entry_id = ?", (entry_id,))
+        self.db.commit()
+
+    @_locked
+    def model_facts(self, repo: str, revision: str) -> dict | None:
+        row = self.db.execute("SELECT * FROM model_facts WHERE repo = ? AND revision = ?",
+                              (repo, revision)).fetchone()
+        return None if row is None else {"facts": json.loads(row["facts"]),
+                                         "plugin": row["plugin"],
+                                         "computed_at": row["computed_at"]}
+
+    @_locked
+    def put_model_facts(self, repo: str, revision: str, facts: dict,
+                        plugin: str | None) -> None:
+        self.db.execute("INSERT OR REPLACE INTO model_facts VALUES (?,?,?,?,?)",
+                        (repo, revision, plugin, json.dumps(facts), _now()))
         self.db.commit()
 
     # -- settings ------------------------------------------------------------------

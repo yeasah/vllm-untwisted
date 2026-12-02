@@ -1357,6 +1357,16 @@ cards to itself leaves the default -- read from the definitions (`placement.util
    layers included), MoE shape, and the tensor-parallel degrees the checkpoint can actually
    be split at. Read through the plugin's screening tools, installed as part of the plugin
    (`TODO: preflight-share`), and cached by repo and commit as a cache.
+   *Built 2026-12-01* (`facts.py`, `facts_probe.py`, `untwisted facts REPO REVISION`):
+   read through `exl3-checkpoint-survey` and `exl3-tp-preflight`'s library functions, with
+   the snapshot resolved by revision here -- the tools' own helper picks the cached snapshot
+   with the most weights, which in a repo with a branch per bit rate is often not the one
+   asked for. The tensor-parallel verdict is taken twice, with and without what the plugin
+   never loads serving text (its own `NEVER_LOADED`), so a checkpoint whose language model
+   splits and whose vision tower does not reads as usable with `language_model_only`. The
+   KV estimate counts full layers per token at their own width, sliding layers to their
+   window, linear layers not at all -- on Qwen3.8-27B with turboquant it comes to ~17.6 KiB
+   per token against 18.8 measured, near enough to rank by.
 2. **Intent requirements**: the fields above. A hand-linked configuration stays, as an
    override.
 3. **Render (tier 1)**: intent, catalogue, facts and slot budget to candidate

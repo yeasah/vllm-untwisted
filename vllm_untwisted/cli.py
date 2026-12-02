@@ -154,6 +154,44 @@ async def cmd_catalogue(client: httpx.AsyncClient, args) -> int:
     return 0
 
 
+async def cmd_facts(client: httpx.AsyncClient, args) -> int:
+    r = await client.get("/api/facts", params={"repo": args.repo, "revision": args.revision,
+                                               "context": args.context,
+                                               "refresh": args.refresh}, timeout=180.0)
+    if r.status_code >= 400:
+        return _fail(r)
+    if args.json:
+        print(json.dumps(r.json()["facts"], indent=2))
+        return 0
+    s = r.json()["summary"]
+    layers = ", ".join(f"{n} {k}" for k, n in s["layers"].items() if n)
+    print(f"{s['repo']}@{s['revision']}  [{s['commit'][:12]}]  {s['architecture']}")
+    print(f"  layers     {layers}"
+          + (f"; {s['experts']} experts, {s['experts_per_token']} per token"
+             if s["experts"] else ""))
+    print(f"  weights    {s['weights_gib']} GiB"
+          + (f" ({s['vision_gib']} vision)" if s["vision_gib"] else "")
+          + (f" at {s['quant']} bpw" if s["quant"] else ""))
+    kv = s["kv_gib_estimate"]
+    print(f"  KV         ~{kv['auto']} GiB, ~{kv['fp8']} GiB as fp8, for {s['kv_context']:,}"
+          f" tokens (estimate; a fit measures it)")
+    for degree, v in s["tp"].items():
+        if degree == "1":
+            continue
+        verdict = ("ok" if v["usable"] else
+                   "text only (language_model_only: the vision tower cannot split)"
+                   if v["usable_without_vision"] else
+                   f"no ({v.get('blocked', '?')} tensors cannot split)")
+        detail = (f", {v['uneven']} uneven (busiest rank {v['busiest']:.2f}x)"
+                  if v["uneven"] else "") + (", provisional" if v["provisional"] else "")
+        print(f"  TP={degree}       {verdict}{detail}")
+    if s["sampling_defaults"]:
+        print("  defaults   " + ", ".join(f"{k}={v}" for k, v in s["sampling_defaults"].items()))
+    if not s["clean"]:
+        print("  survey     NOT CLEAN: tensors the plugin does not recognize")
+    return 0
+
+
 async def cmd_import_sh(client: httpx.AsyncClient, args) -> int:
     total = 0
     for name in args.files:
@@ -548,6 +586,15 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("catalogue", help="what is known about base models")
     p.add_argument("model", nargs="?", help="only models whose repo id contains this")
     p.set_defaults(func=cmd_catalogue)
+
+    p = sub.add_parser("facts", help="what a checkpoint is, from its headers")
+    p.add_argument("repo")
+    p.add_argument("revision")
+    p.add_argument("--context", type=int, default=32768,
+                   help="tokens to estimate one sequence's KV cache for")
+    p.add_argument("--refresh", action="store_true", help="read it again, not from cache")
+    p.add_argument("--json", action="store_true", help="the facts as read")
+    p.set_defaults(func=cmd_facts)
 
     p = sub.add_parser("import-sh", help="read invocations out of shell scripts")
     p.add_argument("files", nargs="+")

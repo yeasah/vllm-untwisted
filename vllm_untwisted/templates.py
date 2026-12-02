@@ -11,41 +11,25 @@ held for that engine's life, so it cannot change under a running mode.
 
 from __future__ import annotations
 
-import asyncio
-import json
 from collections.abc import Sequence
 
-from vllm_untwisted import hub_fetch
-from vllm_untwisted.fingerprint import engine_python
+from vllm_untwisted import engine_env, hub_fetch
 
 
 class TemplateError(ValueError):
     """A template a mode needs and cannot have, and why."""
 
 
-class HubError(ValueError):
+class HubError(engine_env.EngineEnvError):
     """Something the hub (or its cache) could not provide, and why."""
 
 
 async def run(request: dict, launcher: Sequence[str], timeout: float = 600.0) -> dict:
     """Run one `hub_fetch` operation in the engine's environment."""
-    python = engine_python(launcher)
-    if python is None:
-        raise HubError(f"no interpreter found for {launcher[0] if launcher else '?'}")
-    proc = await asyncio.create_subprocess_exec(
-        python, "-I", hub_fetch.__file__, json.dumps(request),
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
     try:
-        out, err = await asyncio.wait_for(proc.communicate(), timeout)
-    except TimeoutError:
-        proc.kill()
-        await proc.wait()
-        raise HubError(f"fetching from {request.get('repo') or request.get('path')} took "
-                       f"longer than {timeout:g}s") from None
-    if proc.returncode != 0:
-        lines = err.decode(errors="replace").strip().splitlines()
-        raise HubError(lines[-1] if lines else f"the fetch exited {proc.returncode}")
-    return json.loads(out)
+        return await engine_env.run(hub_fetch.__file__, request, launcher, timeout)
+    except engine_env.EngineEnvError as exc:
+        raise HubError(str(exc)) from None
 
 
 async def fetch(entry: dict, launcher: Sequence[str], revision: str | None = None) -> dict:

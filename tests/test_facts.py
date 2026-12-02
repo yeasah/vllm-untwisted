@@ -1,0 +1,138 @@
+"""Model facts: read from the checkpoint by revision, cached but never a source, and the
+arithmetic that ranks candidates from them."""
+
+import sys
+from pathlib import Path
+
+import pytest
+
+from vllm_untwisted import engine_env, facts
+from vllm_untwisted.store import Store
+
+
+def synthetic(config: dict, *, total=10 * 2**30, vision=0, mtp=0, tp=None,
+              generation=None, commit="a" * 40) -> dict:
+    return {"repo": "org/m", "revision": "r", "commit": commit, "source": "cache",
+            "config": config, "generation": generation or {},
+            "bytes": {"total": total, "vision": vision, "mtp": mtp, "buckets": {}},
+            "clean": True, "unrecognized": {}, "tp": tp or {}}
+
+
+LLAMA = {"num_hidden_layers": 16, "num_key_value_heads": 8, "head_dim": 64}
+QWEN_HYBRID = {"text_config": {"num_hidden_layers": 64, "num_key_value_heads": 4,
+                               "head_dim": 256, "full_attention_interval": 4}}
+GEMMA = {"text_config": {"num_hidden_layers": 30, "num_key_value_heads": 8, "head_dim": 256,
+                         "num_global_key_value_heads": 2, "global_head_dim": 512,
+                         "sliding_window": 1024,
+                         "layer_types": ["sliding_attention"] * 25 + ["full_attention"] * 5}}
+
+
+def test_layer_kinds_from_each_way_configs_say_it():
+    assert facts.layer_kinds(synthetic(LLAMA)) == {"full": 16, "sliding": 0, "linear": 0}
+    assert facts.layer_kinds(synthetic(QWEN_HYBRID)) == {"full": 16, "sliding": 0, "linear": 48}
+    assert facts.layer_kinds(synthetic(GEMMA)) == {"full": 5, "sliding": 25, "linear": 0}
+
+
+def test_kv_counts_full_layers_per_token_and_sliding_only_to_their_window():
+    llama = synthetic(LLAMA)
+    assert facts.kv_bytes(llama, 1000) == 16 * 2 * 8 * 64 * 2 * 1000
+    assert facts.kv_bytes(llama, 1000, "fp8") == facts.kv_bytes(llama, 1000) / 2
+    gemma = synthetic(GEMMA)
+    full = 5 * 2 * 2 * 512 * 2          # full layers, their own heads and width
+    sliding = 25 * 2 * 8 * 256 * 2      # sliding layers, up to the window
+    assert facts.kv_bytes(gemma, 100_000) == full * 100_000 + sliding * 1024
+    # Linear-attention layers cost nothing per token.
+    assert facts.kv_bytes(synthetic(QWEN_HYBRID), 10) == 16 * 2 * 4 * 256 * 2 * 10
+
+
+def test_weights_leave_out_what_is_not_loaded():
+    f = synthetic(LLAMA, total=100, vision=10, mtp=5)
+    assert facts.weight_bytes(f) == 95                      # no draft: MTP head not loaded
+    assert facts.weight_bytes(f, vision=False) == 85        # language_model_only
+    assert facts.weight_bytes(f, mtp=True) == 100
+
+
+def test_a_checkpoint_may_split_only_serving_text():
+    """Hy4-flash's shape: the language model splits, the vision tower does not."""
+    f = synthetic(LLAMA, tp={"2": {"usable": False, "usable_without_vision": True,
+                                   "blocked": 3, "uneven": 0, "busiest": 1.0,
+                                   "provisional": False}})
+    assert facts.splittable(f, 2) is False
+    assert facts.splittable(f, 2, vision=False) is True
+    assert facts.splittable(f, 1) is True
+    assert facts.splittable(synthetic(LLAMA), 2) is None  # not judged: not EXL3
+
+
+def test_sampling_defaults_are_the_generation_configs():
+    f = synthetic(LLAMA, generation={"temperature": 0.6, "top_p": 0.9, "eos_token_id": 2})
+    assert facts.sampling_defaults(f) == {"temperature": 0.6, "top_p": 0.9}
+
+
+# -- the cache ---------------------------------------------------------------------------
+
+@pytest.fixture
+def store():
+    with Store() as s:
+        yield s
+
+
+@pytest.fixture
+def probes(monkeypatch):
+    calls = []
+
+    async def run(script, request, launcher, timeout=0):
+        calls.append(request)
+        return synthetic(LLAMA, commit=PROBED[0])
+    monkeypatch.setattr(engine_env, "run", run)
+    return calls
+
+
+PROBED = ["a" * 40]
+
+
+async def test_facts_are_cached_by_repo_and_revision(store, probes):
+    await facts.gather(store, "org/m", "r", ("vllm",), plugin="p1")
+    await facts.gather(store, "org/m", "r", ("vllm",), plugin="p1")
+    assert len(probes) == 1
+
+
+async def test_another_plugin_makes_them_stale(store, probes):
+    """The splitting verdicts are the plugin's, and change with it."""
+    await facts.gather(store, "org/m", "r", ("vllm",), plugin="p1")
+    await facts.gather(store, "org/m", "r", ("vllm",), plugin="p2")
+    assert len(probes) == 2
+
+
+async def test_a_revision_that_moved_makes_them_stale(store, probes, tmp_path, monkeypatch):
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path))
+    refs = tmp_path / "models--org--m" / "refs"
+    refs.mkdir(parents=True)
+    (refs / "r").write_text("a" * 40)
+    await facts.gather(store, "org/m", "r", ("vllm",), plugin="p1")
+    (refs / "r").write_text("b" * 40)
+    await facts.gather(store, "org/m", "r", ("vllm",), plugin="p1")
+    assert len(probes) == 2
+
+
+# -- the probe itself, on real checkpoints when they are here ----------------------------------
+
+def cached(repo: str, revision: str) -> bool:
+    from vllm_untwisted.adapters import hub_cache
+    return (hub_cache() / f"models--{repo.replace('/', '--')}" / "refs" / revision).is_file()
+
+
+async def test_the_probe_reads_the_revision_asked_for():
+    """A repo with a branch per bit rate: the snapshot is the one for this revision, not
+    whichever cached one holds the most weights."""
+    pytest.importorskip("vllm_exl3_plugin.tools")
+    repo = "turboderp/Qwen3.8-27B-exl3"
+    if not (cached(repo, "3.00bpw") and cached(repo, "5.00bpw")):
+        pytest.skip("needs both revisions cached")
+    from vllm_untwisted import facts_probe
+    got = {}
+    for rev in ("3.00bpw", "5.00bpw"):
+        found = await engine_env.run(facts_probe.__file__, {"repo": repo, "revision": rev,
+                                                            "degrees": [1, 2]},
+                                     (sys.executable,))
+        got[rev] = found["config"]["quantization_config"]["bits"]
+    assert got == {"3.00bpw": 3.0, "5.00bpw": 5.0}

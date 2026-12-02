@@ -27,7 +27,10 @@ from fastapi import APIRouter, FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
 
 from vllm_untwisted.api.events import CLOSED, EventBus
+from vllm_untwisted import engine_env, facts
+from vllm_untwisted import fingerprint as fp
 from vllm_untwisted.catalogue import load_shipped
+from vllm_untwisted.engine.config import DEFAULT_LAUNCHER
 from vllm_untwisted.api.models import (
     ConfigIn,
     ConfigOut,
@@ -451,6 +454,24 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
                 kind: [_entry_out(e) for e in children if e.kind == kind]
                 for kind in ("quant", "lora", "chat_template", "sampling", "mode")}})
         return out
+
+    @api.get("/facts")
+    async def model_facts(repo: str, revision: str, context: int = 32768,
+                          refresh: bool = False) -> dict:
+        """What a checkpoint's own files say -- read through the plugin's tools in the
+        engine's environment, cached by repo and revision -- and a summary of it."""
+        manager: Manager = app.state.manager
+        launcher = DEFAULT_LAUNCHER
+        software = await fp.software(launcher)
+        plugin = " ".join(filter(None, (software.get("pkg.vllm-exl3-plugin"),
+                                        software.get("pkg.vllm-exl3-plugin.commit"))))
+        degrees = [d for d in (1, 2, 4, 8) if d <= max(len(manager.gpus), 1)]
+        try:
+            found = await facts.gather(app.state.store, repo, revision, launcher, degrees,
+                                       plugin=plugin or None, refresh=refresh)
+        except engine_env.EngineEnvError as exc:
+            raise HTTPException(502, str(exc)) from exc
+        return {"summary": facts.summary(found, context), "facts": found}
 
     @api.get("/settings")
     def get_settings() -> dict:

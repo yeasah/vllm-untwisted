@@ -1,0 +1,151 @@
+"""Model facts: what a checkpoint is, looked up -- never catalogued -- and what follows.
+
+The first step of fitting (`docs/design.md`, "Fitting, decomposed"). Everything here is read
+mechanically from the checkpoint's own files, through the plugin's screening tools in the
+engine's environment (`facts_probe.py`), so it is never a second source: what is kept is a
+**cache**, by repo and revision, reused only while the commit and the plugin that judged it
+are the same -- the tools' splitting rules change with the plugin.
+
+The arithmetic below is for ranking candidates, never for deciding. In particular the KV
+cost per token is an **estimate** from the config's layer structure; tier 2 measures the
+real figure from the engine's own report, and that is what a fit stands on.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from collections.abc import Sequence
+
+from vllm_untwisted import engine_env, facts_probe
+from vllm_untwisted.adapters import hub_cache
+
+#: Bytes per element of a KV cache dtype, for the estimate. The quantized cache dtypes are
+#: approximate: their scales and grouping vary by backend.
+KV_DTYPE_BYTES = {"auto": 2.0, "bfloat16": 2.0, "fp8": 1.0, "fp8_e4m3": 1.0,
+                  "fp8_e5m2": 1.0, "turboquant_4bit_nc": 0.55, "nvfp4": 0.55}
+
+
+async def gather(store, repo: str, revision: str, launcher: Sequence[str],
+                 degrees: Sequence[int] = (1, 2, 4), plugin: str | None = None,
+                 refresh: bool = False) -> dict:
+    """A checkpoint's facts: from the cache if still good, else read afresh and cached.
+
+    `plugin` names the plugin that would judge them now (its version, and commit if
+    editable); a cached entry judged by another is stale.
+    """
+    if not refresh:
+        cached = store.model_facts(repo, revision)
+        if cached is not None and _still_good(cached, repo, revision, plugin):
+            return cached["facts"]
+    facts = await engine_env.run(facts_probe.__file__,
+                                 {"repo": repo, "revision": revision,
+                                  "degrees": list(degrees)}, launcher, timeout=120.0)
+    store.put_model_facts(repo, revision, facts, plugin)
+    return facts
+
+
+def _still_good(cached: dict, repo: str, revision: str, plugin: str | None) -> bool:
+    if plugin is not None and cached["plugin"] != plugin:
+        return False
+    ref = hub_cache() / f"models--{repo.replace('/', '--')}" / "refs" / revision
+    # A revision the cache knows has moved on; one it does not know cannot be checked
+    # here, and is trusted until refreshed.
+    return not ref.is_file() or ref.read_text().strip() == cached["facts"].get("commit")
+
+
+def text_config(facts: dict) -> dict:
+    config = facts.get("config") or {}
+    return {**config, **(config.get("text_config") or {})}
+
+
+def layer_kinds(facts: dict) -> dict[str, int]:
+    """How many layers of each attention kind: full, sliding, linear."""
+    c = text_config(facts)
+    n = int(c.get("num_hidden_layers") or 0)
+    if c.get("layer_types"):
+        kinds = {"full": 0, "sliding": 0, "linear": 0}
+        for t in c["layer_types"]:
+            kinds["linear" if "linear" in t else "sliding" if "sliding" in t else "full"] += 1
+        return kinds
+    if c.get("full_attention_interval"):
+        full = n // int(c["full_attention_interval"])
+        return {"full": full, "sliding": 0, "linear": n - full}
+    return {"full": n, "sliding": 0, "linear": 0}
+
+
+def kv_bytes(facts: dict, context: int, dtype: str = "auto") -> float:
+    """Estimated KV bytes for one sequence of `context` tokens.
+
+    Full-attention layers cost per token at their own head width (Gemma 4 gives them their
+    own KV heads and head dimension); sliding-window layers cost only up to their window;
+    linear-attention layers carry constant state and cost nothing per token. An estimate:
+    vLLM's paging, its block sizes and models that share K and V all move the real figure,
+    which tier 2 reads from the engine.
+    """
+    c = text_config(facts)
+    per = KV_DTYPE_BYTES.get(dtype, 2.0)
+    kinds = layer_kinds(facts)
+    head = int(c.get("head_dim") or (c.get("hidden_size", 0) // max(c.get("num_attention_heads", 1), 1)))
+    kv_heads = int(c.get("num_key_value_heads") or c.get("num_attention_heads") or 0)
+    full_head = int(c.get("global_head_dim") or head)
+    full_kv = int(c.get("num_global_key_value_heads") or kv_heads)
+    full = kinds["full"] * 2 * full_kv * full_head * per * context
+    window = int(c.get("sliding_window") or context)
+    sliding = kinds["sliding"] * 2 * kv_heads * head * per * min(context, window)
+    return full + sliding
+
+
+def weight_bytes(facts: dict, *, vision: bool = True, mtp: bool = False) -> int:
+    """Bytes of weights an engine loads: all of them, less the vision tower when serving
+    text only, and less the MTP head unless it drafts."""
+    b = facts["bytes"]
+    return b["total"] - (0 if vision else b["vision"]) - (0 if mtp else b["mtp"])
+
+
+def multimodal(facts: dict) -> bool:
+    return facts["bytes"]["vision"] > 0
+
+
+def splittable(facts: dict, degree: int, *, vision: bool = True) -> bool | None:
+    """Whether the checkpoint can be split across `degree` ranks -- None where nothing was
+    judged (not EXL3, whose rules these are). A checkpoint whose vision tower cannot split
+    may still be usable at that degree serving text only."""
+    if degree == 1:
+        return True
+    verdict = facts.get("tp", {}).get(str(degree))
+    if verdict is None:
+        return None
+    return verdict["usable"] if vision else verdict["usable_without_vision"]
+
+
+def sampling_defaults(facts: dict) -> dict:
+    """The model's own sampling defaults, from `generation_config.json`: what a mode that
+    merely restates them would differ from in nothing (`TODO: redundant-modes`)."""
+    keys = ("temperature", "top_p", "top_k", "min_p", "repetition_penalty",
+            "presence_penalty", "frequency_penalty")
+    return {k: v for k, v in (facts.get("generation") or {}).items() if k in keys}
+
+
+def summary(facts: dict, context: int = 32768) -> dict:
+    """The facts a person choosing would look at, in one flat view."""
+    c = text_config(facts)
+    return {
+        "repo": facts["repo"], "revision": facts["revision"], "commit": facts["commit"],
+        "architecture": (facts["config"].get("architectures") or ["?"])[0],
+        "layers": layer_kinds(facts),
+        "experts": c.get("num_experts") or c.get("num_local_experts"),
+        # Named differently by different families (Gemma 4: `top_k_experts`).
+        "experts_per_token": next((c[k] for k in ("num_experts_per_tok", "top_k_experts",
+                                                   "moe_top_k") if c.get(k)), None),
+        "max_position_embeddings": c.get("max_position_embeddings"),
+        "quant": facts["config"].get("quantization_config", {}).get("bits"),
+        "weights_gib": round(facts["bytes"]["total"] / 2**30, 2),
+        "vision_gib": round(facts["bytes"]["vision"] / 2**30, 2),
+        "kv_gib_estimate": {d: round(kv_bytes(facts, context, d) / 2**30, 2)
+                            for d in ("auto", "fp8")},
+        "kv_context": context,
+        "tp": facts.get("tp", {}),
+        "sampling_defaults": sampling_defaults(facts),
+        "clean": facts["clean"],
+    }
