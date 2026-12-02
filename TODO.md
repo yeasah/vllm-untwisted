@@ -327,7 +327,8 @@ context, concurrency and KV reserve -- and renders to candidate configurations p
 budget, ranked by arithmetic over facts looked up from the hub. Unblocks `fit-launch`, and
 intents that no longer need a hand-written configuration.
 
-Step 1, model facts, exists (`untwisted facts`). Steps 2 and 3 remain.
+Steps 1 and 2 exist: model facts (`untwisted facts`), and intent requirements with live
+revision listing (`untwisted revisions`). Step 3, rendering, remains.
 
 **Candidate approach:** steps 1 to 3 of "Fitting, decomposed" in
 [docs/design.md](docs/design.md): model facts through the plugin's installed screening tools

@@ -35,6 +35,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from vllm_untwisted.engine.config import EngineConfig
+from vllm_untwisted.requirements import Requirements
+from vllm_untwisted.requirements import check as check_requirements
 from vllm_untwisted.store import ids
 from vllm_untwisted.engine.session import Recorded
 
@@ -244,7 +246,9 @@ class Intent:
     name: str
     #: What a client sends as its model. Owned here, never derived from the name.
     handle: str
-    configuration_id: str
+    #: The configuration it runs, if one is linked by hand -- an override of rendering, and
+    #: until an intent is fitted, the only way it can run.
+    configuration_id: str | None
     description: str | None
     #: Minutes of no requests before the engine is stopped; None for the box default,
     #: 0 to never release.
@@ -253,6 +257,8 @@ class Intent:
     #: The catalogue's base model this runs, which its modes must belong to.
     model_id: str | None = None
     modes: tuple[ModeLink, ...] = ()
+    #: What it needs, to be rendered from (`requirements.py`).
+    requirements: Requirements | None = None
 
     def mode(self, part: str) -> ModeLink | None:
         return next((m for m in self.modes if m.as_ == part), None)
@@ -547,16 +553,24 @@ class Store:
     # -- intents ------------------------------------------------------------------
 
     @_locked
-    def add_intent(self, name: str, handle: str, configuration: str, *,
+    def add_intent(self, name: str, handle: str, configuration: str | None = None, *,
                    description: str | None = None,
                    idle_release_minutes: float | None = None,
                    model: str | None = None,
                    modes: list[tuple[str, str | None]] | None = None,
+                   requirements: Requirements | None = None,
                    origin: str = "authored") -> str:
+        """An intent needs a configuration linked by hand, requirements to be rendered
+        from, or both -- the link then overriding the render."""
         ids.check_name(name)
         ids.check_handle(handle)
-        config = self._require(configuration)
+        if configuration is None and requirements is None:
+            raise ValueError("an intent needs requirements to render from, or a "
+                             "configuration to run, or both")
+        config = self._require(configuration) if configuration is not None else None
         model_id, links = self._modes(model, modes or [])
+        if requirements is not None:
+            requirements = check_requirements(requirements, self, model_id)
         iid = ids.mint(ids.INTENT)
         now = _now()
         self._claim_handle(handle)
@@ -564,10 +578,12 @@ class Store:
             self.db.execute(
                 "INSERT INTO intents VALUES (?,?,?,?,?,?,?,?,?)",
                 (iid, name, handle, ids.handle_key(handle), description,
-                 json.dumps({"configuration": config.id,
+                 json.dumps({"configuration": config.id if config else None,
                              "idle_release_minutes": idle_release_minutes,
                              "model": model_id,
-                             "modes": [{"mode": m.mode_id, "as": m.as_} for m in links]}),
+                             "modes": [{"mode": m.mode_id, "as": m.as_} for m in links],
+                             "requirements": (requirements.to_doc()
+                                              if requirements else None)}),
                  origin, now, now))
         except sqlite3.IntegrityError as exc:
             self.db.rollback()
@@ -591,14 +607,24 @@ class Store:
                       idle_release_minutes: float | None = None,
                       clear_idle_release: bool = False,
                       model: str | None = None,
-                      modes: list[tuple[str, str | None]] | None = None) -> None:
+                      modes: list[tuple[str, str | None]] | None = None,
+                      requirements: Requirements | None = None,
+                      clear_requirements: bool = False,
+                      clear_configuration: bool = False) -> None:
         """Everything but the handle, which changes only through `change_handle`. Modes,
-        when given, replace the intent's; a new base model needs its modes to match."""
+        when given, replace the intent's; a new base model needs its modes to match.
+        Requirements, when given, replace the intent's."""
         intent = self._require_intent(ref)
         doc = {"configuration": intent.configuration_id,
                "idle_release_minutes": intent.idle_release_minutes,
                "model": intent.model_id,
-               "modes": [{"mode": m.mode_id, "as": m.as_} for m in intent.modes]}
+               "modes": [{"mode": m.mode_id, "as": m.as_} for m in intent.modes],
+               "requirements": (intent.requirements.to_doc()
+                                if intent.requirements else None)}
+        if clear_configuration:
+            doc["configuration"] = None
+        if clear_requirements:
+            doc["requirements"] = None
         if model is not None or modes is not None:
             keep = [(m.mode_id, m.as_) for m in intent.modes] if modes is None else modes
             model_id, links = self._modes(model or intent.model_id, keep)
@@ -606,6 +632,16 @@ class Store:
             doc["modes"] = [{"mode": m.mode_id, "as": m.as_} for m in links]
         if configuration is not None:
             doc["configuration"] = self._require(configuration).id
+        if requirements is not None:
+            doc["requirements"] = check_requirements(requirements, self,
+                                                     doc["model"]).to_doc()
+        elif doc["requirements"] is not None and doc["model"] != intent.model_id:
+            # A new base model: its quants are not the old one's.
+            check_requirements(Requirements.from_doc(doc["requirements"]), self,
+                               doc["model"])
+        if doc["configuration"] is None and doc["requirements"] is None:
+            raise ValueError("an intent needs requirements to render from, or a "
+                             "configuration to run, or both")
         if idle_release_minutes is not None or clear_idle_release:
             doc["idle_release_minutes"] = idle_release_minutes
         if name is not None:
@@ -740,10 +776,12 @@ class Store:
     @staticmethod
     def _intent(row: sqlite3.Row) -> Intent:
         doc = json.loads(row["doc"])
-        return Intent(row["id"], row["name"], row["handle"], doc["configuration"],
+        return Intent(row["id"], row["name"], row["handle"], doc.get("configuration"),
                       row["description"], doc.get("idle_release_minutes"), row["origin"],
                       doc.get("model"),
-                      tuple(ModeLink(m["mode"], m["as"]) for m in doc.get("modes", [])))
+                      tuple(ModeLink(m["mode"], m["as"]) for m in doc.get("modes", [])),
+                      Requirements.from_doc(doc["requirements"])
+                      if doc.get("requirements") else None)
 
     # -- catalogue -----------------------------------------------------------------
 

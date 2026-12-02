@@ -1,0 +1,157 @@
+"""What an intent needs: checked against the catalogue when it is stated, and enough on its
+own for an intent to exist -- one that cannot run until it is fitted, and says so."""
+
+import sys
+import textwrap
+from pathlib import Path
+
+import httpx
+import pytest
+
+from vllm_untwisted.api import create_app
+from vllm_untwisted.api.serve import running_server
+from vllm_untwisted.catalogue import load_shipped
+from vllm_untwisted.engine import EngineConfig, Supervisor
+from vllm_untwisted.manager import Manager
+from vllm_untwisted.requirements import Requirements
+from vllm_untwisted.router import Router
+from vllm_untwisted.store import Store
+
+CATALOGUE = """\
+    models:
+    - model: 'Org/Base'
+      quants:
+      - name: 'EXL3'
+        repo: 'org/base-exl3'
+        revisions: '[0-9.]+bpw'
+      - name: 'FP8'
+        repo: 'org/base-fp8'
+    - model: 'Org/Other'
+      quants:
+      - name: 'EXL3'
+        repo: 'org/other-exl3'
+        revisions: '.*'
+    """
+
+
+@pytest.fixture
+def store(tmp_path):
+    with Store(tmp_path / "s.db") as s:
+        path = tmp_path / "models.yaml"
+        path.write_text(textwrap.dedent(CATALOGUE))
+        load_shipped(s, path)
+        yield s
+
+
+def req(**kw) -> Requirements:
+    return Requirements(**{"quant": "EXL3", "revision": "3.00bpw", **kw})
+
+
+def add(store, handle="h", **kw):
+    return store.add_intent(handle, handle, model="Org/Base", requirements=req(**kw))
+
+
+def test_requirements_alone_make_an_intent(store):
+    iid = add(store)
+    intent = store.get_intent(iid)
+    assert intent.configuration_id is None
+    assert store.get_entry(intent.requirements.quant).name == "EXL3"  # stored as an id
+
+
+def test_an_intent_needs_requirements_or_a_configuration(store):
+    with pytest.raises(ValueError, match="or both"):
+        store.add_intent("n", "h")
+    iid = add(store)
+    with pytest.raises(ValueError, match="or both"):
+        store.update_intent(iid, clear_requirements=True)
+
+
+@pytest.mark.parametrize("kw,why", [
+    ({"revision": "SC_3.00bpw_H4"}, "is not a revision"),        # the quant's pattern, fully
+    ({"quant": "FP8", "revision": "3.00bpw"}, "main branch"),     # no pattern: main only
+    ({"kv_reserve": 0.5}, "between one context"),
+    ({"concurrency": 2, "kv_reserve": 3}, "between one context"),
+    ({"offload": ("experts",)}, "host RAM"),
+    ({"offload_gib": 8, "offload": ("kv",)}, "cannot offload"),
+    ({"max_pixels": 1 << 20}, "without vision"),
+    ({"offload_gib": 8, "offload": ("vision",)}, "no vision tower"),
+])
+def test_requirements_are_checked_when_stated(store, kw, why):
+    with pytest.raises(ValueError, match=why):
+        add(store, **kw)
+
+
+def test_a_quant_must_be_the_base_models_own(store):
+    other = store.find_entry("model", "Org/Other")
+    foreign = store.find_entry("quant", "EXL3", other.id)
+    with pytest.raises(KeyError, match="no quant"):
+        add(store, quant=foreign.id)
+
+
+def test_a_new_base_model_rechecks_the_requirements(store):
+    """Its quants are not the old model's."""
+    iid = add(store)
+    with pytest.raises(KeyError, match="no quant"):
+        store.update_intent(iid, model="Org/Other")
+
+
+def test_a_reserve_may_be_less_than_one_context_per_sequence(store):
+    """One long session beside several short ones: not context times concurrency."""
+    iid = add(store, concurrency=4, kv_reserve=1.5)
+    assert store.get_intent(iid).requirements.kv_reserve == 1.5
+
+
+# -- serving an intent that is not fitted ----------------------------------------------------
+
+async def test_an_unfitted_intent_is_listed_and_refused_with_what_to_do(store, tmp_path):
+    add(store, handle="pending")
+    manager = Manager(store, lambda: Supervisor(start_timeout=5.0, shm_root=str(tmp_path)),
+                      fingerprint={}, reap_orphans=False, gpus=[])
+    async with running_server(Router(manager).app) as url:
+        async with httpx.AsyncClient(base_url=url) as c:
+            assert [m["id"] for m in (await c.get("/v1/models")).json()["data"]] == ["pending"]
+            r = await c.post("/v1/chat/completions",
+                             json={"model": "pending", "messages": []})
+    # 503, not the retryable 429: retrying gets nowhere until someone fits it.
+    assert r.status_code == 503 and r.json()["error"]["code"] == "intent_unfitted"
+    assert "untwisted fit" in r.json()["error"]["message"]
+    assert manager.engines == {}
+
+
+async def test_requirements_over_the_api(store):
+    app = create_app(store, Manager(store, lambda: Supervisor(), fingerprint={},
+                                    reap_orphans=False, gpus=[]))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                 base_url="http://t") as c:
+        r = await c.post("/api/intents", json={
+            "name": "n", "handle": "h", "model": "Org/Base",
+            "requirements": {"quant": "EXL3", "revision": "4.00bpw", "context": 65536,
+                             "concurrency": 3, "kv_reserve": 2, "tools": True}})
+        assert r.status_code == 201, r.text
+        body = r.json()
+        assert body["configuration"] is None
+        assert (body["requirements"]["quant"], body["requirements"]["kv_reserve"]) == ("EXL3", 2)
+        bad = await c.post("/api/intents", json={
+            "name": "m", "handle": "m", "model": "Org/Base",
+            "requirements": {"quant": "EXL3", "revision": "nope"}})
+        assert bad.status_code == 422 and "is not a revision" in bad.json()["detail"]
+
+
+async def test_revisions_are_the_hubs_branches_through_the_pattern(store, monkeypatch):
+    """Looked up, never catalogued; the pattern is the catalogue's judgement of which
+    branches are this quant."""
+    from vllm_untwisted import templates
+
+    async def branches(request, launcher, timeout=0):
+        return {"branches": ["3.00bpw", "4.00bpw", "SC_3.00bpw_H4", "main"]}
+    monkeypatch.setattr(templates, "run", branches)
+    app = create_app(store, Manager(store, lambda: Supervisor(), fingerprint={},
+                                    reap_orphans=False, gpus=[]))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                 base_url="http://t") as c:
+        got = (await c.get("/api/revisions", params={"model": "Org/Base",
+                                                      "quant": "EXL3"})).json()
+        plain = (await c.get("/api/revisions", params={"model": "Org/Base",
+                                                        "quant": "FP8"})).json()
+    assert [r["revision"] for r in got["revisions"]] == ["3.00bpw", "4.00bpw"]
+    assert [r["revision"] for r in plain["revisions"]] == ["main"]

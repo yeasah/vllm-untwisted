@@ -194,7 +194,8 @@ class Router:
         engine = self.manager.engine_for(intent)
         if engine is not None and engine.max_model_len:
             return engine.max_model_len
-        entry = self.store.get(intent.configuration_id)
+        entry = (self.store.get(intent.configuration_id)
+                 if intent.configuration_id else None)
         if entry is None:
             return None
         pinned = entry.config.option("max_model_len")
@@ -338,7 +339,14 @@ class Router:
             return openai_error(503, f"{intent.handle!r} is not running, and starting on "
                                 "demand is off", type_="server_error",
                                 code="engine_unavailable")
-        entry = self.store.get(intent.configuration_id)
+        entry = (self.store.get(intent.configuration_id)
+                 if intent.configuration_id else None)
+        if entry is None:
+            # Not retryable: something has to be done first, and the message says what.
+            return openai_error(503, f"{intent.handle!r} has requirements but no "
+                                f"configuration to run yet: fit it first (untwisted fit "
+                                f"{intent.name!r})", type_="server_error",
+                                code="intent_unfitted")
         opts = self.manager.options(entry.config)
         if not opts:
             why = "; ".join(placement.reasons(placement.need(entry.config),

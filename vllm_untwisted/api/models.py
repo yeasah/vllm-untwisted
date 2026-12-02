@@ -141,12 +141,29 @@ class ModeIn(BaseModel):
     as_: str | None = Field(default=None, alias="as")
 
 
+class RequirementsIn(BaseModel):
+    """What an intent needs (`requirements.py`)."""
+    quant: str
+    revision: str = "main"
+    context: int = 32768
+    concurrency: int = 1
+    kv_reserve: float = 1.0
+    tools: bool = False
+    reasoning: bool = False
+    vision: bool = False
+    max_pixels: int | None = None
+    offload_gib: float = 0.0
+    offload: list[str] = Field(default_factory=list)
+
+
 class IntentIn(BaseModel):
     name: str
     #: Supplied, never derived from the name: the person typing it into clients is the
     #: one who knows what will be recognizable there.
     handle: str
-    configuration: str
+    #: Linked by hand: an override of rendering, and until fitted the only way to run.
+    configuration: str | None = None
+    requirements: RequirementsIn | None = None
     description: str | None = None
     idle_release_minutes: float | None = None
     #: The catalogue's base model, by id or repository id. Needed for modes.
@@ -162,6 +179,8 @@ class IntentPatch(BaseModel):
     model: str | None = None
     #: Replaces the intent's modes.
     modes: list[ModeIn] | None = None
+    #: Replaces the intent's requirements; null clears them.
+    requirements: RequirementsIn | None = None
     #: Set to change the handle; the old one is retired unless `keep_old` is "alias".
     handle: str | None = None
     keep_old: Literal["retired", "alias"] = "retired"
@@ -176,7 +195,7 @@ class IntentOut(BaseModel):
     id: str
     name: str
     handle: str
-    configuration_id: str
+    configuration_id: str | None
     configuration: str | None
     description: str | None
     idle_release_minutes: float | None
@@ -185,3 +204,4 @@ class IntentOut(BaseModel):
     model: str | None = None
     #: Each as {"id", "mode", "as"}: the catalogue mode and what clients send for it.
     modes: list[dict] = Field(default_factory=list)
+    requirements: dict | None = None

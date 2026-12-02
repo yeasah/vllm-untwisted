@@ -1369,6 +1369,15 @@ cards to itself leaves the default -- read from the definitions (`placement.util
    per token against 18.8 measured, near enough to rank by.
 2. **Intent requirements**: the fields above. A hand-linked configuration stays, as an
    override.
+   *Built 2026-12-01* (`requirements.py`): checked against the catalogue when stated -- the
+   quant one of the base model's, the revision one its pattern fully matches (`main` for a
+   quant without one), the reserve between one context and one per sequence, offload and
+   image size consistent with what is wanted. An intent needs requirements or a
+   configuration or both; one with requirements alone is listed to clients and refused with
+   a non-retryable 503 that says to fit it. `untwisted revisions MODEL QUANT` lists what a
+   quant can be: the repository's branches as the hub has them now, through its pattern,
+   and which are downloaded -- weights present, not merely a ref, which reading one config
+   file also leaves.
 3. **Render (tier 1)**: intent, catalogue, facts and slot budget to candidate
    configurations, ranked by arithmetic -- resident weights, KV for context times reserve, an
    activation margin, within the budget. The first knobs: context, concurrency and reserve,

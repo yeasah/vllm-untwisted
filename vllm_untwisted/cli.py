@@ -99,13 +99,27 @@ async def cmd_slot(client: httpx.AsyncClient, args) -> int:
     return 0
 
 
+def _requirements(args) -> dict | None:
+    """The requirements the flags state, or None if they state none."""
+    if args.quant is None:
+        return None
+    req = {"quant": args.quant, "revision": args.revision, "context": args.context,
+           "concurrency": args.concurrency,
+           "kv_reserve": args.kv_reserve if args.kv_reserve is not None else 1.0,
+           "tools": args.tools, "reasoning": args.reasoning, "vision": args.vision,
+           "max_pixels": args.max_pixels, "offload_gib": args.offload_gib,
+           "offload": [f for f in (args.offload or "").split(",") if f]}
+    return req
+
+
 async def cmd_intent(client: httpx.AsyncClient, args) -> int:
     if args.action == "add":
         r = await client.post("/api/intents", json={
             "name": args.name, "handle": args.handle, "configuration": args.config,
             "description": args.description,
             "idle_release_minutes": args.idle_release, "model": args.model,
-            "modes": [dict(zip(("mode", "as"), m.split("=", 1))) for m in args.mode]})
+            "modes": [dict(zip(("mode", "as"), m.split("=", 1))) for m in args.mode],
+            "requirements": _requirements(args)})
     elif args.action == "handle":
         r = await client.patch(f"/api/intents/{args.name}", json={
             "handle": args.handle, "keep_old": "alias" if args.alias else "retired"})
@@ -115,7 +129,13 @@ async def cmd_intent(client: httpx.AsyncClient, args) -> int:
         r = await client.get("/api/intents")
         if r.status_code < 400:
             for i in r.json():
-                print(f"{i['handle']:<24} {i['name']:<36} -> {i['configuration']}")
+                runs = i["configuration"] or "(not fitted)"
+                print(f"{i['handle']:<24} {i['name']:<36} -> {runs}")
+                if req := i.get("requirements"):
+                    wants = [o for o in ("tools", "reasoning", "vision") if req[o]]
+                    print(f"  needs {req['quant']}@{req['revision']}, {req['context']:,} "
+                          f"context x{req['concurrency']} (KV {req['kv_reserve']:g}x)"
+                          + (f", {', '.join(wants)}" if wants else ""))
                 for m in i["modes"]:
                     only = "  (chat completions only)" if m.get("endpoints") else ""
                     print(f"  {i['handle']}:{m['as']:<{22 - len(i['handle'])}} "
@@ -151,6 +171,19 @@ async def cmd_catalogue(client: httpx.AsyncClient, args) -> int:
         alone = [m["name"] + (" (chat completions only)" if m.get("chat_template") else "")
                  for m in e["mode"] if m.get("implicit")]
         print(f"  on its own {', '.join(alone) or '-'}")
+    return 0
+
+
+async def cmd_revisions(client: httpx.AsyncClient, args) -> int:
+    r = await client.get("/api/revisions", params={"model": args.model, "quant": args.quant},
+                         timeout=90.0)
+    if r.status_code >= 400:
+        return _fail(r)
+    body = r.json()
+    print(f"{body['quant']}  {body['repo']}"
+          + (f"  (revisions matching {body['pattern']!r})" if body["pattern"] else ""))
+    for rev in body["revisions"]:
+        print(f"  {rev['revision']:<28} {'cached' if rev['cached'] else ''}")
     return 0
 
 
@@ -581,11 +614,32 @@ def build_parser() -> argparse.ArgumentParser:
                    help="minutes idle before its engine is stopped (0 never)")
     p.add_argument("--alias", action="store_true",
                    help="with `handle`: keep the old handle working rather than retiring it")
+    need = p.add_argument_group("requirements", "what it needs, to be rendered and fitted")
+    need.add_argument("--quant", help="a catalogue quant of its base model")
+    need.add_argument("--revision", default="main",
+                      help="which of the quant's revisions (see `untwisted revisions`)")
+    need.add_argument("--context", type=int, default=32768, help="the longest session")
+    need.add_argument("--concurrency", type=int, default=1, help="sequences at once")
+    need.add_argument("--kv-reserve", type=float, dest="kv_reserve",
+                      help="KV needed in total, as a multiple of the context (default 1)")
+    need.add_argument("--tools", action="store_true")
+    need.add_argument("--reasoning", action="store_true")
+    need.add_argument("--vision", action="store_true")
+    need.add_argument("--max-pixels", type=int, dest="max_pixels",
+                      help="the largest image, with --vision")
+    need.add_argument("--offload-gib", type=float, default=0.0, dest="offload_gib",
+                      help="host RAM offloaded weights may take")
+    need.add_argument("--offload", help="what may be offloaded: experts, vision")
     p.set_defaults(func=cmd_intent)
 
     p = sub.add_parser("catalogue", help="what is known about base models")
     p.add_argument("model", nargs="?", help="only models whose repo id contains this")
     p.set_defaults(func=cmd_catalogue)
+
+    p = sub.add_parser("revisions", help="the revisions of a catalogue quant, from the hub")
+    p.add_argument("model", help="the base model, by repository id")
+    p.add_argument("quant", help="the quant's name in the catalogue")
+    p.set_defaults(func=cmd_revisions)
 
     p = sub.add_parser("facts", help="what a checkpoint is, from its headers")
     p.add_argument("repo")

@@ -88,6 +88,18 @@ def adapter(entry: dict) -> dict:
     return {"path": str(local), "revision": _commit(snap, entry.get("revision"))}
 
 
+def branches(request: dict) -> dict:
+    """A repo's branches, as the hub lists them now. EXL3 repos publish a branch per bit
+    rate, so this is the list of what can be chosen."""
+    from huggingface_hub import list_repo_refs
+
+    try:
+        refs = list_repo_refs(request["repo"])
+    except Exception as exc:
+        raise SystemExit(f"cannot list {request['repo']}'s branches: {exc}") from exc
+    return {"branches": sorted(b.name for b in refs.branches)}
+
+
 def main(argv: list[str]) -> None:
     request = json.loads(argv[1])
     op = request.pop("op")
@@ -95,6 +107,8 @@ def main(argv: list[str]) -> None:
         out = template(request)
     elif op == "adapter":
         out = adapter(request)
+    elif op == "branches":
+        out = branches(request)
     else:
         raise SystemExit(f"no operation {op!r}")
     json.dump(out, sys.stdout)

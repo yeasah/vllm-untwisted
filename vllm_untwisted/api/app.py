@@ -19,6 +19,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import re
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -27,7 +28,8 @@ from fastapi import APIRouter, FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
 
 from vllm_untwisted.api.events import CLOSED, EventBus
-from vllm_untwisted import engine_env, facts
+from vllm_untwisted import engine_env, facts, templates
+from vllm_untwisted.adapters import snapshot
 from vllm_untwisted import fingerprint as fp
 from vllm_untwisted.catalogue import load_shipped
 from vllm_untwisted.engine.config import DEFAULT_LAUNCHER
@@ -346,7 +348,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
                        vram_gib=slot.vram_gib, description=slot.description)
 
     def _intent_out(intent) -> IntentOut:
-        config = app.state.store.get(intent.configuration_id)
+        config = (app.state.store.get(intent.configuration_id)
+                  if intent.configuration_id else None)
         return IntentOut(
             id=intent.id, name=intent.name, handle=intent.handle,
             configuration_id=intent.configuration_id,
@@ -358,7 +361,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
             model=(app.state.store.get_entry(intent.model_id).name
                    if intent.model_id else None),
             modes=[_mode_out(app.state.store.get_entry(link.mode_id), link)
-                   for link in intent.modes])
+                   for link in intent.modes],
+            requirements=_requirements_out(app.state.store, intent.requirements))
 
     def _or_404(thing, kind: str, ref: str):
         if thing is None:
@@ -398,7 +402,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
             iid = app.state.store.add_intent(
                 body.name, body.handle, body.configuration, description=body.description,
                 idle_release_minutes=body.idle_release_minutes, model=body.model,
-                modes=[(m.mode, m.as_) for m in body.modes])
+                modes=[(m.mode, m.as_) for m in body.modes],
+                requirements=_requirements_in(body.requirements))
         except KeyError as exc:
             raise HTTPException(404, str(exc)) from exc
         except ValueError as exc:
@@ -421,7 +426,12 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
                 clear_idle_release="idle_release_minutes" in body.model_fields_set
                 and body.idle_release_minutes is None,
                 model=body.model,
-                modes=None if body.modes is None else [(m.mode, m.as_) for m in body.modes])
+                modes=None if body.modes is None else [(m.mode, m.as_) for m in body.modes],
+                requirements=_requirements_in(body.requirements),
+                clear_requirements="requirements" in body.model_fields_set
+                and body.requirements is None,
+                clear_configuration="configuration" in body.model_fields_set
+                and body.configuration is None)
             if body.handle is not None:
                 app.state.store.change_handle(intent.id, body.handle,
                                               keep_old=body.keep_old)
@@ -454,6 +464,36 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
                 kind: [_entry_out(e) for e in children if e.kind == kind]
                 for kind in ("quant", "lora", "chat_template", "sampling", "mode")}})
         return out
+
+    @api.get("/revisions")
+    async def revisions(model: str, quant: str) -> dict:
+        """The revisions of a catalogue quant that can be chosen: the repository's branches
+        as the hub lists them now, filtered by the quant's pattern -- looked up, never
+        catalogued -- and which are already in the cache."""
+        store = app.state.store
+        base = store.get_entry(model) or store.find_entry("model", model)
+        entry = (store.get_entry(quant) or
+                 (store.find_entry("quant", quant, base.id) if base else None))
+        if base is None or entry is None or entry.kind != "quant":
+            raise HTTPException(404, f"no quant {quant!r} of {model!r} in the catalogue")
+        pattern = entry.doc.get("revisions")
+        if pattern is None:
+            found = ["main"]
+        else:
+            try:
+                listed = await templates.run({"op": "branches", "repo": entry.doc["repo"]},
+                                             DEFAULT_LAUNCHER, timeout=60.0)
+            except engine_env.EngineEnvError as exc:
+                raise HTTPException(502, str(exc)) from exc
+            found = [b for b in listed["branches"] if re.fullmatch(pattern, b)]
+        def downloaded(revision: str) -> bool:
+            # The weights, not just a ref: reading one file -- a config for the facts, say
+            # -- leaves a ref and a snapshot holding only that file.
+            snap = snapshot(entry.doc["repo"], revision)
+            return snap is not None and any(snap.glob("*.safetensors"))
+
+        return {"quant": entry.name, "repo": entry.doc["repo"], "pattern": pattern,
+                "revisions": [{"revision": r, "cached": downloaded(r)} for r in found]}
 
     @api.get("/facts")
     async def model_facts(repo: str, revision: str, context: int = 32768,
@@ -520,6 +560,9 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
                 raise HTTPException(404, f"no intent {body.intent!r}")
             if manager.engine_for(intent) is not None:
                 raise HTTPException(409, f"{intent.handle!r} is already running")
+            if intent.configuration_id is None:
+                raise HTTPException(409, f"{intent.name!r} has no configuration to run yet;"
+                                    f" fit it first")
             ref = intent.configuration_id
         if ref is None:
             raise HTTPException(422, "name a configuration (ref) or an intent")
@@ -615,12 +658,26 @@ def _engine_out(engine: Engine) -> EngineOut:
     )
 
 
+def _requirements_out(store, req) -> dict | None:
+    if req is None:
+        return None
+    quant = store.get_entry(req.quant)
+    return {**req.to_doc(), "quant": quant.name if quant else req.quant, "quant_id": req.quant}
+
+
 def _mode_out(mode, link) -> dict:
     templated = bool(mode and mode.doc.get("chat_template"))
     return {"id": link.mode_id, "mode": mode.name if mode else None, "as": link.as_,
             "implicit": mode.doc.get("implicit") if mode else None,
             # Only chat completions can carry a request template in this vLLM.
             "endpoints": ["/v1/chat/completions"] if templated else None}
+
+
+def _requirements_in(body):
+    from vllm_untwisted.requirements import Requirements
+    if body is None:
+        return None
+    return Requirements.from_doc(body.model_dump())
 
 
 def _entry_out(entry) -> dict:
