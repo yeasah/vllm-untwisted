@@ -243,6 +243,9 @@ class FitIn(BaseModel):
     slot: str | None = None
     #: Try at most this many candidates a slot.
     limit: int | None = None
+    #: Measure one point a slot and predict the rest, keeping nothing: what the slot can
+    #: do, as `fit.points` events.
+    survey: bool = False
 
 
 class RenderSaveIn(BaseModel):

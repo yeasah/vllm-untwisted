@@ -519,37 +519,81 @@ async def test_decode_within_the_allowance_keeps_the_most_precise_kv(trading):
     assert store.get("Coder @ card0").config.option("kv_cache_dtype") == "fp8"
 
 
-async def test_decode_too_slow_trades_kv_precision_for_experts_in_vram(trading):
+async def test_a_ceiling_missed_trades_kv_precision_for_experts_in_vram(trading):
     c, store, app = trading
-    slowdown_allowed(store, 0.10)
+    slowdown_allowed(store, 0.15)
     events = await run_fit(c, app, slot="card0")
     tried = [(e.data["kv_cache_dtype"], e.data["outcome"], e.data.get("choice"))
              for e in events if e.type == "fit.attempt" and e.data["outcome"] != "starting"]
-    # fp8 at ~18%: nothing is predicted within 10%, turboquant fastest (~14%) -- tried,
-    # measured faster, kept; and then trimmed, since its larger slot share left rows idle.
-    assert tried[:3] == [("auto", "short", False), ("fp8", "fits", False),
+    # fp8 holds at ~18%, over the 15% allowed; of the rest, only turboquant is predicted
+    # within it (~14%) -- confirmed, kept; and then trimmed, its slots leaving rows idle.
+    assert tried[:3] == [("auto", "short", False), ("fp8", "slow", False),
                          ("turboquant_4bit_nc", "fits", True)]
     kept = store.get("Coder @ card0")
     assert kept.config.option("kv_cache_dtype") == "turboquant_4bit_nc"
     [f] = (await c.get("/api/intents/Coder/fits")).json()
     assert f["measured"]["kv_cache_dtype"] == "turboquant_4bit_nc"
     assert f["measured"]["slowdown"] == pytest.approx(0.14, abs=0.01)
-    assert "predicted 14%" in f["attempts"][1]["detail"]
+    assert "the priorities choose turboquant_4bit_nc" in f["attempts"][1]["detail"]
     # The stats switch was for the trials; the kept configuration does not carry it.
     assert "EXL3_CACHE_STATS" not in kept.config.env
 
 
-async def test_an_alternative_that_decodes_no_faster_is_not_kept(trading, monkeypatch):
-    """The estimate predicts from one dtype's resident time; a dtype whose kernels are
-    slower has a larger one. It is started and measured, and the measurement decides."""
+async def test_a_ceiling_nothing_meets_is_nothing_fitting(trading):
+    """The slowdown allowed is a bound: nothing is kept past it, however close."""
     c, store, app = trading
     slowdown_allowed(store, 0.10)
-    monkeypatch.setenv("FAKE_DTYPE_MS", "turboquant_4bit_nc=5")
     events = await run_fit(c, app, slot="card0")
-    [choice] = [e.data for e in events if e.type == "fit.attempt" and e.data.get("choice")
-                and e.data["outcome"] != "starting"]
-    assert choice["outcome"] == "unchosen" and "no better than" in choice["detail"]
+    assert not any(e.data.get("choice") for e in events if e.type == "fit.attempt")
+    [f] = (await c.get("/api/intents/Coder/fits")).json()
+    assert f["config"] is None
+    predicted = {p["kv_cache_dtype"]: p for p in f["points"] if not p["measured"]}
+    assert not any(p["feasible"] for p in predicted.values())
+    assert predicted["turboquant_4bit_nc"]["why"].startswith("decode ~14% slower")
+
+
+async def test_a_prediction_the_measurement_contradicts_is_not_kept(trading, monkeypatch):
+    """Performance first: the 4-bit caches are predicted fastest, from fp8's resident time.
+    Their kernels here are slower; started, they measure so, and fp8 is kept."""
+    c, store, app = trading
+    req = store.get_intent("Coder").requirements
+    store.update_intent("Coder", requirements=dataclasses.replace(
+        req, max_slowdown=0.30, prefer=("performance", "kv_precision")))
+    monkeypatch.setenv("FAKE_DTYPE_MS", "nvfp4=5,turboquant_4bit_nc=5")
+    await run_fit(c, app, slot="card0")
+    [f] = (await c.get("/api/intents/Coder/fits")).json()
+    confirmed = [(a["kv_cache_dtype"], a["outcome"]) for a in f["attempts"] if a["choice"]]
+    assert confirmed == [("nvfp4", "unchosen"), ("turboquant_4bit_nc", "unchosen")]
     assert store.get("Coder @ card0").config.option("kv_cache_dtype") == "fp8"
+
+
+async def test_preferring_context_takes_what_the_slot_holds_up_to_the_models_limit(box):
+    """No expert cache: fp8 holds 344K tokens, so more context costs nothing but the start
+    that confirms it -- up to the model's own 256K."""
+    c, store, app = box
+    req = store.get_intent("Coder").requirements
+    store.update_intent("Coder", requirements=dataclasses.replace(
+        req, prefer=("kv_precision", "context")))
+    events = await run_fit(c, app, slot="card0")
+    kept = store.get("Coder @ card0")
+    assert (kept.config.option("kv_cache_dtype"), kept.config.option("max_model_len")) == \
+        ("fp8", 262144)
+    [f] = (await c.get("/api/intents/Coder/fits")).json()
+    assert f["measured"]["context"] == 262144 and f["stale"] == []
+
+
+async def test_a_survey_predicts_every_point_and_keeps_nothing(box):
+    c, store, app = box
+    req = store.get_intent("Coder").requirements
+    store.update_intent("Coder", requirements=dataclasses.replace(
+        req, prefer=("kv_precision", "context")))
+    events = await run_fit(c, app, slot="card0", survey=True)
+    [slot] = [e.data for e in events if e.type == "fit.slot"]
+    assert slot["outcome"] == "surveyed"
+    fp8 = [p for p in slot["points"] if p["kv_cache_dtype"] == "fp8"]
+    assert fp8[0]["measured"] and max(p["context"] for p in fp8) == 262144
+    assert not any(e.data.get("choice") for e in events if e.type == "fit.attempt")
+    assert store.list() == [] and store.fits() == []
 
 
 async def test_a_change_of_preference_does_not_stale_a_fit(trading):
@@ -575,32 +619,6 @@ async def test_an_allowance_holding_every_expert_is_estimated_too(trading):
     assert held[0]["slowdown"] == pytest.approx(0.18, abs=0.01)
 
 
-async def test_within_the_allowance_beats_outside_it_unless_measurably_slower(trading,
-                                                                            monkeypatch):
-    """As measured on real vLLM: auto ~11% slower than resident against 10% allowed, fp8
-    ~7% -- yet only 2% faster a token. The allowance is the floor: within it wins, as long
-    as it does not decode slower."""
-    c, store, app = trading
-    slowdown_allowed(store, 0.15)
-    # turboquant's kernels make it ~1% slower a token than fp8, though well within 15%.
-    monkeypatch.setenv("FAKE_DTYPE_MS", "turboquant_4bit_nc=0.7")
-    events = await run_fit(c, app, slot="card0")
-    [choice] = [e.data for e in events if e.type == "fit.attempt" and e.data.get("choice")
-                and e.data["outcome"] != "starting"]
-    assert choice["kv_cache_dtype"] == "turboquant_4bit_nc" and choice["outcome"] == "fits"
-    assert choice["slowdown"] <= 0.15
-    assert store.get("Coder @ card0").config.option("kv_cache_dtype") == "turboquant_4bit_nc"
-
-
-def test_which_measured_estimate_is_better():
-    est = lambda ms, slow: D.Estimate(ms, ms * slow, ms * (1 - slow))  # noqa: E731
-    assert fit.better(est(15.6, 0.07), est(15.9, 0.11), 0.10)       # the real case
-    assert not fit.better(est(17.0, 0.07), est(15.9, 0.11), 0.10)   # within, but slower
-    assert not fit.better(est(15.7, 0.12), est(15.9, 0.13), 0.10)   # both outside, ~same
-    assert fit.better(est(14.0, 0.12), est(15.9, 0.13), 0.10)       # both outside, faster
-    assert not fit.better(est(15.7, 0.05), est(15.9, 0.08), 0.10)   # both within, ~same
-
-
 async def test_a_fit_with_an_expert_cache_is_judged_on_slowdown_and_offload(trading):
     c, store, app = trading
     slowdown_allowed(store, 0.20)
@@ -616,3 +634,15 @@ async def test_a_fit_with_an_expert_cache_is_judged_on_slowdown_and_offload(trad
     assert stale and stale[0].startswith("it offloads")
     stale, better = await judged(c, store, offload_gib=14.0)
     assert stale == [] and better == ["more may be offloaded now"]
+
+
+async def test_a_dtype_refused_at_the_floor_is_not_tried_longer(box, monkeypatch):
+    c, store, app = box
+    monkeypatch.setenv("FAKE_REFUSE_DTYPE", "fp8")
+    req = store.get_intent("Coder").requirements
+    store.update_intent("Coder", requirements=dataclasses.replace(
+        req, prefer=("kv_precision", "context")))
+    await run_fit(c, app, slot="card0")
+    [f] = (await c.get("/api/intents/Coder/fits")).json()
+    assert [a["kv_cache_dtype"] for a in f["attempts"] if a["choice"]] == ["nvfp4"]
+    assert not any(p["feasible"] for p in f["points"] if p["kv_cache_dtype"] == "fp8")

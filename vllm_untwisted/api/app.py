@@ -595,6 +595,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
             checkpoint = await _facts(quant.doc["repo"], revision)
         except HTTPException:
             checkpoint = None
+        max_context = (facts.text_config(checkpoint).get("max_position_embeddings")
+                       if checkpoint else None)
         moe = None
         if checkpoint and facts.top_k(checkpoint) and facts.routed_experts(checkpoint):
             moe = (facts.top_k(checkpoint), facts.routed_experts(checkpoint))
@@ -610,6 +612,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
                     launch=lambda engine: launch(app, engine),
                     stop=lambda engine_id: stop_engines(app, engine_id),
                     publish=bus.publish, limit=body.limit, moe=moe,
+                    max_context=max_context, survey=body.survey,
                     bandwidth=lambda slot=slot: fit.box_link(
                         store, (slot.gpus or (0,))[0],
                         snapshot(quant.doc["repo"], revision), DEFAULT_LAUNCHER))
@@ -617,6 +620,10 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
                     bus.publish("fit.slot", intent=intent.id, name=intent.name,
                                 slot=slot.name, outcome="interrupted",
                                 detail=result.interrupted)
+                    continue
+                if result.surveyed:
+                    bus.publish("fit.slot", intent=intent.id, name=intent.name,
+                                slot=slot.name, outcome="surveyed", points=result.points)
                     continue
                 software = _software_of(result)
                 fit.keep(app.state.store, intent, result, software=software)
@@ -679,7 +686,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
                         "stale": judged.stale, "improvable": judged.improvable,
                         "need_tokens": f.doc.get("need_tokens"),
                         "measured": f.doc.get("measured"),
-                        "attempts": f.doc.get("attempts", [])})
+                        "attempts": f.doc.get("attempts", []),
+                        "points": f.doc.get("points", [])})
         return out
 
     @api.get("/revisions")

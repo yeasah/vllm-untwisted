@@ -1695,6 +1695,32 @@ the configuration change; improvable when a bound loosened, an exclusion lifted 
 priorities changed. A fit from before it recorded what it kept is judged as strictly as
 before.
 
+*Step 2 built 2026-12-02* (`choose.py`; `fit_slot`; `untwisted fit --survey`). A fit finds a
+base as before -- the first candidate that holds at the context floor -- then predicts every
+point from it: each allowed KV dtype, and with context preferred, each context in ~25% steps
+up to the model's own limit. Without an expert cache the base's KV token count is the slot's
+capacity, scaled by dtype size; with one, a point's KV against the base's is VRAM moved to or
+from slots, so its placement and slowdown follow. The priorities choose with their bands
+(performance within 3% a token, KV precision exact with the 4-bit caches as peers, context
+within 10%); that point is started to confirm it, its measurement replaces the prediction,
+and if the ranking moved, the new best is confirmed too, up to two starts. What is kept is the
+best of the points measured, never one only predicted -- so a dtype whose kernels are slower
+than the base's resident time implies is measured so and not kept. The slowdown ceiling is now
+a bound: nothing past it is kept, however close. A dtype that failed at the floor is off the
+grid. A survey stops after the predictions and keeps nothing: the points are what it is for.
+
+Real vLLM, Qwen3.6-35B-A3B 4.00bpw on one card, at least 128K, at most 15% slower, prefer KV
+precision then context: the base, `auto` at 128K, measured 61% of experts in VRAM and ~5%
+slower; the grid put `auto` at 256K -- the model's limit -- at ~12%, and the priorities chose
+it; started, it measured ~11% (45% in VRAM), and was kept, then trimmed from 16 GiB of host
+RAM to 10. An earlier fit had measured `auto` at that context directly at ~12%. The survey
+alone is one start:
+
+    auto                 128K ~5%*  160K ~7%  200K ~9%  250K ~11%  256K ~12%
+    fp8                  128K ~4%  160K ~4%  200K ~5%  250K ~5%  256K ~5%
+    nvfp4                128K ~3%  160K ~4%  200K ~4%  250K ~5%  256K ~5%
+    turboquant_4bit_nc   128K ~3%  160K ~3%  200K ~4%  250K ~4%  256K ~4%
+
 ## Most of tier 0 already exists
 
 `vllm-exl3-plugin/tools/` holds four tools written to one philosophy -- screen

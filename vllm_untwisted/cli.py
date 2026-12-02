@@ -272,7 +272,8 @@ async def _watch_fit(client: httpx.AsyncClient, args) -> int:
             if line.startswith(": connected"):
                 break
         r = await client.post(f"/api/intents/{args.intent}/fit", timeout=180.0,
-                              json={"slot": args.slot, "limit": args.limit})
+                              json={"slot": args.slot, "limit": args.limit,
+                                    "survey": args.survey})
         if r.status_code >= 400:
             return _fail(r)
         started = r.json()
@@ -316,6 +317,8 @@ async def _watch_fit(client: httpx.AsyncClient, args) -> int:
                           f"{experts.get('experts_disk_pct')}%"
                           + (f"; {experts['experts_idle_gib']} GiB pinned and idle"
                              if float(experts.get("experts_idle_gib") or 0) else ""))
+            elif event == "fit.points":
+                _print_points(data["points"])
             elif event == "fit.slot":
                 if data["outcome"] == "fits":
                     print(f"{data['slot']}: kept {data['config']}"
@@ -334,6 +337,20 @@ async def _watch_fit(client: httpx.AsyncClient, args) -> int:
                     return 130
                 return 0 if data.get("fitted") else 1
     return 1
+
+
+def _print_points(points: list[dict]) -> None:
+    """Every point a fit considered, by KV dtype: what each context would give."""
+    for dtype in dict.fromkeys(p["kv_cache_dtype"] for p in points):
+        row = [p for p in points if p["kv_cache_dtype"] == dtype]
+        cells = []
+        for p in row:
+            what = (f"~{p['slowdown']:.0%}" if p["slowdown"] is not None
+                    else f"{p['kv_tokens']:,} tok" if p["kv_tokens"] else "ok")
+            mark = "" if p["feasible"] else " x"
+            cells.append(f"{p['context'] // 1024}K {what}{mark}"
+                         + ("*" if p["measured"] else ""))
+        print(f"    {dtype:<20} " + "  ".join(cells))
 
 
 async def _show_fits(client: httpx.AsyncClient, intent: str) -> int:
@@ -849,6 +866,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--slot", help="one slot rather than every one")
     p.add_argument("--limit", type=int, help="try at most this many candidates a slot")
     p.add_argument("--show", action="store_true", help="what earlier fits found")
+    p.add_argument("--survey", action="store_true",
+                   help="measure one point a slot, predict the rest, keep nothing")
     p.set_defaults(func=cmd_fit)
 
     p = sub.add_parser("revisions", help="the revisions of a catalogue quant, from the hub")
