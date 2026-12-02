@@ -1387,8 +1387,10 @@ cards to itself leaves the default -- read from the definitions (`placement.util
    arithmetic ranks; it never decides.
    *Built 2026-12-02* (`render.py`; `untwisted render INTENT [--slot S] [--save NAME
    [--link]]`): every slot's candidates, ranked -- those the estimate fits first, the most
-   precise KV first (`auto`, `fp8`, then the plugin's `turboquant_4bit_nc`), then the least
-   offload -- each with its estimate and the reasons for its choices, and a slot that cannot
+   precise KV first (`auto`, `fp8`, then the two 4-bit caches, `nvfp4` and the plugin's
+   `turboquant_4bit_nc` -- the same size, so peers in preference order rather than a
+   precision order; nvfp4 first for its long-context speed, and it works on pre-Blackwell
+   cards too, numerically differently), then the least offload -- each with its estimate and the reasons for its choices, and a slot that cannot
    take the intent at all said as why (no vision tower; splits only without vision; cannot
    split; more context than the model takes). A saved render is a derived configuration and
    can be linked to the intent to run it by hand before tier 2 exists. Checked on real vLLM

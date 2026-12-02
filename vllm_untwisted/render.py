@@ -47,11 +47,14 @@ GiB = 2**30
 #: ~0.4 GiB of context, graphs negligible), for ranking only.
 OVERHEAD_PER_GPU = 1.2 * GiB
 
-#: KV dtypes tried, most precise first, the plugin's 4-bit cache last. Which a backend
-#: supports is system knowledge the estimate does not have -- Gemma 4's mixed head
+#: KV dtypes tried, largest first. The two 4-bit caches are the same size and neither is
+#: the more precise -- they differ numerically, in speed, and in which models they work
+#: with -- so their order is preference: nvfp4 first, for its long-context speed over
+#: turboquant (it works on pre-Blackwell cards too, computing differently). Which a model
+#: and backend take is system knowledge the estimate does not have -- Gemma 4's mixed head
 #: dimensions force a backend that takes fp8 and little else -- so tier 2 is where an
 #: unsupported pairing is found out.
-KV_DTYPES = ("auto", "fp8", "turboquant_4bit_nc")
+KV_DTYPES = ("auto", "fp8", "nvfp4", "turboquant_4bit_nc")
 
 #: Past this many sequences, `performance_mode: throughput` -- beyond vLLM's own behaviour
 #: it changes an expert-cache behaviour that otherwise scales poorly past four requests.
@@ -138,16 +141,27 @@ def render(name: str, req: Requirements, model: CatalogueEntry, quant: Catalogue
         config, notes = _config(name, req, model, quant, facts, slot, degree, vision,
                                 dtype, offloaded)
         if dtype != "auto":
-            more_precise = [c for c in candidates if c.fits]
-            notes.append(f"KV as {dtype}: " + (
-                f"less precise than {more_precise[0].config.option('kv_cache_dtype') or 'auto'}"
-                f", which also fits" if more_precise
-                else "nothing more precise fits by the estimate"))
+            notes.append(f"KV as {dtype}: " + _beside(dtype, candidates))
         if not est.fits:
             notes.append(f"estimated {-est.headroom / GiB:.1f} GiB over the slot's budget")
         candidates.append(Candidate(slot, config, est, notes))
     return sorted(candidates, key=lambda c: (not c.fits, KV_DTYPES.index(
         c.config.option("kv_cache_dtype") or "auto"), c.estimate.offloaded))
+
+
+def _beside(dtype: str, earlier: list[Candidate]) -> str:
+    """How a KV dtype stands against the candidates before it that fit: larger ones are
+    more precise; one the same size is a peer, not a better or worse choice."""
+    size = F.KV_DTYPE_BYTES[dtype]
+    fitting = [(c.config.option("kv_cache_dtype") or "auto") for c in earlier if c.fits]
+    larger = [d for d in fitting if F.KV_DTYPE_BYTES[d] > size]
+    peers = [d for d in fitting if F.KV_DTYPE_BYTES[d] == size]
+    if larger:
+        return f"less precise than {larger[0]}, which also fits"
+    if peers:
+        return (f"the same size as {peers[0]}, which also fits; they differ numerically "
+                f"and in which models take them, not in precision")
+    return "nothing larger fits by the estimate"
 
 
 def _cards(slot: Slot, gpus: Sequence[Gpu]) -> list[Gpu]:

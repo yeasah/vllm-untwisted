@@ -69,10 +69,23 @@ def test_the_most_precise_kv_that_fits_comes_first():
     f = facts(weights=9.0, layers=32)
     cands = R.render("n", req(context=65536), MODEL, QUANT, f, CARD, TWO)
     assert [c.config.option("kv_cache_dtype") for c in cands] == \
-        ["fp8", "turboquant_4bit_nc", None]
-    assert [c.fits for c in cands] == [True, True, False]
-    assert "nothing more precise fits" in cands[0].notes[0]
+        ["fp8", "nvfp4", "turboquant_4bit_nc", None]
+    assert [c.fits for c in cands] == [True, True, True, False]
+    assert "nothing larger fits" in cands[0].notes[0]
     assert "less precise than fp8, which also fits" in cands[1].notes[0]
+    assert "less precise than fp8" in cands[2].notes[0]
+
+
+def test_the_two_4bit_caches_are_peers_not_a_precision_order():
+    """Same size, different numerics: neither is called less precise than the other."""
+    f = facts(weights=12.0, layers=32)    # only the 4-bit caches fit
+    cands = R.render("n", req(context=65536), MODEL, QUANT, f, CARD, TWO)
+    nvfp4, tq = cands[0], cands[1]
+    assert (nvfp4.config.option("kv_cache_dtype"), tq.config.option("kv_cache_dtype")) == \
+        ("nvfp4", "turboquant_4bit_nc")
+    assert nvfp4.fits and tq.fits
+    assert "the same size as nvfp4" in tq.notes[0]
+    assert "less precise" not in tq.notes[0]
 
 
 def test_text_only_from_a_multimodal_checkpoint_leaves_the_tower_out():
