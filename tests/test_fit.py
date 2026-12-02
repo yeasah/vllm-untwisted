@@ -347,3 +347,98 @@ async def test_a_fit_records_the_lora_rank_its_trial_ran_with(box):
     assert f.doc["measured"]["lora_rank"] == 32
     [shown] = (await c.get("/api/intents/Coder/fits")).json()
     assert shown["stale"] == []
+
+
+# -- the host allowance --------------------------------------------------------------------
+
+def experts(vram_pct, disk_gib="0.00", idle="0.00", offloaded="8.00"):
+    return {"experts_vram_pct": str(vram_pct), "experts_disk_gib": disk_gib,
+            "experts_idle_gib": idle, "offloaded_gib": offloaded}
+
+
+def test_the_allowance_used_is_what_was_offloaded_less_what_sat_idle():
+    from vllm_untwisted.engine import EngineConfig
+    config = EngineConfig(name="c", options={"model": "m", "cpu_offload_gb": 10})
+    # 9.90 offloaded, 5.04 idle: 4.86 used, so 5 GiB -- the 4.00bpw capture.
+    assert fit.trimmed_allowance(config, experts(74, idle="5.04", offloaded="9.90")) == 5
+    # An allowance larger than every expert: what was used is what was offloaded.
+    roomy = EngineConfig(name="c", options={"model": "m", "cpu_offload_gb": 20})
+    assert fit.trimmed_allowance(roomy, experts(60, idle="6.00", offloaded="15.00")) == 9
+    # Too little idle to be worth a start; nothing idle; no expert cache; no allowance.
+    assert fit.trimmed_allowance(config, experts(74, idle="0.60")) is None
+    assert fit.trimmed_allowance(config, experts(46, idle="0.00")) is None
+    assert fit.trimmed_allowance(config, None) is None
+    assert fit.trimmed_allowance(EngineConfig(name="c", options={"model": "m"}),
+                                 experts(74, idle="5.04")) is None
+
+
+def test_a_trimmed_start_must_be_no_worse():
+    held = fit.Attempt(1, "fp8", 8, outcome=fit.FITS, experts=experts(74))
+    def trimmed(**kw):
+        return fit.Attempt(2, "fp8", 5, outcome=kw.pop("outcome", fit.FITS),
+                           detail="x", experts=experts(**kw))
+    assert fit.no_worse(held, trimmed(vram_pct=74)) is None
+    assert fit.no_worse(held, trimmed(vram_pct=73)) is None        # a slot's rounding
+    assert "in VRAM" in fit.no_worse(held, trimmed(vram_pct=70))
+    assert "on disk" in fit.no_worse(held, trimmed(vram_pct=74, disk_gib="1.20"))
+    assert "did not hold" in fit.no_worse(held, trimmed(vram_pct=74, outcome=fit.SHORT))
+
+
+@pytest.fixture
+def offloading(box, monkeypatch):
+    """The intent offloads experts: 15 GiB of them, 11 of which the expert cache keeps in
+    VRAM -- so the host needs 4, and a spare GiB, whatever it is allowed."""
+    c, store, app = box
+
+    async def moe(*a, **kw):
+        return facts(weights=20.0, experts=15.0, layers=4, max_pos=262144)
+    monkeypatch.setattr(F, "gather", moe)
+    monkeypatch.setenv("FAKE_EXPERTS_GIB", "15")
+    monkeypatch.setenv("FAKE_EXPERTS_VRAM_GIB", "11")
+    req = store.get_intent("Coder").requirements
+    store.update_intent("Coder", requirements=Requirements(
+        quant=req.quant, revision="4.0bpw", context=200_000, offload_gib=12.0,
+        offload=("experts",)))
+    return box
+
+
+async def test_host_ram_pinned_and_never_used_is_given_back(offloading):
+    c, store, app = offloading
+    events = await run_fit(c, app, slot="card0")
+    # fp8 held with the whole 12 GiB allowed, 7 of it idle; again with 5, no worse, kept.
+    assert attempts(events) == [("auto", "short"), ("fp8", "fits"), ("fp8", "fits")]
+    kept = store.get("Coder @ card0")
+    assert kept.config.option("cpu_offload_gb") == 5
+    [f] = (await c.get("/api/intents/Coder/fits")).json()
+    assert f["measured"]["trim"] is True and f["measured"]["offload_gib"] == 5
+    assert f["measured"]["experts"]["experts_idle_gib"] == "0.00"
+    assert "7.00 GiB of the 12 GiB host allowance pinned and idle" in f["attempts"][1]["detail"]
+    assert [e.name for e in store.list()] == ["Coder @ card0"]
+
+
+async def test_a_trim_that_costs_anything_is_not_kept(offloading, monkeypatch):
+    c, store, app = offloading
+    monkeypatch.setenv("FAKE_NO_SPILL", "6")   # below 6 GiB, the KV cache pays for it
+    events = await run_fit(c, app, slot="card0")
+    assert attempts(events) == [("auto", "short"), ("fp8", "fits"), ("fp8", "untrimmed")]
+    kept = store.get("Coder @ card0")
+    assert kept.config.option("cpu_offload_gb") == 12
+    [f] = (await c.get("/api/intents/Coder/fits")).json()
+    assert f["measured"]["trim"] is False
+    assert "kept 12 GiB allowed: with 5, it did not hold" in f["attempts"][2]["detail"]
+    assert [e.name for e in store.list()] == ["Coder @ card0"]
+
+
+async def test_a_fit_cancelled_while_trimming_keeps_nothing(offloading, monkeypatch):
+    c, store, app = offloading
+    monkeypatch.setenv("FAKE_SLOW_BELOW_GB", "6")   # the trimmed start takes its time
+    async with app.state.events.subscribe() as queue:
+        assert (await c.post("/api/intents/Coder/fit", json={"slot": "card0"})
+                ).status_code == 202
+        while True:
+            e = await asyncio.wait_for(queue.get(), 15)
+            if e.type == "fit.attempt" and e.data.get("trim"):
+                break
+        assert (await c.post("/api/fit/cancel")).json() == {"cancelled": True}
+    assert app.state.manager.engines == {}
+    assert store.list() == [] and store.fits() == []

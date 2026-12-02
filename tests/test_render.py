@@ -128,15 +128,19 @@ def test_more_context_than_the_model_takes_is_unrenderable():
         best(context=262144)
 
 
-def test_offload_is_only_what_is_needed_within_what_is_allowed():
-    """A MoE whose experts do not fit with full-precision KV: offload in whole GiB, only as
-    much as the estimate is short, never past the allowance or the experts themselves."""
+def test_offloaded_experts_get_the_whole_allowance():
+    """A MoE whose experts do not fit with full-precision KV. The expert cache keeps in VRAM
+    what fits whatever the host is allowed, so less allowed only means more on disk: the
+    whole allowance, in whole GiB, never past the experts themselves -- a fit trims it."""
     f = facts(weights=16.0, experts=12.0)
-    c = R.render("n", req(offload_gib=8, offload=("experts",)), MODEL, QUANT, f, CARD,
+    c = R.render("n", req(offload_gib=8.5, offload=("experts",)), MODEL, QUANT, f, CARD,
                  TWO)[0]
     off = c.config.option("cpu_offload_gb")
-    assert c.fits and 1 <= off <= 8 and off == c.estimate.offloaded / GiB
+    assert c.fits and off == 8 and off == c.estimate.offloaded / GiB
     assert c.config.option("cpu_offload_params") == ["experts"]
+    roomy = R.render("n", req(offload_gib=40, offload=("experts",)), MODEL, QUANT, f, CARD,
+                     TWO)[0]
+    assert roomy.config.option("cpu_offload_gb") == 12
     # Nothing allowed, nothing offloaded -- and so nothing fits.
     plain = R.render("n", req(), MODEL, QUANT, f, CARD, TWO)
     assert not any(c.fits for c in plain) and plain[0].config.option("cpu_offload_gb") is None
@@ -233,3 +237,12 @@ def test_an_exl3_token_embedding_is_not_counted_against_vram():
     assert best(facts=f).estimate.weights == f["bytes"]["total"] - int(2.4 * GiB)
     stock = facts(weights=9.4, embedding=2.4, exl3=False)
     assert best(facts=stock).estimate.weights == stock["bytes"]["total"]
+
+
+def test_offload_without_the_expert_cache_is_only_what_is_needed():
+    """Not EXL3, or no experts offloaded: nothing reclaims VRAM afterwards, so only as much
+    as the estimate is short, within the allowance."""
+    f = facts(weights=16.0, experts=12.0, exl3=False)
+    c = R.render("n", req(offload_gib=8, offload=("experts",)), MODEL, QUANT, f, CARD,
+                 TWO)[0]
+    assert c.fits and 1 <= c.config.option("cpu_offload_gb") < 8

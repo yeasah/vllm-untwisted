@@ -53,6 +53,35 @@ MAX_LEN = 4096
 KV_SCALE = {"auto": 1.0, "fp8": 2.0, "nvfp4": 3.6, "turboquant_4bit_nc": 3.6}
 
 
+def expert_cache(allowed: float, tokens: int) -> int:
+    """The plugin's expert cache, when FAKE_EXPERTS_GIB says there are experts: VRAM slots
+    hold FAKE_EXPERTS_VRAM_GIB of them whatever is allowed; host rows hold what the
+    allowance lets them, less a spare GiB; the rest is on disk. FAKE_NO_SPILL=N stands for
+    a model the disk tier cannot run: allowed less than N GiB, what the host does not take
+    is held resident in VRAM at load, which costs the KV cache. Prints the plugin's lines,
+    and returns the KV cache left."""
+    total = float(os.environ.get("FAKE_EXPERTS_GIB", 0))
+    if not total or not allowed:
+        return tokens
+    vram = float(os.environ.get("FAKE_EXPERTS_VRAM_GIB", 0))
+    spare = 1.0
+    pinned = min(allowed, total)
+    outside = total - vram
+    if allowed < float(os.environ.get("FAKE_NO_SPILL", 0)):
+        tokens = 1000
+    held = min(max(pinned - spare, 0.0), outside)
+    disk = outside - held
+    idle = max(pinned - held - spare, 0.0)
+    pct = lambda x: round(100 * x / total)  # noqa: E731
+    print(f"(EngineCore pid=1) INFO [cpu_offload.py:1662] cpu-offload: {pinned:.2f} GiB of "
+          f"EXL3 weights in 100 tensors across 40 layers offloaded to host memory", flush=True)
+    print(f"(EngineCore pid=1) INFO [expert_cache.py:785] expert placement: VRAM {vram:.2f} "
+          f"GiB ({pct(vram)}%), host RAM {held:.2f} GiB ({pct(held)}%) in {pinned:.2f} GiB "
+          f"pinned ({spare:.2f} GiB of spare rows to swap through, {idle:.2f} GiB idle), "
+          f"disk {disk:.2f} GiB ({pct(disk)}%)", flush=True)
+    return tokens
+
+
 def record(event: str) -> None:
     if EVENTS_FILE:
         with open(EVENTS_FILE, "a") as fh:
@@ -158,6 +187,7 @@ def main() -> int:
     ap.add_argument("--served-model-name")
     ap.add_argument("--max-model-len")
     ap.add_argument("--kv-cache-dtype", default="auto")
+    ap.add_argument("--cpu-offload-gb", type=float, default=0.0)
     # From the environment too, for a configuration a test did not write (a fit's).
     ap.add_argument("--fake-kv-tokens", type=int,
                     default=int(os.environ.get("FAKE_KV_TOKENS", AUTO_LEN)),
@@ -207,6 +237,9 @@ def main() -> int:
               f"available memory, the estimated maximum model length is {tokens}.",
               flush=True)
         return 1
+    tokens = expert_cache(args.cpu_offload_gb, tokens)
+    if 0 < args.cpu_offload_gb < float(os.environ.get("FAKE_SLOW_BELOW_GB", 0)):
+        time.sleep(30)  # a slow start, for only some configurations
     print(f"(EngineCore pid=1) INFO [kv_cache_utils.py:1883] GPU KV cache size: "
           f"{tokens:,} tokens, Maximum concurrency for {tokens:,} tokens per request: "
           f"1.00x", flush=True)

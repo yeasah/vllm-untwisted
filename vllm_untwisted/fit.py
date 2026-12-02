@@ -56,10 +56,20 @@ SHORT = "short"
 #: Failed for some other reason, which says nothing about room.
 FAILED = "failed"
 
-#: What the expert cache reports about where its experts went, kept with an attempt.
+#: What the expert cache reports about where its experts went, kept with an attempt --
+#: with everything offloaded, which the host allowance is spent on.
 EXPERT_FACTS = ("experts_vram_pct", "experts_host_pct", "experts_disk_pct",
                 "experts_vram_gib", "experts_host_gib", "experts_disk_gib",
-                "experts_pinned_gib", "experts_idle_gib")
+                "experts_pinned_gib", "experts_spare_gib", "experts_idle_gib",
+                "offloaded_gib")
+
+#: Host RAM pinned and idle below which trimming the allowance is not worth a start.
+TRIM_AT_GIB = 1.0
+#: A trimmed start is kept only if this much of the experts' share in VRAM, at most, is
+#: lost -- the rounding of slots per layer moves it by a point either way.
+TRIM_VRAM_SLACK_PCT = 1
+#: An attempt that trimmed the host allowance and was not kept: no worse, or not at all.
+UNTRIMMED = "untrimmed"
 
 
 @dataclass
@@ -78,6 +88,8 @@ class Attempt:
     experts: dict[str, str] | None = None
     #: The `max_lora_rank` it started with, for the intent's adapters; None without LoRA.
     lora_rank: int | None = None
+    #: Whether it was the winner again with less host RAM allowed (`trimmed_allowance`).
+    trim: bool = False
 
     def to_doc(self) -> dict:
         return asdict(self)
@@ -135,69 +147,147 @@ def _tokens(facts: dict[str, str]) -> int | None:
     return int(raw.replace(",", "")) if raw else None
 
 
+def trimmed_allowance(config: EngineConfig, experts: dict[str, str] | None) -> int | None:
+    """The `cpu_offload_gb` a configuration that held actually used, when it pinned
+    enough more than that to be worth a start to give back -- else None.
+
+    With an explicit context the plugin hosts every expert the allowance lets it, then the
+    expert cache's VRAM slots take theirs out of the host rows, and the rows they empty stay
+    pinned for the engine's life. So what it needs is everything offloaded less what sits
+    idle -- held rows, spare rows to swap through, and whatever else was offloaded -- in
+    whole GiB, rounded up."""
+    allowed = config.option("cpu_offload_gb")
+    if not allowed or not experts or "experts_idle_gib" not in experts \
+            or "offloaded_gib" not in experts:
+        return None
+    idle = float(experts["experts_idle_gib"])
+    if idle < TRIM_AT_GIB:
+        return None
+    need = math.ceil(float(experts["offloaded_gib"]) - idle)
+    return need if 0 < need < float(allowed) else None
+
+
+def no_worse(before: Attempt, after: Attempt) -> str | None:
+    """Why a trimmed start is worse than the one it trims, or None if it is not: it must
+    hold, keep the experts' share in VRAM, and put nothing more on disk. Less host RAM
+    leaves more experts out of host rows at load -- read from disk where the disk tier can
+    run, but held resident in VRAM before the KV cache is sized where it cannot."""
+    if after.outcome != FITS:
+        return f"it did not hold with less: {after.detail}"
+    b, a = before.experts or {}, after.experts or {}
+    if "experts_vram_pct" not in a:
+        return "it reported no expert placement to compare"
+    if int(a["experts_vram_pct"]) < int(b["experts_vram_pct"]) - TRIM_VRAM_SLACK_PCT:
+        return (f"{a['experts_vram_pct']}% of experts in VRAM against "
+                f"{b['experts_vram_pct']}%")
+    if float(a.get("experts_disk_gib", 0)) > float(b.get("experts_disk_gib", 0)) + 0.05:
+        return (f"{a['experts_disk_gib']} GiB of experts on disk against "
+                f"{b.get('experts_disk_gib', '0')}")
+    return None
+
+
 async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                    candidates: Sequence[Candidate], launcher: Sequence[str],
                    launch: Callable[[Engine], Awaitable[Started | None]],
                    stop: Callable[[str], Awaitable[None]],
                    publish: Callable[..., None], limit: int | None = None) -> SlotResult:
-    """Start a slot's candidates in order until one holds. Each runs as the intent's trial
-    -- with its adapters and templates, since they take memory too -- and is stopped once
-    measured. The losers' configurations are removed whatever happens."""
+    """Start a slot's candidates in order until one holds; then, if it pinned host RAM it
+    never used, once more with less allowed (`trimmed_allowance`), kept only if it measures
+    no worse. Each runs as the intent's trial -- with its adapters and templates, since they
+    take memory too -- and is stopped once measured. Configurations not kept are removed
+    whatever happens."""
     req = intent.requirements
     result = SlotResult(slot)
     trials: list[str] = []
+    tried = candidates[:limit] if limit else candidates
+    of = len(tried)
+
+    async def trial(attempt: Attempt, name: str, config: EngineConfig) -> str | None:
+        """Start one configuration and judge it into `attempt`; its id, or None if the slot
+        was taken (and the result marked interrupted)."""
+        result.attempts.append(attempt)
+        cid = store.add(EngineConfig(name=f"{name} (fit trial {attempt.n})",
+                                     options=config.options, env=config.env,
+                                     launcher=tuple(launcher)),
+                        origin="derived", derived_by="fit",
+                        description=f"a trial of fitting {intent.name!r} to {slot.name}")
+        trials.append(cid)
+        try:
+            engine = manager.reserve(cid, slot=slot.id or None, intent=intent, trial=True)
+        except NoRoom as exc:
+            attempt.outcome, attempt.detail = FAILED, f"the slot is in use: {exc}"
+            result.interrupted = (f"{slot.name} is in use ({exc}); stop what runs there, "
+                                  f"or fit another slot")
+            _publish_attempt(publish, intent, slot, attempt, of)
+            return None
+        attempt.run_id = engine.id
+        _publish_attempt(publish, intent, slot, attempt, of)
+        try:
+            started = await launch(engine)
+            # Read before stopping it, which settles its state as stopped.
+            ready = started is not None and started.ok
+            record = started.record if started is not None else None
+            facts = dict(record.facts) if record is not None else {}
+            failure = record.failure if record is not None else None
+        finally:
+            # Measured, or failed: either way it has done its job. Shielded, so a
+            # cancelled fit still stops what it started.
+            with contextlib.suppress(Exception):
+                await asyncio.shield(stop(engine.id))
+        attempt.outcome, attempt.detail = judge(
+            req, ready=ready, facts=facts, compile_state=engine.supervisor.compile_state,
+            failure_kind=failure.kind if failure else None,
+            failure=(failure.summary if failure else engine.error))
+        attempt.tokens = _tokens(facts)
+        launched = engine.launched
+        if launched is not None and launched.option("enable_lora"):
+            attempt.lora_rank = int(launched.option("max_lora_rank"))
+        attempt.compile_state = engine.supervisor.compile_state
+        attempt.startup_seconds = record.startup_seconds if record else None
+        attempt.experts = {k: facts[k] for k in EXPERT_FACTS if k in facts} or None
+        return cid
+
     try:
-        for n, cand in enumerate(candidates[:limit] if limit else candidates, 1):
+        for n, cand in enumerate(tried, 1):
             attempt = Attempt(n, cand.config.option("kv_cache_dtype") or "auto",
                               round(cand.estimate.offloaded / GiB, 2))
-            result.attempts.append(attempt)
-            config = EngineConfig(name=f"{cand.config.name} (fit trial {n})",
-                                  options=cand.config.options, env=cand.config.env,
-                                  launcher=tuple(launcher))
-            cid = store.add(config, origin="derived", derived_by="fit",
-                            description=f"a trial of fitting {intent.name!r} to {slot.name}")
-            trials.append(cid)
-            try:
-                engine = manager.reserve(cid, slot=slot.id or None, intent=intent,
-                                         trial=True)
-            except NoRoom as exc:
-                attempt.outcome, attempt.detail = FAILED, f"the slot is in use: {exc}"
-                result.interrupted = (f"{slot.name} is in use ({exc}); stop what runs "
-                                      f"there, or fit another slot")
-                _publish_attempt(publish, intent, slot, attempt, len(candidates))
+            cid = await trial(attempt, cand.config.name, cand.config)
+            if cid is None:
                 return result
-            attempt.run_id = engine.id
-            _publish_attempt(publish, intent, slot, attempt, len(candidates))
-            try:
-                started = await launch(engine)
-                # Read before stopping it, which settles its state as stopped.
-                ready = started is not None and started.ok
-                record = started.record if started is not None else None
-                facts = dict(record.facts) if record is not None else {}
-                failure = record.failure if record is not None else None
-            finally:
-                # Measured, or failed: either way it has done its job. Shielded, so a
-                # cancelled fit still stops what it started.
-                with contextlib.suppress(Exception):
-                    await asyncio.shield(stop(engine.id))
-            attempt.outcome, attempt.detail = judge(
-                req, ready=ready, facts=facts,
-                compile_state=engine.supervisor.compile_state,
-                failure_kind=failure.kind if failure else None,
-                failure=(failure.summary if failure else engine.error))
-            attempt.tokens = _tokens(facts)
-            launched = engine.launched
-            if launched is not None and launched.option("enable_lora"):
-                attempt.lora_rank = int(launched.option("max_lora_rank"))
-            attempt.compile_state = engine.supervisor.compile_state
-            attempt.startup_seconds = record.startup_seconds if record else None
-            experts = {k: facts[k] for k in EXPERT_FACTS if k in facts}
-            attempt.experts = experts or None
-            _publish_attempt(publish, intent, slot, attempt, len(candidates))
-            if attempt.outcome == FITS:
-                result.config_id, result.name = cid, cand.config.name
+            if attempt.outcome != FITS:
+                _publish_attempt(publish, intent, slot, attempt, of)
+                continue
+            result.config_id, result.name = cid, cand.config.name
+            less = trimmed_allowance(cand.config, attempt.experts)
+            if less is None:
+                _publish_attempt(publish, intent, slot, attempt, of)
                 return result
+            idle = attempt.experts["experts_idle_gib"]
+            attempt.detail += (f"; {idle} GiB of the {cand.config.option('cpu_offload_gb')} "
+                               f"GiB host allowance pinned and idle -- trying {less}")
+            _publish_attempt(publish, intent, slot, attempt, of)
+            trimmed = Attempt(n + 1, attempt.kv_cache_dtype, float(less), trim=True)
+            tcid = await trial(trimmed, cand.config.name,
+                               cand.config.with_options(cpu_offload_gb=less))
+            if tcid is None:
+                result.interrupted = None   # what held is still a finding
+                result.attempts[-1].outcome = UNTRIMMED
+                return result
+            if (worse := no_worse(attempt, trimmed)) is None:
+                result.config_id = tcid
+                trimmed.detail += (f"; with {less} GiB of host RAM allowed rather than "
+                                   f"{cand.config.option('cpu_offload_gb')}")
+            else:
+                trimmed.outcome = UNTRIMMED
+                trimmed.detail = (f"kept {cand.config.option('cpu_offload_gb')} GiB allowed: "
+                                  f"with {less}, {worse}")
+            _publish_attempt(publish, intent, slot, trimmed, of)
+            return result
         return result
+    except asyncio.CancelledError:
+        # Nothing is kept from a cancelled fit, even a winner found before the trim.
+        result.config_id = None
+        raise
     finally:
         for cid in trials:
             if cid != result.config_id:
@@ -244,13 +334,14 @@ def keep(store: Store, intent: Intent, result: SlotResult, *,
             # The name is someone else's configuration: keep both, and say when.
             store.rename(winner, f"{result.name} (fitted "
                          f"{datetime.now(UTC):%Y-%m-%d %H%M})")
-        won = next(a for a in result.attempts if a.outcome == FITS)
+        won = next(a for a in reversed(result.attempts) if a.outcome == FITS)
         store.describe(winner, f"fitted {intent.name!r} to {slot.name} (tier {TIER}): "
                                f"{won.detail}")
     elif old_cid is not None and not any(i.configuration_id == old_cid
                                          for i in store.intents()):
         store.delete(old_cid)
-    winning = next((a for a in result.attempts if a.outcome == FITS), None)
+    # The last that held: a trimmed allowance, when one was kept.
+    winning = next((a for a in reversed(result.attempts) if a.outcome == FITS), None)
     store.put_fit(intent.id, slot.id, result.config_id, TIER, {
         "requirements": intent.requirements.to_doc(),
         "need_tokens": need_tokens(intent.requirements),

@@ -1495,6 +1495,22 @@ The idle figure is an allowance larger than the placement used: rows the VRAM sl
 stay pinned for the life of the engine. So a fit can measure the allowance as well as the
 KV -- held plus spare rows is what that configuration needs from host RAM.
 
+*Built 2026-12-02*: **a fit gives back host RAM it pinned and never used.** The plugin's
+own cap on hosting applies only at `--max-model-len auto`, and fitted configurations pin
+their length, so it falls to the fit. Once a slot's candidate holds, if its placement shows
+at least a GiB pinned and idle, the fit starts it once more with `cpu_offload_gb` cut to
+what was used -- everything offloaded less what sat idle, rounded up -- and keeps that only
+if it measures no worse: it holds, keeps the experts' share in VRAM (within a point), and
+puts nothing more on disk. Less allowed leaves more experts out of host rows at load, which
+the disk tier reads on use where it can run, but which stay resident in VRAM, at the KV
+cache's expense, where it cannot -- hence measured, not assumed. And since the expert cache
+keeps in VRAM what fits whatever the host is allowed, a smaller allowance never keeps more
+there, only leaves more on disk: so for offloaded EXL3 experts the renderer now offers the
+intent's whole allowance (to the experts' size) and lets the fit pare it down, where before
+it offered only what the estimate was short. Qwen3.6-35B-A3B 4.00bpw at 32K on one card,
+12 GiB allowed: 6.97 GiB pinned and idle; trimmed to 5 GiB, the same 74% / 26% / 0%
+placement, 0.12 GiB idle -- 7 GiB of host RAM back, for one more start.
+
 Kept apart, for after: tier 3's depth walk; the interactive configurator; and the plugin's
 **expert cache** as a fit dimension in its own right -- its residency at each of its three
 tiers (VRAM, host RAM, disk) moves performance a long way, it reports its exact allocations

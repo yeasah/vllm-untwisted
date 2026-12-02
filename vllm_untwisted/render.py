@@ -140,9 +140,17 @@ def render(name: str, req: Requirements, model: CatalogueEntry, quant: Catalogue
         short = weights + kv + overhead - budget
         offloaded = 0.0
         if short > 0 and offloadable > 0:
-            # As much as is needed, in whole GiB, within both the allowance and what can
-            # actually be moved; the plugin's expert cache uses the rest of VRAM.
-            offloaded = min(math.ceil(short / GiB) * GiB, req.offload_gib * GiB, offloadable)
+            if _expert_cache(req, facts):
+                # The whole allowance. The plugin's expert cache keeps in VRAM what fits
+                # there however much the host is allowed, so a smaller allowance keeps no
+                # more in VRAM -- it only leaves the rest on disk. A fit then gives back
+                # what the host did not use (`fit.trimmed_allowance`).
+                offloaded = min(math.floor(req.offload_gib) * GiB, offloadable)
+            else:
+                # As much as is needed, in whole GiB, within both the allowance and what
+                # can actually be moved.
+                offloaded = min(math.ceil(short / GiB) * GiB, req.offload_gib * GiB,
+                                offloadable)
         est = Estimate(weights, kv, overhead, offloaded, budget)
         config, notes = _config(name, req, model, quant, facts, slot, degree, vision,
                                 dtype, offloaded)
@@ -172,6 +180,11 @@ def _beside(dtype: str, earlier: list[Candidate]) -> str:
 def _cards(slot: Slot, gpus: Sequence[Gpu]) -> list[Gpu]:
     known = {g.index: g for g in gpus}
     return [known[i] for i in slot.gpus if i in known]
+
+
+def _expert_cache(req: Requirements, facts: dict) -> bool:
+    """Whether offloaded experts go to the plugin's expert cache: EXL3 experts, offloaded."""
+    return F.exl3(facts) and "experts" in req.offload and facts["bytes"].get("experts", 0) > 0
 
 
 def _offloadable(req: Requirements, facts: dict, vision: bool) -> float:
@@ -217,7 +230,9 @@ def _config(name: str, req: Requirements, model: CatalogueEntry, quant: Catalogu
         options["cpu_offload_params"] = [OFFLOAD_PARAMS[f] for f in req.offload
                                          if f != "vision" or vision]
         notes.append(f"offloads {offloaded / GiB:.0f} GiB to host RAM, of the "
-                     f"{req.offload_gib:g} allowed")
+                     f"{req.offload_gib:g} allowed"
+                     + ("; the expert cache keeps in VRAM what fits, and a fit gives back "
+                        "what the host does not use" if _expert_cache(req, facts) else ""))
     if req.concurrency > THROUGHPUT_PAST:
         options["performance_mode"] = "throughput"
     env = {}

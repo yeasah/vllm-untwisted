@@ -279,9 +279,11 @@ async def _watch_fit(client: httpx.AsyncClient, args) -> int:
             if data.get("intent") != intent_id:
                 continue
             if event == "fit.attempt":
-                head = (f"{data['slot']} #{data['n']}/{data['of']} KV {data['kv_cache_dtype']}"
-                        + (f", {data['offload_gib']:g} GiB offloaded"
-                           if data["offload_gib"] else ""))
+                head = (f"{data['slot']} trim: KV {data['kv_cache_dtype']}, "
+                        f"{data['offload_gib']:g} GiB of host RAM allowed" if data.get("trim")
+                        else f"{data['slot']} #{data['n']}/{data['of']} KV "
+                        f"{data['kv_cache_dtype']}" + (f", {data['offload_gib']:g} GiB offloaded"
+                                                       if data["offload_gib"] else ""))
                 if data["outcome"] == "starting":
                     print(f"{head}: starting")
                     continue

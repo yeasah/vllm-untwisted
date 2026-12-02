@@ -369,9 +369,9 @@ Exists (`untwisted fit`, 2026-12-02): candidates started as non-routable trials 
 estimate's order, the first that holds kept per intent and slot with every attempt, refits
 replacing, staleness on requirement and slot-budget changes; run on real vLLM. Intents run
 their fits (step 5, same day): placement offers an intent only its fitted slots, each with
-the configuration found there. What remains is two things a fit could measure but does not
-use yet: the expert cache's residency (recorded with each attempt; choosing on it is the
-expert-cache fit dimension) and host RAM an offload allowance pins but never uses.
+the configuration found there. A fit gives back host RAM an offload allowance pinned and
+never used (same day). What remains is the expert cache's residency, recorded with each
+attempt; choosing on it is the expert-cache fit dimension.
 
 **Candidate approach:** explicit only, in the background with progress on the event stream
 -- several engine starts is not something a request should set off. One start measures:
