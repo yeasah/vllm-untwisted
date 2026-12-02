@@ -47,14 +47,18 @@ GiB = 2**30
 #: ~0.4 GiB of context, graphs negligible), for ranking only.
 OVERHEAD_PER_GPU = 1.2 * GiB
 
-#: KV dtypes tried, largest first. The two 4-bit caches are the same size and neither is
-#: the more precise -- they differ numerically, in speed, and in which models they work
-#: with -- so their order is preference: nvfp4 first, for its long-context speed over
-#: turboquant (it works on pre-Blackwell cards too, computing differently). Which a model
+#: KV dtypes tried, most precise first. The two 4-bit caches are peers: neither is the more
+#: precise -- they differ numerically, in speed, in size (turboquant holds about a third
+#: more), and in which models they work with -- so their order is preference: nvfp4 first,
+#: for its long-context speed over turboquant (it works on pre-Blackwell cards too,
+#: computing differently). Which a model
 #: and backend take is system knowledge the estimate does not have -- Gemma 4's mixed head
 #: dimensions force a backend that takes fp8 and little else -- so tier 2 is where an
 #: unsupported pairing is found out.
 KV_DTYPES = ("auto", "fp8", "nvfp4", "turboquant_4bit_nc")
+
+#: Precision, which is not size: higher is more precise, equal is a peer.
+PRECISION = {"auto": 2, "fp8": 1, "nvfp4": 0, "turboquant_4bit_nc": 0}
 
 #: Past this many sequences, `performance_mode: throughput` -- beyond vLLM's own behaviour
 #: it changes an expert-cache behaviour that otherwise scales poorly past four requests.
@@ -125,7 +129,9 @@ def render(name: str, req: Requirements, model: CatalogueEntry, quant: Catalogue
     budget = sum(min(slot.vram_gib * GiB, g.total_gib * GiB) for g in cards) if cards \
         else slot.vram_gib * GiB * max(degree, 1)
     overhead = OVERHEAD_PER_GPU * max(degree, 1)
-    weights = F.weight_bytes(facts, vision=vision)
+    # The plugin keeps an EXL3 checkpoint's token embedding in host RAM (re-quantized,
+    # `EXL3_EMBED_HOST`, on by default): bf16 in the file, next to nothing in VRAM.
+    weights = F.weight_bytes(facts, vision=vision, embedding=not F.exl3(facts))
     offloadable = _offloadable(req, facts, vision)
 
     candidates = []
@@ -150,18 +156,17 @@ def render(name: str, req: Requirements, model: CatalogueEntry, quant: Catalogue
 
 
 def _beside(dtype: str, earlier: list[Candidate]) -> str:
-    """How a KV dtype stands against the candidates before it that fit: larger ones are
-    more precise; one the same size is a peer, not a better or worse choice."""
-    size = F.KV_DTYPE_BYTES[dtype]
+    """How a KV dtype stands against the candidates before it that fit: more precise ones
+    are better; a peer is not a better or worse choice, only a different one."""
     fitting = [(c.config.option("kv_cache_dtype") or "auto") for c in earlier if c.fits]
-    larger = [d for d in fitting if F.KV_DTYPE_BYTES[d] > size]
-    peers = [d for d in fitting if F.KV_DTYPE_BYTES[d] == size]
-    if larger:
-        return f"less precise than {larger[0]}, which also fits"
+    better = [d for d in fitting if PRECISION[d] > PRECISION[dtype]]
+    peers = [d for d in fitting if PRECISION[d] == PRECISION[dtype]]
+    if better:
+        return f"less precise than {better[0]}, which also fits"
     if peers:
-        return (f"the same size as {peers[0]}, which also fits; they differ numerically "
+        return (f"a peer of {peers[0]}, which also fits; they differ numerically, in size "
                 f"and in which models take them, not in precision")
-    return "nothing larger fits by the estimate"
+    return "nothing more precise fits by the estimate"
 
 
 def _cards(slot: Slot, gpus: Sequence[Gpu]) -> list[Gpu]:
@@ -216,7 +221,7 @@ def _config(name: str, req: Requirements, model: CatalogueEntry, quant: Catalogu
     if req.concurrency > THROUGHPUT_PAST:
         options["performance_mode"] = "throughput"
     env = {}
-    if (facts["config"].get("quantization_config") or {}).get("quant_method") == "exl3":
+    if F.exl3(facts):
         # The expert cache sizes itself from the KV it must leave room for.
         env["EXL3_KV_RESERVE"] = f"{req.kv_reserve:g}"
     budget = "whole box" if slot.id == WHOLE_BOX else slot.name

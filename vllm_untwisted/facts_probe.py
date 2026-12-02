@@ -23,7 +23,8 @@ from importlib import metadata
 
 
 #: The shape of what this prints. A cached result of another shape is read as stale.
-SCHEMA = 2
+#: 3: the token embedding's bytes.
+SCHEMA = 3
 
 
 def snapshot(repo: str, revision: str) -> tuple[str | None, str | None]:
@@ -93,6 +94,10 @@ def gather(repo: str, revision: str, degrees: list[int]) -> dict:
         "generation": _json_file(local, repo, revision, "generation_config.json"),
         "bytes": {"total": survey["bytes"], "vision": bytes_where(vision),
                   "mtp": bytes_where(("mtp",)),
+                  # The text model's token embedding, which the plugin keeps in host RAM.
+                  "embedding": sum(b for n, (_s, _d, b) in tensors.items()
+                                   if "embed_tokens." in n
+                                   and not any(m in n for m in never)),
                   # Routed experts: what offloading experts to host RAM can free.
                   "experts": bytes_where((".experts.",)),
                   "buckets": {k: v["bytes"] for k, v in survey["buckets"].items()}},

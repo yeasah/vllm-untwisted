@@ -20,10 +20,13 @@ from collections.abc import Sequence
 from vllm_untwisted import engine_env, facts_probe
 from vllm_untwisted.adapters import hub_cache
 
-#: Bytes per element of a KV cache dtype, for the estimate. The quantized cache dtypes are
-#: approximate: their scales and grouping vary by backend.
+#: Bytes per element of a KV cache dtype, for the estimate. The 4-bit ones are what vLLM
+#: actually got per element, scales and layout included, not their nominal half byte:
+#: measured by one fit on Qwen3.8-27B (2026-12-02), each dtype's capacity in one slot --
+#: 80,704 tokens as auto, 161,600 as fp8, 202,752 as nvfp4, 270,422 as turboquant. One
+#: model's figures, and a backend's layout can move them.
 KV_DTYPE_BYTES = {"auto": 2.0, "bfloat16": 2.0, "fp8": 1.0, "fp8_e4m3": 1.0,
-                  "fp8_e5m2": 1.0, "turboquant_4bit_nc": 0.55, "nvfp4": 0.55}
+                  "fp8_e5m2": 1.0, "turboquant_4bit_nc": 0.6, "nvfp4": 0.8}
 
 
 async def gather(store, repo: str, revision: str, launcher: Sequence[str],
@@ -98,11 +101,18 @@ def kv_bytes(facts: dict, context: int, dtype: str = "auto") -> float:
     return full + sliding
 
 
-def weight_bytes(facts: dict, *, vision: bool = True, mtp: bool = False) -> int:
-    """Bytes of weights an engine loads: all of them, less the vision tower when serving
-    text only, and less the MTP head unless it drafts."""
+def weight_bytes(facts: dict, *, vision: bool = True, mtp: bool = False,
+                 embedding: bool = True) -> int:
+    """Bytes of weights an engine loads into VRAM: all of them, less the vision tower when
+    serving text only, less the MTP head unless it drafts, and less the token embedding
+    where it lives in host RAM instead."""
     b = facts["bytes"]
-    return b["total"] - (0 if vision else b["vision"]) - (0 if mtp else b["mtp"])
+    return (b["total"] - (0 if vision else b["vision"]) - (0 if mtp else b["mtp"])
+            - (0 if embedding else b.get("embedding", 0)))
+
+
+def exl3(facts: dict) -> bool:
+    return (facts["config"].get("quantization_config") or {}).get("quant_method") == "exl3"
 
 
 def multimodal(facts: dict) -> bool:

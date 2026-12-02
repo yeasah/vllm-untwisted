@@ -23,15 +23,16 @@ QUANT = CatalogueEntry("cat_q", "quant", "cat_m", "EXL3", None, {"repo": "org/m-
                        "shipped", False)
 
 
-def facts(*, weights=8.0, vision=0.0, experts=0.0, mtp=0.0, layers=16, kv_heads=8,
-          head=128, tp=None, exl3=True, max_pos=131072) -> dict:
+def facts(*, weights=8.0, vision=0.0, experts=0.0, mtp=0.0, embedding=0.0, layers=16,
+          kv_heads=8, head=128, tp=None, exl3=True, max_pos=131072) -> dict:
     return {"schema": SCHEMA, "repo": "org/m-exl3", "revision": "4.0bpw", "commit": "c" * 40,
             "source": "cache", "generation": {}, "clean": True, "unrecognized": {},
             "config": {"num_hidden_layers": layers, "num_key_value_heads": kv_heads,
                        "head_dim": head, "max_position_embeddings": max_pos,
                        "quantization_config": {"quant_method": "exl3" if exl3 else "fp8"}},
             "bytes": {"total": int((weights + vision + mtp) * GiB), "vision": int(vision * GiB),
-                      "mtp": int(mtp * GiB), "experts": int(experts * GiB), "buckets": {}},
+                      "mtp": int(mtp * GiB), "experts": int(experts * GiB),
+                      "embedding": int(embedding * GiB), "buckets": {}},
             "tp": tp or {}}
 
 
@@ -71,20 +72,20 @@ def test_the_most_precise_kv_that_fits_comes_first():
     assert [c.config.option("kv_cache_dtype") for c in cands] == \
         ["fp8", "nvfp4", "turboquant_4bit_nc", None]
     assert [c.fits for c in cands] == [True, True, True, False]
-    assert "nothing larger fits" in cands[0].notes[0]
+    assert "nothing more precise fits" in cands[0].notes[0]
     assert "less precise than fp8, which also fits" in cands[1].notes[0]
     assert "less precise than fp8" in cands[2].notes[0]
 
 
 def test_the_two_4bit_caches_are_peers_not_a_precision_order():
-    """Same size, different numerics: neither is called less precise than the other."""
-    f = facts(weights=12.0, layers=32)    # only the 4-bit caches fit
+    """Different numerics and sizes: neither is called less precise than the other."""
+    f = facts(weights=11.0, layers=32)    # only the 4-bit caches fit
     cands = R.render("n", req(context=65536), MODEL, QUANT, f, CARD, TWO)
     nvfp4, tq = cands[0], cands[1]
     assert (nvfp4.config.option("kv_cache_dtype"), tq.config.option("kv_cache_dtype")) == \
         ("nvfp4", "turboquant_4bit_nc")
     assert nvfp4.fits and tq.fits
-    assert "the same size as nvfp4" in tq.notes[0]
+    assert "a peer of nvfp4" in tq.notes[0]
     assert "less precise" not in tq.notes[0]
 
 
@@ -223,3 +224,12 @@ async def test_a_saved_render_is_a_derived_configuration_and_can_be_linked(clien
     saved = store.get("coder-1")
     assert (saved.origin, saved.derived_by) == ("derived", "render")
     assert store.get_intent("Coder").configuration_id == saved.id
+
+
+def test_an_exl3_token_embedding_is_not_counted_against_vram():
+    # Measured on Qwen3.8-27B 3.00bpw: 11.81 GiB of weights by the file, 9.48 loaded --
+    # its 2.37 GiB bf16 embedding is re-quantized into host RAM by the plugin.
+    f = facts(weights=9.4, embedding=2.4)
+    assert best(facts=f).estimate.weights == f["bytes"]["total"] - int(2.4 * GiB)
+    stock = facts(weights=9.4, embedding=2.4, exl3=False)
+    assert best(facts=stock).estimate.weights == stock["bytes"]["total"]
