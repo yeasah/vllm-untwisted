@@ -393,6 +393,8 @@ concurrency floors (sequences, KV reserve, LoRAs); exclusions; quants as a score
 supplied by the intent, surveyed from headers and predicted from one measured
 representative; the grid predicted from one measured decode and its winner confirmed; stale
 versus improvable; a failure report that names each bound's cheapest compromise.
+Step 1 exists (2026-12-02): the shape, exclusions of KV dtypes, priorities stored, and
+stale versus improvable judged against what a fit kept.
 
 
 **Candidate approach:** explicit only, in the background with progress on the event stream

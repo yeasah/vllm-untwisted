@@ -246,3 +246,11 @@ def test_offload_without_the_expert_cache_is_only_what_is_needed():
     c = R.render("n", req(offload_gib=8, offload=("experts",)), MODEL, QUANT, f, CARD,
                  TWO)[0]
     assert c.fits and 1 <= c.config.option("cpu_offload_gb") < 8
+
+
+def test_an_excluded_kv_dtype_is_never_a_candidate_whatever_it_would_win():
+    f = facts(weights=11.0, layers=32)    # only the 4-bit caches fit
+    cands = R.render("n", req(context=65536, exclude={"kv_cache_dtype": ("nvfp4",)}),
+                     MODEL, QUANT, f, CARD, TWO)
+    assert "nvfp4" not in [c.config.option("kv_cache_dtype") for c in cands]
+    assert cands[0].config.option("kv_cache_dtype") == "turboquant_4bit_nc"

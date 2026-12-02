@@ -51,6 +51,9 @@ from vllm_untwisted.store import Intent, Slot, Store
 
 GiB = 2**30
 
+#: The intent's offload families, as vLLM's `cpu_offload_params` names them.
+OFFLOAD_FAMILY = {"experts": "experts", "vision": "visual"}
+
 #: Tier 2: started in the slot and measured. (3 will be: served at depth.)
 TIER = 2
 
@@ -612,6 +615,8 @@ def keep(store: Store, intent: Intent, result: SlotResult, *,
         "need_tokens": need_tokens(intent.requirements),
         "slot": {"name": slot.name, "gpus": list(slot.gpus), "vram_gib": slot.vram_gib},
         "measured": winning.to_doc() if winning else None,
+        # What the configuration kept provides, which later bounds are judged against.
+        "kept": _provides(store, result.config_id, winning),
         # What a change of modes is judged against (`lora_outgrown`).
         "lora_rank": winning.lora_rank if winning else None,
         "attempts": [a.to_doc() for a in result.attempts],
@@ -621,6 +626,18 @@ def keep(store: Store, intent: Intent, result: SlotResult, *,
 
 #: The LoRA rank an intent's modes need, when that cannot be known without a download.
 UNKNOWN = object()
+
+
+def _provides(store: Store, config_id: str | None, winning: Attempt | None) -> dict | None:
+    entry = store.get(config_id) if config_id else None
+    if entry is None or winning is None:
+        return None
+    c = entry.config
+    return {"context": c.option("max_model_len"), "sequences": c.option("max_num_seqs"),
+            "kv_cache_dtype": c.option("kv_cache_dtype") or "auto",
+            "offload_gib": c.option("cpu_offload_gb") or 0,
+            "offload_params": list(c.option("cpu_offload_params") or []),
+            "tokens": winning.tokens, "slowdown": winning.slowdown}
 
 
 def lora_outgrown(fit_doc: dict, needed) -> str | None:
@@ -647,29 +664,108 @@ def _sizing(doc: dict | None) -> dict | None:
     before a field existed read with its default."""
     if doc is None:
         return None
-    known = {f: v for f, v in doc.items() if f in Requirements.__dataclass_fields__}
     try:
-        return Requirements.from_doc(known).sizing()
-    except TypeError:
+        return Requirements.from_doc(doc).sizing()
+    except (TypeError, KeyError):
         return None
 
 
+@dataclass(frozen=True, slots=True)
+class Assessment:
+    #: Why it no longer holds: it does not meet the bounds, or what it was measured on
+    #: has changed. A stale fit is not run.
+    stale: list[str]
+    #: Why a refit might do better, though it still holds: a bound loosened, a preference
+    #: changed. Reported, never acted on.
+    improvable: list[str]
+
+
 def stale(fit, intent: Intent, slot: Slot | None, *, lora_rank=UNKNOWN) -> list[str]:
-    """Why a fit no longer says anything about its intent and slot, if it does not: what
-    it was measured against has changed. Of the intent's modes, only LoRA rank can
+    return assess(fit, intent, slot, lora_rank=lora_rank).stale
+
+
+def assess(fit, intent: Intent, slot: Slot | None, *, lora_rank=UNKNOWN) -> Assessment:
+    """Whether a fit still holds for its intent and slot, and whether a refit might do
+    better (`docs/design.md`, "Bounds and priorities").
+
+    Judged against what the configuration kept provides, not against the requirements it
+    was fitted to: a floor lowered still holds -- a refit might use the room -- and one
+    raised past what was kept does not. What shapes the configuration itself -- the quant,
+    the features -- has to match. Of the intent's modes, only LoRA rank can make it stale
     (`lora_outgrown`). Software is not judged here -- which changes matter is a question
     for the system-knowledge layer, and the fingerprint is kept for it."""
-    reasons = []
+    stale_, better = [], []
     if (outgrown := lora_outgrown(fit.doc, lora_rank)) is not None:
-        reasons.append(outgrown)
-    if intent.requirements is None:
-        reasons.append("the intent states no requirements now")
-    elif _sizing(fit.doc.get("requirements")) != intent.requirements.sizing():
-        reasons.append("the intent's requirements have changed")
+        stale_.append(outgrown)
     if slot is None and fit.slot_id != WHOLE_BOX:
-        reasons.append("the slot is gone")
+        stale_.append("the slot is gone")
     elif slot is not None:
         was = fit.doc.get("slot") or {}
         if (was.get("gpus"), was.get("vram_gib")) != (list(slot.gpus), slot.vram_gib):
-            reasons.append("the slot's budget has changed")
-    return reasons
+            stale_.append("the slot's budget has changed")
+    req = intent.requirements
+    if req is None:
+        stale_.append("the intent states no requirements now")
+        return Assessment(stale_, better)
+    kept = fit.doc.get("kept")
+    try:
+        then = Requirements.from_doc(fit.doc["requirements"])
+    except (KeyError, TypeError):
+        then = None
+    if kept is None or then is None:
+        # A fit from before what it kept was recorded: any change of sizing is stale.
+        if _sizing(fit.doc.get("requirements")) != req.sizing():
+            stale_.append("the intent's requirements have changed")
+        return Assessment(stale_, better)
+
+    if (then.quant, then.revision) != (req.quant, req.revision):
+        stale_.append("the intent's quant has changed")
+    if (then.tools, then.reasoning, then.vision, then.max_pixels) != \
+            (req.tools, req.reasoning, req.vision, req.max_pixels):
+        stale_.append("the intent's features have changed")
+
+    def floor(name: str, now, was, provided, unit: str = "") -> None:
+        if provided is not None and now > provided:
+            stale_.append(f"it needs at least {now:,}{unit} {name} now; the fit provides "
+                          f"{provided:,}{unit}")
+        elif now < was:
+            better.append(f"{name} needed fell from {was:,}{unit} to {now:,}{unit}")
+
+    floor("context", req.context, then.context, kept.get("context"))
+    floor("sequences", req.concurrency, then.concurrency, kept.get("sequences"))
+    need = need_tokens(req)
+    if kept.get("tokens") is not None and need > kept["tokens"]:
+        stale_.append(f"it needs {need:,} tokens of KV now; the fit measured "
+                      f"{kept['tokens']:,}")
+    elif req.kv_reserve < then.kv_reserve:
+        better.append(f"the KV reserve fell from {then.kv_reserve:g} to {req.kv_reserve:g}")
+
+    slowdown = kept.get("slowdown")
+    if slowdown is not None and slowdown > req.max_slowdown:
+        stale_.append(f"decode was estimated {slowdown:.0%} slower than resident; "
+                      f"{req.max_slowdown:.0%} is allowed now")
+    elif req.max_slowdown > then.max_slowdown and slowdown is not None:
+        better.append(f"the slowdown allowed rose from {then.max_slowdown:.0%} to "
+                      f"{req.max_slowdown:.0%}")
+
+    dtype = kept.get("kv_cache_dtype", "auto")
+    if not req.allows("kv_cache_dtype", dtype):
+        stale_.append(f"{dtype} KV is excluded now")
+    freed = [d for d in then.exclude.get("kv_cache_dtype", ())
+             if req.allows("kv_cache_dtype", d)]
+    if freed:
+        better.append(f"{', '.join(freed)} KV is no longer excluded")
+
+    allowed = {OFFLOAD_FAMILY.get(f, f) for f in req.offload}
+    if kept.get("offload_gib") and (kept["offload_gib"] > req.offload_gib
+                                    or not set(kept["offload_params"]) <= allowed):
+        stale_.append(f"it offloads {kept['offload_gib']:g} GiB of "
+                      f"{', '.join(kept['offload_params'])}; the intent allows "
+                      f"{req.offload_gib:g} GiB of {', '.join(req.offload) or 'nothing'}")
+    elif req.offload_gib > then.offload_gib or set(req.offload) > set(then.offload):
+        better.append("more may be offloaded now")
+
+    if req.prefer != then.prefer:
+        better.append(f"the priorities changed from {' > '.join(then.prefer) or 'none'} to "
+                      f"{' > '.join(req.prefer) or 'none'}")
+    return Assessment(stale_, better if not stale_ else [])

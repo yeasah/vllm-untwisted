@@ -103,14 +103,17 @@ def _requirements(args) -> dict | None:
     """The requirements the flags state, or None if they state none."""
     if args.quant is None:
         return None
-    req = {"quant": args.quant, "revision": args.revision, "context": args.context,
-           "concurrency": args.concurrency,
-           "kv_reserve": args.kv_reserve if args.kv_reserve is not None else 1.0,
-           "tools": args.tools, "reasoning": args.reasoning, "vision": args.vision,
-           "max_pixels": args.max_pixels, "offload_gib": args.offload_gib,
-           "offload": [f for f in (args.offload or "").split(",") if f],
-           "max_slowdown": args.max_slowdown / 100}
-    return req
+    return {
+        "quant": args.quant, "revision": args.revision,
+        "at_least": {"context": args.context, "sequences": args.concurrency,
+                     "kv_reserve": args.kv_reserve if args.kv_reserve is not None else 1.0},
+        "at_most": {"slowdown": args.max_slowdown / 100},
+        "exclude": {"kv_cache_dtype": args.exclude_kv} if args.exclude_kv else {},
+        "prefer": [p for p in (args.prefer or "kv_precision").split(",") if p],
+        "features": {"tools": args.tools, "reasoning": args.reasoning,
+                     "vision": args.vision, "max_pixels": args.max_pixels},
+        "offload": {"gib": args.offload_gib,
+                    "families": [f for f in (args.offload or "").split(",") if f]}}
 
 
 async def cmd_intent(client: httpx.AsyncClient, args) -> int:
@@ -136,10 +139,16 @@ async def cmd_intent(client: httpx.AsyncClient, args) -> int:
                 ) or ("(not fitted)" if i.get("requirements") else "(nothing to run)")
                 print(f"{i['handle']:<24} {i['name']:<36} -> {runs}")
                 if req := i.get("requirements"):
-                    wants = [o for o in ("tools", "reasoning", "vision") if req[o]]
-                    print(f"  needs {req['quant']}@{req['revision']}, {req['context']:,} "
-                          f"context x{req['concurrency']} (KV {req['kv_reserve']:g}x)"
-                          + (f", {', '.join(wants)}" if wants else ""))
+                    least, f = req["at_least"], req["features"]
+                    wants = [o for o in ("tools", "reasoning", "vision") if f[o]]
+                    print(f"  needs {req['quant']}@{req['revision']}, at least "
+                          f"{least['context']:,} context x{least['sequences']} (KV "
+                          f"{least['kv_reserve']:g}x)" + (f", {', '.join(wants)}" if wants
+                                                         else ""))
+                    excluded = [v for vs in req["exclude"].values() for v in vs]
+                    print(f"  at most {req['at_most']['slowdown']:.0%} slower; prefer "
+                          f"{' > '.join(req['prefer']) or 'nothing'}"
+                          + (f"; never {', '.join(excluded)}" if excluded else ""))
                 for m in i["modes"]:
                     only = "  (chat completions only)" if m.get("endpoints") else ""
                     print(f"  {i['handle']}:{m['as']:<{22 - len(i['handle'])}} "
@@ -347,6 +356,8 @@ async def _show_fits(client: httpx.AsyncClient, intent: str) -> int:
                       f"({m['decode']['warm_ms']:.1f} ms a token measured)")
         for why in f["stale"]:
             print(f"    stale: {why}")
+        for why in f.get("improvable") or []:
+            print(f"    a refit might do better: {why}")
         if not m:
             for a in f["attempts"]:
                 print(f"    #{a['n']} {a['kv_cache_dtype']}: {a['outcome']} -- {a['detail']}")
@@ -809,6 +820,11 @@ def build_parser() -> argparse.ArgumentParser:
     need.add_argument("--offload-gib", type=float, default=0.0, dest="offload_gib",
                       help="host RAM offloaded weights may take")
     need.add_argument("--offload", help="what may be offloaded: experts, vision")
+    need.add_argument("--exclude-kv", action="append", dest="exclude_kv", metavar="DTYPE",
+                      help="a KV cache dtype never to use; repeatable")
+    need.add_argument("--prefer", metavar="LIST",
+                      help="what to maximize above the bounds, first first, of "
+                      "performance, kv_precision, context (default kv_precision)")
     need.add_argument("--max-slowdown", type=float, default=10.0, dest="max_slowdown",
                       metavar="PCT", help="with experts offloaded: how much slower than "
                       "fully resident decode may be, estimated (default 10)")

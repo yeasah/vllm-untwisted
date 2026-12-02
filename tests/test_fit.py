@@ -3,6 +3,7 @@ what is cleaned up -- against the fake engine, whose KV cache scales with its dt
 a real one's does, and which refuses a context it cannot hold the way vLLM 0.34 does."""
 
 import asyncio
+import dataclasses
 import contextlib
 import sys
 import textwrap
@@ -302,14 +303,48 @@ async def test_cancelling_stops_the_trial_and_keeps_nothing_half_done(box, monke
     assert store.list() == [] and store.fits() == []
 
 
-async def test_a_fit_goes_stale_when_what_it_was_measured_against_changes(box):
+async def judged(c, store, **changes):
+    req = store.get_intent("Coder").requirements
+    store.update_intent("Coder", requirements=dataclasses.replace(req, **changes))
+    [f] = (await c.get("/api/intents/Coder/fits")).json()
+    store.update_intent("Coder", requirements=req)
+    return f["stale"], f["improvable"]
+
+
+async def test_a_fit_is_judged_against_what_it_kept(box):
+    """Kept: fp8 KV, 200K of context, 344K tokens measured. A bound it still meets leaves
+    it standing -- a refit might use the room; one past what it provides makes it stale."""
     c, store, app = box
     await run_fit(c, app, slot="card0")
-    store.update_intent("Coder", requirements=Requirements(
-        quant=store.get_intent("Coder").requirements.quant, revision="4.0bpw",
-        context=150_000))
-    [f] = (await c.get("/api/intents/Coder/fits")).json()
-    assert f["stale"] == ["the intent's requirements have changed"]
+    assert await judged(c, store) == ([], [])
+    stale, better = await judged(c, store, context=150_000)
+    assert stale == [] and better == ["context needed fell from 200,000 to 150,000"]
+    stale, _ = await judged(c, store, context=250_000)
+    assert stale == ["it needs at least 250,000 context now; the fit provides 200,000"]
+    stale, _ = await judged(c, store, concurrency=2, kv_reserve=2)
+    assert "it needs 400,000 tokens of KV now; the fit measured 344,064" in stale
+    stale, _ = await judged(c, store, exclude={"kv_cache_dtype": ("fp8",)})
+    assert stale == ["fp8 KV is excluded now"]
+    stale, better = await judged(c, store, exclude={"kv_cache_dtype": ("nvfp4",)})
+    assert (stale, better) == ([], [])          # ruling out what was not kept: nothing
+    stale, better = await judged(c, store, prefer=("performance", "kv_precision"))
+    assert stale == [] and better[0].startswith("the priorities changed")
+    stale, _ = await judged(c, store, tools=True)
+    assert stale == ["the intent's features have changed"]
+
+
+async def test_a_fit_from_before_it_recorded_what_it_kept_is_judged_strictly(box):
+    c, store, app = box
+    await run_fit(c, app, slot="card0")
+    [f] = store.fits(store.get_intent("Coder").id)
+    doc = {k: v for k, v in f.doc.items() if k != "kept"}
+    doc["requirements"] = {k: v for k, v in {   # the flat shape it was stored in
+        "quant": f.doc["requirements"]["quant"], "revision": "4.0bpw",
+        "context": 200_000, "concurrency": 1, "kv_reserve": 1.0}.items()}
+    store.put_fit(f.intent_id, f.slot_id, f.config_id, f.tier, doc)
+    assert await judged(c, store) == ([], [])
+    stale, _ = await judged(c, store, context=150_000)
+    assert stale == ["the intent's requirements have changed"]
 
 
 async def test_trials_left_by_a_manager_that_stopped_mid_fit_are_cleared(box):
@@ -468,8 +503,7 @@ def trading(offloading, monkeypatch):
 
 def slowdown_allowed(store, share):
     req = store.get_intent("Coder").requirements
-    store.update_intent("Coder", requirements=Requirements(**{
-        **req.to_doc(), "offload": tuple(req.offload), "max_slowdown": share}))
+    store.update_intent("Coder", requirements=dataclasses.replace(req, max_slowdown=share))
 
 
 async def test_decode_within_the_allowance_keeps_the_most_precise_kv(trading):
@@ -532,9 +566,8 @@ async def test_an_allowance_holding_every_expert_is_estimated_too(trading):
     there."""
     c, store, app = trading
     req = store.get_intent("Coder").requirements
-    store.update_intent("Coder", requirements=Requirements(**{
-        **req.to_doc(), "offload": tuple(req.offload), "offload_gib": 20.0,
-        "max_slowdown": 0.20}))
+    store.update_intent("Coder", requirements=dataclasses.replace(
+        req, offload_gib=20.0, max_slowdown=0.20))
     events = await run_fit(c, app, slot="card0")
     held = [e.data for e in events if e.type == "fit.attempt" and e.data["outcome"] == "fits"]
     assert held[0]["offload_gib"] == 15        # every expert
@@ -566,3 +599,20 @@ def test_which_measured_estimate_is_better():
     assert not fit.better(est(15.7, 0.12), est(15.9, 0.13), 0.10)   # both outside, ~same
     assert fit.better(est(14.0, 0.12), est(15.9, 0.13), 0.10)       # both outside, faster
     assert not fit.better(est(15.7, 0.05), est(15.9, 0.08), 0.10)   # both within, ~same
+
+
+async def test_a_fit_with_an_expert_cache_is_judged_on_slowdown_and_offload(trading):
+    c, store, app = trading
+    slowdown_allowed(store, 0.20)
+    await run_fit(c, app, slot="card0")
+    [f] = (await c.get("/api/intents/Coder/fits")).json()
+    kept_slowdown = f["measured"]["slowdown"]          # ~18%
+    stale, _ = await judged(c, store, max_slowdown=0.10)
+    assert stale == [f"decode was estimated {kept_slowdown:.0%} slower than resident; 10% "
+                     f"is allowed now"]
+    stale, better = await judged(c, store, max_slowdown=0.30)
+    assert stale == [] and better == ["the slowdown allowed rose from 20% to 30%"]
+    stale, _ = await judged(c, store, offload_gib=2.0)
+    assert stale and stale[0].startswith("it offloads")
+    stale, better = await judged(c, store, offload_gib=14.0)
+    assert stale == [] and better == ["more may be offloaded now"]

@@ -1681,6 +1681,20 @@ the best candidate misses it, and the cheapest single compromise -- "64K of cont
 need 48K; or 50% slower would need 62%; or allowing nvfp4" -- which the predictions make
 nearly free, and which is the list of options a user is offered.
 
+*Step 1 built 2026-12-02* (`requirements.py`, `fit.assess`). Requirements are stored and
+stated in this shape -- `at_least` (context, sequences, KV reserve), `at_most` (slowdown),
+`exclude` (KV dtypes, so far), `prefer`, with features and offload beside them -- while the
+fields keep the names the renderer reads; a document in the flat shape of before reads as
+the same bounds, and the API refuses that shape rather than dropping its fields to
+defaults. Render never offers an excluded value. `prefer` is stored and checked, defaulting
+to `[kv_precision]` -- what fitting did before -- and acted on from step 2. A fit now records
+what its configuration provides -- context, sequences, KV dtype, allowance, the KV measured
+and the slowdown estimated -- and is judged against that: stale when a bound now asks more
+than it provides, when what it kept is excluded, or when the quant or features that shape
+the configuration change; improvable when a bound loosened, an exclusion lifted or the
+priorities changed. A fit from before it recorded what it kept is judged as strictly as
+before.
+
 ## Most of tier 0 already exists
 
 `vllm-exl3-plugin/tools/` holds four tools written to one philosophy -- screen

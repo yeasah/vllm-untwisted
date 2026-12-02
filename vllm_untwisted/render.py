@@ -37,6 +37,7 @@ from dataclasses import dataclass, field
 from vllm_untwisted import facts as F
 from vllm_untwisted.engine.config import EngineConfig
 from vllm_untwisted.placement import WHOLE_BOX, Gpu
+from vllm_untwisted.requirements import KV_DTYPES as _ALL_KV_DTYPES
 from vllm_untwisted.requirements import Requirements
 from vllm_untwisted.store import CatalogueEntry, Slot
 
@@ -55,7 +56,7 @@ OVERHEAD_PER_GPU = 1.2 * GiB
 #: and backend take is system knowledge the estimate does not have -- Gemma 4's mixed head
 #: dimensions force a backend that takes fp8 and little else -- so tier 2 is where an
 #: unsupported pairing is found out.
-KV_DTYPES = ("auto", "fp8", "nvfp4", "turboquant_4bit_nc")
+KV_DTYPES = _ALL_KV_DTYPES
 
 #: Precision, which is not size: higher is more precise, equal is a peer.
 PRECISION = {"auto": 2, "fp8": 1, "nvfp4": 0, "turboquant_4bit_nc": 0}
@@ -136,6 +137,8 @@ def render(name: str, req: Requirements, model: CatalogueEntry, quant: Catalogue
 
     candidates = []
     for dtype in KV_DTYPES:
+        if not req.allows("kv_cache_dtype", dtype):
+            continue   # ruled out by the intent, whatever it would win
         kv = F.kv_bytes(facts, req.context, dtype) * req.kv_reserve
         short = weights + kv + overhead - budget
         offloaded = 0.0

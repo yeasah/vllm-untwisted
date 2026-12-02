@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class ConfigDoc(BaseModel):
@@ -141,20 +141,47 @@ class ModeIn(BaseModel):
     as_: str | None = Field(default=None, alias="as")
 
 
-class RequirementsIn(BaseModel):
-    """What an intent needs (`requirements.py`)."""
-    quant: str
-    revision: str = "main"
+class AtLeast(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     context: int = 32768
-    concurrency: int = 1
+    sequences: int = 1
     kv_reserve: float = 1.0
+
+
+class AtMost(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    slowdown: float = 0.10
+
+
+class Features(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     tools: bool = False
     reasoning: bool = False
     vision: bool = False
     max_pixels: int | None = None
-    offload_gib: float = 0.0
-    max_slowdown: float = 0.10
-    offload: list[str] = Field(default_factory=list)
+
+
+class Offload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    gib: float = 0.0
+    families: list[str] = Field(default_factory=list)
+
+
+class RequirementsIn(BaseModel):
+    """What an intent needs (`requirements.py`): floors and ceilings that must hold, values
+    ruled out, and what to maximize above the bounds, in order."""
+    #: An unknown field is refused rather than dropped: a client stating `context` in
+    #: the flat shape of before would otherwise get the default without a word.
+    model_config = ConfigDict(extra="forbid")
+
+    quant: str
+    revision: str = "main"
+    at_least: AtLeast = Field(default_factory=AtLeast)
+    at_most: AtMost = Field(default_factory=AtMost)
+    exclude: dict[str, list[str]] = Field(default_factory=dict)
+    prefer: list[str] = Field(default_factory=lambda: ["kv_precision"])
+    features: Features = Field(default_factory=Features)
+    offload: Offload = Field(default_factory=Offload)
 
 
 class IntentIn(BaseModel):

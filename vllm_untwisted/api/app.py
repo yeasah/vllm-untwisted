@@ -666,16 +666,17 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
         store = app.state.store
         intent = _or_404(store.get_intent(ref), "intent", ref)
         slots = {s.id: s for s in app.state.manager.slots()}
+        rank = app.state.manager.lora_rank(intent)
         out = []
         for f in store.fits(intent.id):
             slot = slots.get(f.slot_id)
             config = store.get(f.config_id) if f.config_id else None
+            judged = fit.assess(f, intent, slot, lora_rank=rank)
             out.append({"slot": slot.name if slot else (f.doc.get("slot") or {}).get("name"),
                         "slot_id": f.slot_id or None, "tier": f.tier,
                         "config": config.name if config else None,
                         "config_id": f.config_id, "fitted_at": f.fitted_at,
-                        "stale": fit.stale(f, intent, slot,
-                                           lora_rank=app.state.manager.lora_rank(intent)),
+                        "stale": judged.stale, "improvable": judged.improvable,
                         "need_tokens": f.doc.get("need_tokens"),
                         "measured": f.doc.get("measured"),
                         "attempts": f.doc.get("attempts", [])})

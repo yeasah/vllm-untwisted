@@ -75,6 +75,13 @@ def test_an_intent_needs_requirements_or_a_configuration(store):
     ({"offload_gib": 8, "offload": ("kv",)}, "cannot offload"),
     ({"max_pixels": 1 << 20}, "without vision"),
     ({"offload_gib": 8, "offload": ("vision",)}, "no vision tower"),
+    ({"exclude": {"kv_cache_dtype": ("int3",)}}, "has no value"),
+    ({"exclude": {"quant": ("x",)}}, "cannot exclude"),
+    ({"exclude": {"kv_cache_dtype": ("auto", "fp8", "nvfp4", "turboquant_4bit_nc")}},
+     "every kv_cache_dtype is excluded"),
+    ({"prefer": ("speed",)}, "cannot prefer"),
+    ({"prefer": ("context", "context")}, "at most once"),
+    ({"max_slowdown": 1.5}, "between 0 and 1"),
 ])
 def test_requirements_are_checked_when_stated(store, kw, why):
     with pytest.raises(ValueError, match=why):
@@ -125,12 +132,24 @@ async def test_requirements_over_the_api(store):
                                  base_url="http://t") as c:
         r = await c.post("/api/intents", json={
             "name": "n", "handle": "h", "model": "Org/Base",
-            "requirements": {"quant": "EXL3", "revision": "4.00bpw", "context": 65536,
-                             "concurrency": 3, "kv_reserve": 2, "tools": True}})
+            "requirements": {"quant": "EXL3", "revision": "4.00bpw",
+                             "at_least": {"context": 65536, "sequences": 3, "kv_reserve": 2},
+                             "exclude": {"kv_cache_dtype": ["nvfp4"]},
+                             "prefer": ["performance", "kv_precision"],
+                             "features": {"tools": True}}})
         assert r.status_code == 201, r.text
         body = r.json()
         assert body["configuration"] is None
-        assert (body["requirements"]["quant"], body["requirements"]["kv_reserve"]) == ("EXL3", 2)
+        req = body["requirements"]
+        assert (req["quant"], req["at_least"]["kv_reserve"]) == ("EXL3", 2)
+        assert req["exclude"] == {"kv_cache_dtype": ["nvfp4"]}
+        assert req["prefer"] == ["performance", "kv_precision"]
+        assert req["at_most"] == {"slowdown": 0.10} and req["features"]["tools"] is True
+        # The flat shape of before is refused, not quietly read as defaults.
+        flat = await c.post("/api/intents", json={
+            "name": "f", "handle": "f", "model": "Org/Base",
+            "requirements": {"quant": "EXL3", "revision": "4.00bpw", "context": 65536}})
+        assert flat.status_code == 422
         bad = await c.post("/api/intents", json={
             "name": "m", "handle": "m", "model": "Org/Base",
             "requirements": {"quant": "EXL3", "revision": "nope"}})
@@ -155,3 +174,35 @@ async def test_revisions_are_the_hubs_branches_through_the_pattern(store, monkey
                                                         "quant": "FP8"})).json()
     assert [r["revision"] for r in got["revisions"]] == ["3.00bpw", "4.00bpw"]
     assert [r["revision"] for r in plain["revisions"]] == ["main"]
+
+
+def test_the_document_states_bounds_and_priorities_and_round_trips():
+    r = Requirements(quant="q", context=65536, concurrency=4, kv_reserve=2, max_slowdown=0.5,
+                     exclude={"kv_cache_dtype": ("nvfp4",)},
+                     prefer=("performance", "kv_precision", "context"), tools=True,
+                     offload_gib=8, offload=("experts",))
+    doc = r.to_doc()
+    assert doc["at_least"] == {"context": 65536, "sequences": 4, "kv_reserve": 2}
+    assert doc["at_most"] == {"slowdown": 0.5}
+    assert doc["exclude"] == {"kv_cache_dtype": ["nvfp4"]}
+    assert doc["prefer"] == ["performance", "kv_precision", "context"]
+    assert Requirements.from_doc(doc) == r
+
+
+def test_the_flat_shape_of_before_reads_as_the_same_bounds():
+    """Intents and fits stored before bounds and priorities: context and concurrency become
+    floors, the slowdown a ceiling, and the priority what fitting did then."""
+    old = {"quant": "q", "revision": "4.0bpw", "context": 65536, "concurrency": 2,
+           "kv_reserve": 1.5, "tools": True, "reasoning": False, "vision": False,
+           "max_pixels": None, "offload_gib": 8.0, "offload": ["experts"]}
+    r = Requirements.from_doc(old)
+    assert (r.context, r.concurrency, r.kv_reserve, r.offload) == (65536, 2, 1.5, ("experts",))
+    assert r.max_slowdown == 0.10 and r.prefer == ("kv_precision",) and r.exclude == {}
+
+
+def test_a_preference_is_not_part_of_what_a_fit_is_sized_by():
+    r = Requirements(quant="q")
+    import dataclasses
+    assert dataclasses.replace(r, prefer=("performance",), max_slowdown=0.4).sizing() == \
+        r.sizing()
+    assert dataclasses.replace(r, context=1024).sizing() != r.sizing()
