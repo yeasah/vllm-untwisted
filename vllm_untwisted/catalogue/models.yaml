@@ -472,7 +472,55 @@ models:
 - model: 'LiquidAI/LFM3-1.7B'
   tool_parser: qwen3_coder
   reasoning_parser: qwen3
+  sampling_configs:
+  - name: 'science'
+    description: 'Math & STEM (math, science)'
+    temperature: 1.0
+    top_p: 0.95
+    top_k: 20
+  - name: 'general'
+    description: 'General (chat, tool use, agents, coding)'
+    temperature: 0.1
+    top_k: 50
+    repetition_penalty: 1.1
+  loras:
+  - name: 'pi'
+    repo: 'harness-hub/LFM3-1.7B-pi'
+    standalone: false
+  - name: 'opencode'
+    repo: 'harness-hub/LFM3-1.7B-opencode'
+    standalone: false
+  - name: 'hermes'
+    repo: 'harness-hub/LFM3-1.7B-hermes'
+    standalone: false
+  chat_templates:
+  - name: 'pi'
+    type: 'hf_repo'
+    repo: 'harness-hub/LFM3-1.7B-pi'
+    standalone: false
+  - name: 'opencode'
+    type: 'hf_repo'
+    repo: 'harness-hub/LFM3-1.7B-opencode'
+    standalone: false
+  - name: 'hermes'
+    type: 'hf_repo'
+    repo: 'harness-hub/LFM3-1.7B-hermes'
+    standalone: false
+  modes:
+  - name: 'pi'
+    lora: 'pi'
+    chat_template: 'pi'
+  - name: 'opencode'
+    lora: 'pi'
+    chat_template: 'pi'
+  - name: 'hermes'
+    lora: 'pi'
+    chat_template: 'pi'
   quants:
   - name: 'EXL3-Trisert'
     repo: 'Trisert/LFM3-1.7B-exl3'
     revisions: '.*bpw.*'
+  - name: 'FP8'
+    repo: 'LiquidAI/LFM3-1.7B-FP8'
+  - name: 'NVFP4'
+    repo: 'LiquidAI/LFM3-1.7B-NVFP4'
