@@ -101,10 +101,6 @@ models:
     repetition_penalty: 1.0
     standalone: false
   modes:
-  - name: 'Thinking'
-    description: 'Thinking Mode'
-    sampling_config: 'Thinking'
-    default_reasoning: 'xhigh'
   - name: 'Instruct'
     description: 'Instruct (or non-thinking) mode'
     sampling_config: 'Instruct'
@@ -157,6 +153,7 @@ models:
     min_p: 0.0
     presence_penalty: 1.5
     repetition_penalty: 1.0
+    standalone: false
   - name: 'Development'
     description: 'For precise coding tasks'
     temperature: 0.6
@@ -209,6 +206,7 @@ models:
     temperature: 0.6
     top_p: 0.95
     top_k: 20
+    standalone: false
   - name: 'Benchmarks'
     temperature: 1.0
   quants:
@@ -270,10 +268,6 @@ models:
     repetition_penalty: 1.0
     standalone: false
   modes:
-  - name: 'Thinking'
-    description: 'Thinking mode for general tasks'
-    sampling_config: 'Thinking'
-    default_reasoning: 'xhigh'
   - name: 'Thinking-Dev'
     description: 'Thinking mode for precise coding tasks (e.g. WebDev)'
     sampling_config: 'Thinking-Dev'
@@ -483,6 +477,7 @@ models:
     temperature: 0.1
     top_k: 50
     repetition_penalty: 1.1
+    standalone: false
   loras:
   - name: 'pi'
     repo: 'harness-hub/LFM3-1.7B-pi'
