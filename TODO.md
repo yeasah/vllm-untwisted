@@ -281,6 +281,24 @@ part of the comparison until whether a model reasons by default is itself looked
 than assumed. The candidate because the defaults are authoritative there and nowhere else.
 See [docs/design.md](docs/design.md) ("What the catalogue is for").
 
+## `revision-coverage` -- Notice when a quant pattern stops fitting its repository
+
+Quants of one repository partition its branches by pattern, and the patterns are heuristics
+-- turboderp's Qwen3.8-Flash-Next repo tells plain from SC quants only on its model card, so
+the catalogue keys them off the first decimal of the bit rate, valid until it is not.
+Unblocks keeping patterns, which include new quants without anyone acting, without their
+failure being silent.
+
+**Candidate approach:** `untwisted revisions` already lists a repository's branches live;
+have it also report, for that repository, branches **no quant claims** (a new naming scheme:
+those quants would otherwise just never be offered) and branches **two quants claim** (the
+misbucketing case). And let a quant carry explicit `include:` / `exclude:` revisions, so one
+known misbucket can be corrected from the model card without giving the pattern up -- a
+judgement the card makes, which is what the catalogue records. Not keying buckets on
+checkpoint metadata instead: in that repo plain and SC differ only by the exllamav3 version
+and `out_scales` they were made with, which is no less incidental than the name. See
+[docs/design.md](docs/design.md) ("What the catalogue is for").
+
 ## `system-knowledge` -- What the stack can and cannot do, as data
 
 Facts true of vLLM version x GPU architecture x attention backend x model architecture
