@@ -829,6 +829,47 @@ rather than a separate mechanism.
   Observed outranks declared, and a run that succeeds with a combination a fact forbids
   marks the fact stale rather than being ignored.
 
+**Three uses, ordered by what being wrong costs** (2026-12-02, after the fit tiers made
+the consumers concrete). The entries are few so far -- fewer than expected -- which puts the
+weight on the selector and provenance machinery rather than the volume.
+
+- **Narrowing the fit** -- *Qwen3.8-Flash-Next takes no quantized KV but fp8*, *no fp8 on
+  Ampere*. Prunes or reorders candidates the fitter would otherwise discover failing at the
+  cost of a start each. Wrong only one way that matters: a fact that says "fails" after a
+  bump has fixed it prunes a candidate for ever. So these carry version ranges, and may
+  demote rather than remove. And **the fit fills this category itself**: an attempt that
+  fails for a reason other than room (`fit.FAILED`) already is the fact, observed, with the
+  run's architecture, GPU and fingerprint as its selector; recorded, the next fit skips it,
+  and a software change -- the fingerprint moving -- expires it to be found again.
+- **Gating a feature** -- *Gemma vision needs `max_num_batched_tokens` of at least 2496*,
+  *Gemma with turboquant needs a particular attention backend*. "When X, set Y": render
+  applies them as it builds a candidate. The fit can never discover these -- without them a
+  candidate just fails -- so they are declared, with a source. What a fit can do is recognize
+  a failure that matches a known gate's signature and say which, and hand an unexplained
+  failure to a person as a candidate entry: likely how this list grows.
+- **Shaping performance** -- *turboquant's decode degrades more with context than nvfp4's*,
+  *with Qwen, turboquant needs a boundary only at layer 1*. Two forms. A cost term: a
+  dtype-by-context factor in T0, which `decode_cost.py` now assumes is the same across
+  dtypes -- and which fits partly observe, each measured decode giving one dtype's T0 at one
+  context, so declared values are a starting point that observations calibrate. And a
+  setting: "when X, set Y" as a gate is, for speed rather than correctness -- the same
+  mechanism, filed by why it exists.
+
+So the effects an entry can have reduce to three -- *unsupported* (prunes), *sets* (options
+or environment a candidate must carry), *cost* (a term the cost model applies) -- with
+provenance as above: declared ones ship as data beside the catalogue, observed and probed
+ones live in the store (the box's measured bandwidths are already observations). The
+catalogue keeps what someone recommends for a particular model; how the stack behaves for a
+class of things -- an architecture, a GPU generation, a dtype -- is this layer's, which is
+why Gemma's vision batch size belongs here and its parsers do not.
+
+**What already exists as code is the first data.** Throughput mode past four sequences and
+the plugin hosting an EXL3 token embedding in RAM (`render.py`); the 4-bit KV dtypes'
+measured bytes per element (`facts.KV_DTYPE_BYTES`); Qwen3.5-family models running without
+compilation under breakable graphs (logscan reports it, nothing uses it yet); the plugin
+capping expert hosting only at `--max-model-len auto` (why the fit trims). Each is a fact
+with a selector waiting to be stated.
+
 **Much of it can be extracted rather than written.** An auditor in the shape of
 `probe.py` -- run in the engine's environment, no GPU -- can import the installed vLLM and
 read its argparse choices, its model registry, and its attention backends' own

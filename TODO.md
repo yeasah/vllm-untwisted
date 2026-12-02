@@ -311,8 +311,12 @@ fingerprint's vocabulary plus model features) and a closed set of assertion kind
 advisory until observed. Seed from the recipes' prose; add an auditor that runs in the
 engine's environment like `probe.py` and extracts what vLLM declares about itself, with a
 version diff as its main output. Lint first is the candidate because it proves the format
-against facts already paid for, with a consumer that exists. See
-[docs/design.md](docs/design.md) ("System knowledge").
+against facts already paid for, with a consumer that exists. Then the three uses
+(2026-12-02): narrowing the fit, filled by the fit's own non-capacity failures as observed
+entries that a fingerprint change expires; gates render applies, declared, with the fit
+naming a failure that matches one; cost terms `decode_cost` applies, calibrated from fits'
+measured T0 per dtype. The facts now written as code in render, facts and the fit are the
+first entries. See [docs/design.md](docs/design.md) ("System knowledge").
 
 ## `request-progress` -- Say what a long wait is waiting on
 
