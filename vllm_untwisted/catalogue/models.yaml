@@ -33,6 +33,264 @@
 #                        (docs/design.md, "Identity")
 
 models:
+- model: 'poolside/Laguna-XS-2.1'
+  tool_parser: 'poolside_v1'
+  reasoning_parser: 'poolside_v1'
+  spec_models:
+  - method: 'dflash'
+    model: 'poolside/Laguna-XS-2.1-DFlash'
+    num_speculative_tokens: 15
+  chat_templates:
+  - name: 'Agentic-Chat-Template'
+    type: 'hf_repo'
+    repo: 'sanjxz/Laguna-S-2.1-Agentic-Chat-Template-Jinja'
+  quants:
+  - name: 'EXL3-turboderp'
+    repo: 'poolside/Laguna-XS-2.1-NVFP4'
+    revisions: '[0-9.]+bpw'
+  - name: 'FP8'
+    repo: 'poolside/Laguna-XS-2.1-FP8'
+  - name: 'NVFP4'
+    repo: 'poolside/Laguna-XS-2.1-NVFP4'
+
+- model: 'Qwen/Qwen3.8-Flash-Next'
+  tool_parser: qwen3_coder
+  reasoning_parser: qwen3
+  spec_models:
+  - method: 'mtp'
+    num_speculative_tokens: 3
+  - method: 'dflash'
+    model: 'incoai/Qwen3.8-Flash-Next-DFlash2'
+    num_speculative_tokens: 4
+  chat_templates:
+  - name: 'Qwen-Sharp-Chat-Templates'
+    type: 'hf_repo'
+    repo: 'peculiar-ragdoll/Qwen-Sharp-Chat-Templates'
+    description: 'This is a drop-in fix for any Qwen3.5, 3.6, or 3.8 model, optimizing the models for knowledge work and coding.'
+  - name: 'Qwen-Fixed-Chat-Templates'
+    type: 'hf_repo'
+    repo: 'froggeric/Qwen-Fixed-Chat-Templates'
+    description: 'Fixed jinja chat templates for Qwen 3.5, 3.6 & 3.8 (v22.5)'
+  - name: 'Swift-1.5'
+    type: 'hf_repo'
+    repo: 'nchapman/Qwen3.8-Flash-Next-Swift-1.5-LoRA'
+    standalone: false
+  loras:
+  - name: 'Heretic'
+    type: 'hf_repo'
+    repo: 'nchapman/Qwen3.8-Flash-Next-Heretic-LoRA'
+  - name: 'Swift-1.5'
+    type: 'hf_repo'
+    repo: 'nchapman/Qwen3.8-Flash-Next-Swift-1.5-LoRA'
+    standalone: false
+  sampling_configs:
+  - name: 'Thinking'
+    temperature: 1.0
+    top_p: 0.95
+    top_k: 20
+    min_p: 0.0
+    presence_penalty: 0.0
+    repetition_penalty: 1.0
+    standalone: false
+  - name: 'Instruct'
+    temperature: 0.7
+    top_p: 0.80
+    top_k: 20
+    min_p: 0.0
+    presence_penalty: 1.5
+    repetition_penalty: 1.0
+    standalone: false
+  modes:
+  - name: 'Thinking'
+    description: 'Thinking Mode'
+    sampling_config: 'Thinking'
+    default_reasoning: 'xhigh'
+  - name: 'Instruct'
+    description: 'Instruct (or non-thinking) mode'
+    sampling_config: 'Instruct'
+    default_reasoning: 'none'
+  - name: 'Swift-1.5'
+    description: 'Swift-1.5 Reasoning & Token-Efficiency'
+    lora: 'Swift-1.5'
+    chat_template: 'Swift-1.5'
+  quants:
+  - name: 'EXL3-yeasah'
+    repo: 'yeasah/Qwen3.6-35B-A3B-exl3'
+    revisions: '[0-9.]+bpw.*'
+  - name: 'FP8'
+    repo: 'Qwen/Qwen3.6-35B-A3B-FP8'
+  - name: 'NVFP4'
+    repo: 'nvidia/Qwen3.6-35B-A3B-NVFP4'
+
+- model: 'ornith-ai/Ornith-1.5-9B'
+  tool_parser: qwen3_coder
+  reasoning_parser: qwen3
+  spec_models:
+  - method: 'mtp'
+    num_speculative_tokens: 3
+  - method: 'dflash'
+    model: 'ornith-ai/Ornith-1.5-9B-DFlash'
+    num_speculative_tokens: 8
+  chat_templates:
+  - name: 'Qwen-Sharp-Chat-Templates'
+    type: 'hf_repo'
+    repo: 'peculiar-ragdoll/Qwen-Sharp-Chat-Templates'
+    description: 'This is a drop-in fix for any Qwen3.5, 3.6, or 3.8 model, optimizing the models for knowledge work and coding.'
+  - name: 'Qwen-Fixed-Chat-Templates'
+    type: 'hf_repo'
+    repo: 'froggeric/Qwen-Fixed-Chat-Templates'
+    description: 'Fixed jinja chat templates for Qwen 3.5, 3.6 & 3.8 (v22.5)'
+  - name: 'Swift-1.5'
+    type: 'hf_repo'
+    repo: 'nchapman/Ornith-1.5-9B-Swift-1.5-LoRA'
+    standalone: false
+  - name: 'Cyber-Ornith'
+    type: 'hf_repo'
+    repo: 'DuoNeural/Cyber-Ornith-1.5-9B-OBLITERATED-LoRA'
+    standalone: false
+  sampling_configs:
+  - name: 'General'
+    description: 'For general tasks'
+    temperature: 1.0
+    top_p: 0.95
+    top_k: 20
+    min_p: 0.0
+    presence_penalty: 1.5
+    repetition_penalty: 1.0
+  - name: 'Development'
+    description: 'For precise coding tasks'
+    temperature: 0.6
+    top_p: 0.95
+    top_k: 20
+    min_p: 0.0
+    presence_penalty: 0.0
+    repetition_penalty: 1.0
+  loras:
+  - name: 'Swift-1.5'
+    repo: 'nchapman/Ornith-1.5-9B-Swift-1.5-LoRA'
+    standalone: false
+  - name: 'Cyber-Ornith'
+    repo: 'DuoNeural/Cyber-Ornith-1.5-9B-OBLITERATED-LoRA'
+    standalone: false
+  modes:
+  - name: 'Swift-1.5'
+    lora: 'Swift-1.5'
+    chat_template: 'Swift-1.5'
+    description: 'Swift-1.5 Reasoning & Token-Efficiency'
+  - name: 'Cyber-Ornith'
+    lora: 'Cyber-Ornith'
+    chat_template: 'Cyber-Ornith'
+    description: 'Autonomous Agentic Cybersecurity & CLI Reasoning Engine'   
+  quants:
+  - name: 'EXL3-yeasah'
+    repo: 'yeasah/Ornith-1.5-9B-exl3'
+    revisions: '[0-9.]+bpw.*'
+
+- model: 'ornith-ai/Ornith-1.5-35B-A3B'
+  tool_parser: qwen3_coder
+  reasoning_parser: qwen3
+  spec_models:
+  - method: 'mtp'
+    num_speculative_tokens: 3
+  - method: 'dflash'
+    model: 'ornith-ai/Ornith-1.5-35B-A3B-DFlash'
+    num_speculative_tokens: 8
+  chat_templates:
+  - name: 'Qwen-Sharp-Chat-Templates'
+    type: 'hf_repo'
+    repo: 'peculiar-ragdoll/Qwen-Sharp-Chat-Templates'
+    description: 'This is a drop-in fix for any Qwen3.5, 3.6, or 3.8 model, optimizing the models for knowledge work and coding.'
+  - name: 'Qwen-Fixed-Chat-Templates'
+    type: 'hf_repo'
+    repo: 'froggeric/Qwen-Fixed-Chat-Templates'
+    description: 'Fixed jinja chat templates for Qwen 3.5, 3.6 & 3.8 (v22.5)'
+  sampling_configs:
+  - name: 'General'
+    temperature: 0.6
+    top_p: 0.95
+    top_k: 20
+  - name: 'Benchmarks'
+    temperature: 1.0
+  quants:
+  - name: 'EXL3-yeasah'
+    repo: 'yeasah/Ornith-1.5-35B-A3B-exl3'
+    revisions: '[0-9.]+bpw.*'
+
+- model: 'Qwen/Qwen3.6-35B-A3B'
+  tool_parser: qwen3_coder
+  reasoning_parser: qwen3
+  spec_models:
+  - # from the model card, is this real?
+    method: 'qwen3_next_mtp'
+    num_speculative_tokens: 2
+  - # from the recipe
+    method: 'mtp'
+    num_speculative_tokens: 3
+  - method: 'dflash'
+    model: 'incoai/Qwen3.6-35B-A3B-DFlash2'
+    num_speculative_tokens: 7
+  chat_templates:
+  - name: 'Qwen-Sharp-Chat-Templates'
+    type: 'hf_repo'
+    repo: 'peculiar-ragdoll/Qwen-Sharp-Chat-Templates'
+    description: 'This is a drop-in fix for any Qwen3.5, 3.6, or 3.8 model, optimizing the models for knowledge work and coding.'
+  - name: 'Qwen-Fixed-Chat-Templates'
+    type: 'hf_repo'
+    repo: 'froggeric/Qwen-Fixed-Chat-Templates'
+    description: 'Fixed jinja chat templates for Qwen 3.5, 3.6 & 3.8 (v22.5)'
+  loras:
+  - name: 'Heretic'
+    type: 'hf_repo'
+    repo: 'nchapman/Qwen3.6-35B-A3B-Heretic-LoRA'
+    path: 'chat_template.jinja'
+    standalone: false
+  sampling_configs:
+  - name: 'Thinking'
+    temperature: 1.0
+    top_p: 0.95
+    top_k: 20
+    min_p: 0.0
+    presence_penalty: 1.5
+    repetition_penalty: 1.0
+    standalone: false
+  - name: 'Thinking-Dev'
+    temperature: 0.6
+    top_p: 0.95
+    top_k: 20
+    min_p: 0.0
+    presence_penalty: 0.0
+    repetition_penalty: 1.0
+    standalone: false
+  - name: 'Instruct'
+    temperature: 0.7
+    top_p: 0.80
+    top_k: 20
+    min_p: 0.0
+    presence_penalty: 1.5
+    repetition_penalty: 1.0
+    standalone: false
+  modes:
+  - name: 'Thinking'
+    description: 'Thinking mode for general tasks'
+    sampling_config: 'Thinking'
+    default_reasoning: 'xhigh'
+  - name: 'Thinking-Dev'
+    description: 'Thinking mode for precise coding tasks (e.g. WebDev)'
+    sampling_config: 'Thinking-Dev'
+    default_reasoning: 'xhigh'
+  - name: 'Instruct'
+    description: 'Instruct (or non-thinking) mode'
+    sampling_config: 'Instruct'
+    default_reasoning: 'none'
+  quants:
+  - name: 'EXL3-yeasah'
+    repo: 'yeasah/Qwen3.6-35B-A3B-exl3'
+    revisions: '[0-9.]+bpw.*'
+  - name: 'FP8'
+    repo: 'Qwen/Qwen3.6-35B-A3B-FP8'
+  - name: 'NVFP4'
+    repo: 'nvidia/Qwen3.6-35B-A3B-NVFP4'
+
 - model: 'Qwen/Qwen3.8-27B'
   tool_parser: qwen3_coder
   reasoning_parser: qwen3
@@ -109,6 +367,7 @@ models:
     min_p: 0.0
     presence_penalty: 0.0
     repetition_penalty: 1.0
+    standalone: false
   - name: 'Instruct'
     temperature: 0.7
     top_p: 0.80
@@ -116,6 +375,7 @@ models:
     min_p: 0.0
     presence_penalty: 1.5
     repetition_penalty: 1.0
+    standalone: false
   modes:
   - name: 'Velocity-Sharp'
     chat_template: 'Qwen-Sharp-Chat-Templates'
@@ -142,6 +402,9 @@ models:
   - name: 'super-adapter'
     lora: 'super-adapter'
     chat_template: 'super-adapter'
+  - name: 'Instruct'
+    sampling_config: 'Instruct'
+    default_reasoning: 'none'
   quants:
   - name: 'EXL3-yeasah'
     repo: 'yeasah/Qwen3.8-27B-exl3'
@@ -200,7 +463,7 @@ models:
   quants:
   - name: 'FP8'
     repo: 'RedHatAI/gemma-4-26B-A4B-it-FP8-dynamic'
-  - name: 'EXL3'
+  - name: 'EXL3-turboderp'
     repo: 'turboderp/gemma-4-26B-A4B-it-exl3'
     revisions: '.*bpw'
   - name: 'NVFP4'
@@ -210,6 +473,6 @@ models:
   tool_parser: qwen3_coder
   reasoning_parser: qwen3
   quants:
-  - name: 'EXL3'
+  - name: 'EXL3-Trisert'
     repo: 'Trisert/LFM3-1.7B-exl3'
     revisions: '.*bpw.*'
