@@ -209,6 +209,131 @@ async def cmd_render(client: httpx.AsyncClient, args) -> int:
     return 0
 
 
+async def cmd_fit(client: httpx.AsyncClient, args) -> int:
+    """Fit an intent: start its candidates in each slot until one holds (tier 2), and print
+    what happens as it happens. Minutes, not seconds -- each candidate is an engine start.
+
+    Interrupting cancels the fit, and the trial it has running; what it already found for
+    a slot is kept.
+    """
+    if args.show:
+        return await _show_fits(client, args.intent)
+    # Progress over minutes: a line as it happens, even into a file or a pipe.
+    with contextlib.suppress(AttributeError, ValueError):
+        sys.stdout.reconfigure(line_buffering=True)
+    interrupted = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    installed = []
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        with contextlib.suppress(NotImplementedError, RuntimeError):
+            loop.add_signal_handler(sig, interrupted.set)
+            installed.append(sig)
+    watcher = asyncio.create_task(_watch_fit(client, args))
+    waiter = asyncio.create_task(interrupted.wait())
+    try:
+        done, _ = await asyncio.wait({watcher, waiter}, return_when=asyncio.FIRST_COMPLETED)
+        if watcher in done:
+            return watcher.result()
+        with contextlib.suppress(OSError):
+            print("cancelling the fit", file=sys.stderr)
+        with contextlib.suppress(Exception):
+            await client.post("/api/fit/cancel", timeout=120.0)
+        # The stream carries the cancelled fit's last word, but not if it went first.
+        with contextlib.suppress(Exception):
+            return await asyncio.wait_for(watcher, timeout=5.0)
+        return 130
+    finally:
+        for task in (watcher, waiter):
+            task.cancel()
+        for sig in installed:
+            with contextlib.suppress(NotImplementedError, RuntimeError):
+                loop.remove_signal_handler(sig)
+
+
+async def _watch_fit(client: httpx.AsyncClient, args) -> int:
+    """Start the fit and follow it. Subscribed first: the fit publishes its first trial
+    the moment it is accepted, and a stream opened after the answer would miss it."""
+    async with client.stream("GET", "/api/events", timeout=None) as stream:
+        lines = stream.aiter_lines()
+        async for line in lines:
+            if line.startswith(": connected"):
+                break
+        r = await client.post(f"/api/intents/{args.intent}/fit", timeout=180.0,
+                              json={"slot": args.slot, "link": args.link,
+                                    "limit": args.limit})
+        if r.status_code >= 400:
+            return _fail(r)
+        started = r.json()
+        intent_id = started["intent"]
+        print(f"fitting {started['name']} to {', '.join(started['slots'])}")
+        event = None
+        async for line in lines:
+            if line.startswith("event: "):
+                event = line.removeprefix("event: ").strip()
+                continue
+            if not line.startswith("data: ") or not (event or "").startswith("fit."):
+                continue
+            data = json.loads(line.removeprefix("data: "))
+            if data.get("intent") != intent_id:
+                continue
+            if event == "fit.attempt":
+                head = (f"{data['slot']} #{data['n']}/{data['of']} KV {data['kv_cache_dtype']}"
+                        + (f", {data['offload_gib']:g} GiB offloaded"
+                           if data["offload_gib"] else ""))
+                if data["outcome"] == "starting":
+                    print(f"{head}: starting")
+                    continue
+                took = (f" in {data['startup_seconds']:.0f}s"
+                        if data.get("startup_seconds") else "")
+                print(f"{head}: {data['outcome']}{took} -- {data['detail']}")
+                experts = data.get("experts")
+                if experts:
+                    print(f"    experts: VRAM {experts.get('experts_vram_pct')}%, host "
+                          f"{experts.get('experts_host_pct')}%, disk "
+                          f"{experts.get('experts_disk_pct')}%"
+                          + (f"; {experts['experts_idle_gib']} GiB pinned and idle"
+                             if float(experts.get("experts_idle_gib") or 0) else ""))
+            elif event == "fit.slot":
+                if data["outcome"] == "fits":
+                    print(f"{data['slot']}: kept {data['config']}"
+                          + ("  (the intent runs it)" if data.get("linked") else ""))
+                else:
+                    print(f"{data['slot']}: {data['outcome']}"
+                          + (f" -- {data['detail']}" if data.get("detail") else ""))
+            elif event == "fit.done":
+                if data.get("error"):
+                    print(f"fit failed: {data['error']}", file=sys.stderr)
+                    return 1
+                if data.get("cancelled"):
+                    print("cancelled", file=sys.stderr)
+                    return 130
+                return 0 if data.get("fitted") else 1
+    return 1
+
+
+async def _show_fits(client: httpx.AsyncClient, intent: str) -> int:
+    r = await client.get(f"/api/intents/{intent}/fits")
+    if r.status_code >= 400:
+        return _fail(r)
+    fits = r.json()
+    if not fits:
+        print(f"{intent} has not been fitted")
+    for f in fits:
+        m = f["measured"]
+        head = f"{f['slot']}: " + (f"{f['config']} (tier {f['tier']}, {f['fitted_at']})"
+                                   if f["config"] else f"nothing fits ({f['fitted_at']})")
+        print(head)
+        if m:
+            print(f"    KV {m['kv_cache_dtype']}: {m['detail']}"
+                  + (f"; compile {m['compile_state']}" if m.get("compile_state") else ""))
+        for why in f["stale"]:
+            print(f"    stale: {why}")
+        if not m:
+            for a in f["attempts"]:
+                print(f"    #{a['n']} {a['kv_cache_dtype']}: {a['outcome']} -- {a['detail']}")
+    return 0
+
+
 async def cmd_revisions(client: httpx.AsyncClient, args) -> int:
     r = await client.get("/api/revisions", params={"model": args.model, "quant": args.quant},
                          timeout=90.0)
@@ -680,6 +805,15 @@ def build_parser() -> argparse.ArgumentParser:
                    help="with --save: keep it even if the estimate says it will not fit")
     p.add_argument("-v", "--verbose", action="store_true", help="show every candidate")
     p.set_defaults(func=cmd_render)
+
+    p = sub.add_parser("fit", help="fit an intent to its slots by starting candidates (tier 2)")
+    p.add_argument("intent")
+    p.add_argument("--slot", help="one slot rather than every one")
+    p.add_argument("--link", action="store_true",
+                   help="the intent runs what is found, even if it runs another by hand")
+    p.add_argument("--limit", type=int, help="try at most this many candidates a slot")
+    p.add_argument("--show", action="store_true", help="what earlier fits found")
+    p.set_defaults(func=cmd_fit)
 
     p = sub.add_parser("revisions", help="the revisions of a catalogue quant, from the hub")
     p.add_argument("model", help="the base model, by repository id")

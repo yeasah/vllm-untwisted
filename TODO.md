@@ -365,6 +365,14 @@ engine reports against context times reserve, and store the one that holds as a 
 configuration with its provenance. Unblocks intents running renders instead of hand-picked
 configurations.
 
+Exists (`untwisted fit`, 2026-12-02): candidates started as non-routable trials in the
+estimate's order, the first that holds kept per intent and slot with every attempt, refits
+replacing, staleness on requirement and slot-budget changes; run on real vLLM. What
+remains is step 5 -- intents running their fits, so placement offers only fitted slots and
+the interim linking of one configuration goes -- and two things a fit could measure but
+does not use yet: the expert cache's residency (recorded with each attempt; choosing on it
+is the expert-cache fit dimension) and host RAM an offload allowance pins but never uses.
+
 **Candidate approach:** explicit only, in the background with progress on the event stream
 -- several engine starts is not something a request should set off. One start measures:
 0.34 re-measured (2026-12-02), a cold start that compiles gets under 1% less cache than a

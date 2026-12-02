@@ -79,6 +79,9 @@ class Engine:
     #: The text of each template its modes enforce, by catalogue entry: read at its pinned
     #: revision when the engine started, and fixed for the engine's life.
     templates: dict[str, str] = field(default_factory=dict)
+    #: Started by a fit to be measured, not to serve: it holds its slot like any engine,
+    #: but no request is routed to it, and nothing stops it to make room or for idling.
+    trial: bool = False
 
     @property
     def state(self) -> EngineState:
@@ -164,14 +167,15 @@ class Manager:
 
     def engine_for(self, intent: Intent) -> Engine | None:
         for engine in self.live():
-            if engine.intent is not None and engine.intent.id == intent.id:
+            if (engine.intent is not None and engine.intent.id == intent.id
+                    and not engine.trial):
                 return engine
         return None
 
     # -- starting -----------------------------------------------------------------
 
     def reserve(self, ref: str, *, slot: str | None = None,
-                intent: Intent | None = None) -> Engine:
+                intent: Intent | None = None, trial: bool = False) -> Engine:
         """Claim a free slot for a configuration and register its engine, without
         starting it. Synchronous, so that two starts cannot both find the same slot free:
         nothing else runs between looking and claiming."""
@@ -196,7 +200,7 @@ class Manager:
             busy = sorted({self._name_in(s) for o in opts for s in o.displaced})
             raise NoRoom(f"every slot that fits is in use (by {', '.join(busy)})", opts)
         engine = Engine(ids.mint(ids.RUN), entry, free[0].slot,
-                        self._supervisor(), intent=intent)
+                        self._supervisor(), intent=intent, trial=trial)
         self.engines[engine.id] = engine
         engine.supervisor.subscribe(
             lambda line, eid=engine.id: [sink(eid, line) for sink in self.log_sinks])

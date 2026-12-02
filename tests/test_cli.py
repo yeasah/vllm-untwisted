@@ -116,3 +116,38 @@ def test_run_leaves_nothing_behind(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "ready on port" in out
     assert "maximum_concurrency" in out  # came off the event, not a second request
+
+
+def test_fit_follows_its_own_progress_from_the_first_trial(tmp_path, capsys, monkeypatch):
+    """Subscribed before the fit starts, so the first trial's start is not lost to the
+    moment between the fit being accepted and the stream being opened."""
+    import sys as _sys
+    from pathlib import Path as _Path
+
+    from vllm_untwisted import facts as F
+    from vllm_untwisted import fingerprint, placement
+    from vllm_untwisted.api import app as app_module
+    from test_render import TWO, facts
+
+    async def fake_gather(*a, **kw):
+        return facts(weights=6.0, layers=4, max_pos=262144)
+
+    async def no_probe(launcher, **kw):
+        return {}
+    monkeypatch.setattr(F, "gather", fake_gather)
+    monkeypatch.setattr(fingerprint, "software", no_probe)
+    monkeypatch.setattr(placement, "detect", lambda: TWO)
+    monkeypatch.setattr(app_module, "DEFAULT_LAUNCHER",
+                        (_sys.executable, str(_Path(__file__).parent / "fake_engine.py")))
+
+    assert run(tmp_path, "slot", "add", "card0", "--gpus", "0", "--vram", "15.5") == 0
+    assert run(tmp_path, "intent", "add", "Long", "--handle", "long", "--model", "Qwen/Qwen3.8-27B",
+               "--quant", "EXL3-turboderp-plain", "--revision", "3.00bpw",
+               "--context", "200000") == 0
+    capsys.readouterr()
+    assert run(tmp_path, "fit", "Long") == 0
+    out = capsys.readouterr().out
+    assert "#1/4 KV auto: starting" in out
+    assert "#1/4 KV auto: short" in out and "kept Long @ card0" in out
+    assert run(tmp_path, "fit", "Long", "--show") == 0
+    assert "fp8: 344,064 tokens of KV cache" in capsys.readouterr().out

@@ -28,7 +28,7 @@ from fastapi import APIRouter, FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
 
 from vllm_untwisted.api.events import CLOSED, EventBus
-from vllm_untwisted import engine_env, facts, render, templates
+from vllm_untwisted import engine_env, facts, fit, render, templates
 from vllm_untwisted.adapters import snapshot
 from vllm_untwisted import fingerprint as fp
 from vllm_untwisted.catalogue import load_shipped
@@ -47,6 +47,7 @@ from vllm_untwisted.api.models import (
     SlotIn,
     SlotOut,
     RenameIn,
+    FitIn,
     RenderSaveIn,
     RunOut,
     StartIn,
@@ -142,7 +143,8 @@ async def release_idle(app: FastAPI) -> list[str]:
         limit = default
         if engine.intent is not None and engine.intent.idle_release_minutes is not None:
             limit = float(engine.intent.idle_release_minutes)
-        if (limit > 0 and engine.state is EngineState.READY and engine.in_flight == 0
+        if (limit > 0 and not engine.trial and engine.state is EngineState.READY
+                and engine.in_flight == 0
                 and engine.idle_for() >= limit * 60):
             app.state.events.publish("engine.released", id=engine.id,
                                      idle_seconds=round(engine.idle_for()))
@@ -167,8 +169,21 @@ async def begin_shutdown(app: FastAPI) -> None:
     that waited for connections first would wait for ever, with the engines still running.
     """
     app.state.shutting_down = True
+    # A fit first: it would otherwise start its next candidate as the last one stops.
+    await cancel_fit(app)
     await stop_engines(app)
     app.state.events.close()
+
+
+async def cancel_fit(app: FastAPI) -> bool:
+    """Stop the fit in progress, if there is one, and whatever trial it has running."""
+    task = app.state.fitting
+    if task is None or task.done():
+        return False
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError, Exception):
+        await task
+    return True
 
 
 def hurry(app: FastAPI) -> None:
@@ -187,6 +202,7 @@ def engine_event(engine: Engine, **extra) -> dict:
         "id": engine.id, "state": str(engine.state), "config": engine.entry.name,
         "config_id": engine.entry.id, "slot": engine.slot.name,
         "intent": engine.intent.handle if engine.intent else None,
+        "trial": engine.trial,
         "port": record.port if record else None,
         "startup_seconds": record.startup_seconds if record else None,
         "compile_state": engine.supervisor.compile_state,
@@ -256,6 +272,11 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
                                  cmdline=orphan.cmdline[:200])
     #: Starts in progress, by engine id.
     app.state.starting = {}
+    #: The fit in progress: one at a time, since each takes a slot for minutes.
+    app.state.fitting = None
+    #: What a rendered configuration launches with. The same as any configuration's
+    #: default; a seam for tests, which launch a stand-in.
+    app.state.launcher = DEFAULT_LAUNCHER
     app.state.shutting_down = False
 
     # Engine output goes straight onto the stream, with the engine it came from.
@@ -534,6 +555,109 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
             store.update_intent(intent.id, configuration=cid)
         return {"configuration": _config_out(store.get(cid)).model_dump(),
                 "candidate": _candidate_out(best), "linked": body.link}
+
+    @api.post("/intents/{ref}/fit", status_code=202)
+    async def fit_intent(ref: str, body: FitIn) -> dict:
+        """Fit an intent to a slot, or to each: start its candidates there until one holds,
+        and keep it (`fit.py`). Takes minutes, so it returns at once; progress and the
+        outcome are `fit.*` events. One fit at a time."""
+        store = app.state.store
+        if app.state.shutting_down:
+            raise HTTPException(503, "the manager is shutting down")
+        if app.state.fitting is not None and not app.state.fitting.done():
+            raise HTTPException(409, f"a fit is already running "
+                                f"({app.state.fitting.get_name()}); one at a time")
+        intent = _or_404(store.get_intent(ref), "intent", ref)
+        plan = await _rendered(intent, body.slot)
+        for leftover in store.unfitted_trials():
+            with contextlib.suppress(Exception):
+                store.delete(leftover)
+        task = asyncio.create_task(_fit(intent, plan, body), name=f"fit {intent.name}")
+        app.state.fitting = task
+        return {"intent": intent.id, "name": intent.name,
+                "slots": [s.name for s, _, _ in plan]}
+
+    async def _fit(intent, plan, body: FitIn) -> None:
+        bus: EventBus = app.state.events
+        bus.publish("fit.started", intent=intent.id, name=intent.name,
+                    slots=[s.name for s, _, _ in plan])
+        found = []
+        cancelled = False
+        try:
+            for slot, cands, why in plan:
+                if why is not None:
+                    bus.publish("fit.slot", intent=intent.id, name=intent.name,
+                                slot=slot.name, outcome="unrenderable", detail=why)
+                    continue
+                result = await fit.fit_slot(
+                    store=app.state.store, manager=app.state.manager, intent=intent,
+                    slot=slot, candidates=cands, launcher=app.state.launcher,
+                    launch=lambda engine: launch(app, engine),
+                    stop=lambda engine_id: stop_engines(app, engine_id),
+                    publish=bus.publish, limit=body.limit)
+                if not result.measured:
+                    bus.publish("fit.slot", intent=intent.id, name=intent.name,
+                                slot=slot.name, outcome="interrupted",
+                                detail=result.interrupted)
+                    continue
+                software = _software_of(result)
+                linked = fit.keep(app.state.store, intent, result, software=software,
+                                  link=body.link)
+                kept = app.state.store.get(result.config_id) if result.config_id else None
+                if kept is not None:
+                    found.append(kept.name)
+                bus.publish("fit.slot", intent=intent.id, name=intent.name,
+                            slot=slot.name, outcome=fit.FITS if kept else "nothing fits",
+                            config=kept.name if kept else None,
+                            config_id=kept.id if kept else None, linked=linked,
+                            detail="; ".join(f"#{a.n} {a.kv_cache_dtype}: {a.outcome}"
+                                             for a in result.attempts))
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
+        except Exception as exc:
+            log.exception("fit of %s failed", intent.name)
+            bus.publish("fit.done", intent=intent.id, name=intent.name, fitted=found,
+                        error=str(exc))
+            return
+        finally:
+            if cancelled:
+                bus.publish("fit.done", intent=intent.id, name=intent.name, fitted=found,
+                            cancelled=True)
+        bus.publish("fit.done", intent=intent.id, name=intent.name, fitted=found)
+
+    def _software_of(result) -> dict:
+        """The fingerprint of the run that held: what it was measured on."""
+        if result.config_id is None:
+            return {}
+        runs = app.state.store.runs(result.config_id, limit=1)
+        return dict(runs[0].fingerprint) if runs else {}
+
+    @api.post("/fit/cancel")
+    async def fit_cancel() -> dict:
+        """Stop the fit in progress, and the trial it is running. What it already kept
+        for a slot stays."""
+        return {"cancelled": await cancel_fit(app)}
+
+    @api.get("/intents/{ref}/fits")
+    def intent_fits(ref: str) -> list[dict]:
+        """What fitting the intent found, per slot, and whether it still holds."""
+        store = app.state.store
+        intent = _or_404(store.get_intent(ref), "intent", ref)
+        slots = {s.id: s for s in app.state.manager.slots()}
+        out = []
+        for f in store.fits(intent.id):
+            slot = slots.get(f.slot_id)
+            config = store.get(f.config_id) if f.config_id else None
+            out.append({"slot": slot.name if slot else (f.doc.get("slot") or {}).get("name"),
+                        "slot_id": f.slot_id or None, "tier": f.tier,
+                        "config": config.name if config else None,
+                        "config_id": f.config_id, "fitted_at": f.fitted_at,
+                        "stale": fit.stale(f, intent, slot),
+                        "need_tokens": f.doc.get("need_tokens"),
+                        "measured": f.doc.get("measured"),
+                        "attempts": f.doc.get("attempts", [])})
+        return out
 
     @api.get("/revisions")
     async def revisions(model: str, quant: str) -> dict:

@@ -1408,9 +1408,9 @@ cards to itself leaves the default -- read from the definitions (`placement.util
    *Built 2026-12-02* (`render.py`; `untwisted render INTENT [--slot S] [--save NAME
    [--link]]`): every slot's candidates, ranked -- those the estimate fits first, the most
    precise KV first (`auto`, `fp8`, then the two 4-bit caches, `nvfp4` and the plugin's
-   `turboquant_4bit_nc` -- the same size, so peers in preference order rather than a
-   precision order; nvfp4 first for its long-context speed, and it works on pre-Blackwell
-   cards too, numerically differently), then the least offload -- each with its estimate and the reasons for its choices, and a slot that cannot
+   `turboquant_4bit_nc` -- peers in preference order rather than a precision order, though
+   not the same size (turboquant holds about a third more, measured); nvfp4 first for its
+   long-context speed, and it works on pre-Blackwell cards too, numerically differently), then the least offload -- each with its estimate and the reasons for its choices, and a slot that cannot
    take the intent at all said as why (no vision tower; splits only without vision; cannot
    split; more context than the model takes). A saved render is a derived configuration and
    can be linked to the intent to run it by hand before tier 2 exists. Checked on real vLLM
@@ -1423,8 +1423,37 @@ cards to itself leaves the default -- read from the definitions (`placement.util
    a client's request should set off. A candidate is started in its slot; the KV capacity
    logscan already harvests is checked against the need; one start decides, its compile
    state recorded beside it, since in 0.34 a cold start costs a compiled model under 1% of
-   its cache ("The profiling run is contaminated", re-measured). The result is a derived configuration carrying the
-   intent, the slot budget, the tier and the fingerprint.
+   its cache ("The profiling run is contaminated", re-measured). The result is a derived
+   configuration carrying the intent, the slot budget, the tier and the fingerprint.
+   *Built 2026-12-02* (`fit.py`; `untwisted fit INTENT [--slot S] [--link] [--limit N]`,
+   `--show` for what earlier fits found). Each slot's candidates are started in the
+   estimate's order, one at a time, as the intent's **trial** -- with its adapters and
+   templates, which take memory too -- an engine that holds its slot like any other, but that
+   no request is routed to and nothing stops to make room or for idling. The first the
+   engine says holds `context` times `kv_reserve` is kept, as `INTENT @ SLOT`; vLLM checks
+   one context itself (an explicit `max_model_len` it cannot hold is a refusal to start,
+   checked again after warmup in 0.34), so a reserve of one is decided by starting at all.
+   A refusal or an OOM is a shortfall; any other failure -- a KV dtype the backend will not
+   take -- says nothing about room and the next candidate is tried. The losers'
+   configurations and runs are not kept; every attempt is, with the fit (a `fits` row per
+   intent and slot: requirements, slot budget, software, what was measured). A fit that
+   finds nothing is kept as a finding; one interrupted -- the slot in use, the fit cancelled
+   -- is not. A refit replaces the configuration the last one found, and intents that ran it
+   run the new one. Until step 5, an intent with no configuration is linked to what was
+   found; one running a configuration by hand keeps it unless `--link`. A fit is stale when
+   its intent's requirements or its slot's budget change; software is fingerprinted and left
+   to the system-knowledge layer to judge.
+
+   First run on real vLLM, Qwen3.8-27B 3.00bpw at 262,144 tokens on one 16 GiB card: three
+   refusals, each with vLLM's own account of what it could hold -- 80,704 tokens as `auto`,
+   161,600 as `fp8`, 202,752 as `nvfp4` -- and `turboquant_4bit_nc` held 270,422, kept, in
+   four starts and about four minutes. The run corrected the estimate twice: the two 4-bit
+   caches are not the same size (now 0.8 and 0.6 bytes per element, from those counts), and
+   an EXL3 checkpoint's token embedding -- 2.37 GiB of bf16 in this file -- costs next to no
+   VRAM, since the plugin re-quantizes it into host RAM (`EXL3_EMBED_HOST`, on by default):
+   9.44 GiB of weights by the estimate now, 9.48 by vLLM, against 11.81 before. It also
+   found that a failed start had never kept what it measured before failing, which is where
+   vLLM says what would have fitted.
 5. **Intents run their renders**: one certified configuration per slot budget, and placement
    offers an intent only the slots it has a fit for.
 

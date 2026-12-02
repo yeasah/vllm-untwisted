@@ -34,8 +34,6 @@ BANNER = [
     "(EngineCore pid=1) INFO [interface.py:986] Setting attention block size to 3072 "
     "tokens to ensure that attention page size is >= mamba page size.",
     "(EngineCore pid=1) INFO [gpu_worker.py:578] Available KV cache memory: 3.01 GiB",
-    "(EngineCore pid=1) INFO [kv_cache_utils.py:1883] GPU KV cache size: 172,032 tokens, "
-    "Maximum concurrency for 172,032 tokens per request: 1.00x",
     "(EngineCore pid=1) INFO [gpu_worker.py:804] Free memory on device (15.28/15.51 GiB) "
     "on startup. Desired GPU memory utilization is (0.92, 14.27 GiB). Actual usage is "
     "10.47 GiB for consumed memory (weights + non-torch), 0.79 GiB for peak activation, "
@@ -51,6 +49,8 @@ SERVED: str | None = None
 #: What `max_model_len: auto` resolves to here, standing in for vLLM's KV-sized answer.
 AUTO_LEN = 172032
 MAX_LEN = 4096
+#: Tokens of KV per token of `auto`'s, by cache dtype: what a smaller cache buys.
+KV_SCALE = {"auto": 1.0, "fp8": 2.0, "nvfp4": 3.6, "turboquant_4bit_nc": 3.6}
 
 
 def record(event: str) -> None:
@@ -157,6 +157,15 @@ def main() -> int:
     ap.add_argument("--events-file")
     ap.add_argument("--served-model-name")
     ap.add_argument("--max-model-len")
+    ap.add_argument("--kv-cache-dtype", default="auto")
+    # From the environment too, for a configuration a test did not write (a fit's).
+    ap.add_argument("--fake-kv-tokens", type=int,
+                    default=int(os.environ.get("FAKE_KV_TOKENS", AUTO_LEN)),
+                    help="the cache an `auto` KV dtype gets; others scale by KV_SCALE")
+    ap.add_argument("--fake-refuse-dtype", action="append",
+                    default=[d for d in os.environ.get("FAKE_REFUSE_DTYPE", "").split(",")
+                             if d],
+                    help="fail to start with this KV dtype, as an unsupported backend does")
     ap.add_argument("--spawn-unmarked-child", action="store_true",
                     help="a child the owner mark cannot be seen on, as vLLM's retitled "
                          "EngineCore and workers are")
@@ -165,7 +174,8 @@ def main() -> int:
                          "server does with setpgrp")
     ap.add_argument("--ignore-sigterm", action="store_true",
                     help="take the stop's whole grace period, as a slow vLLM exit does")
-    ap.add_argument("--ready-delay", type=float, default=0.0)
+    ap.add_argument("--ready-delay", type=float,
+                    default=float(os.environ.get("FAKE_READY_DELAY", 0.0)))
     ap.add_argument("--exit-before-ready", type=int, default=None)
     ap.add_argument("--emit-oom", action="store_true")
     ap.add_argument("--hang", action="store_true", help="never serve health")
@@ -183,6 +193,23 @@ def main() -> int:
 
     for line in BANNER:
         print(line, flush=True)
+    tokens = int(args.fake_kv_tokens * KV_SCALE.get(args.kv_cache_dtype, 1.0))
+    if args.kv_cache_dtype in args.fake_refuse_dtype:
+        print(f"(EngineCore pid=1) ERROR NotImplementedError: no attention backend takes "
+              f"kv_cache_dtype {args.kv_cache_dtype}", flush=True)
+        return 1
+    wanted = args.max_model_len
+    if wanted not in (None, "auto") and int(wanted) > tokens:
+        # vLLM 0.34's refusal, as kv_cache_planning.py words it.
+        print(f"(EngineCore pid=1) ERROR ValueError: To serve at least one request with "
+              f"the model's max seq len ({wanted}), (9.00 GiB KV cache is needed, which is "
+              f"larger than the available KV cache memory (3.01 GiB). Based on the "
+              f"available memory, the estimated maximum model length is {tokens}.",
+              flush=True)
+        return 1
+    print(f"(EngineCore pid=1) INFO [kv_cache_utils.py:1883] GPU KV cache size: "
+          f"{tokens:,} tokens, Maximum concurrency for {tokens:,} tokens per request: "
+          f"1.00x", flush=True)
 
     if args.spawn_child:
         # Deliberately not tracked by the supervisor: the point is that killing only

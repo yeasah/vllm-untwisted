@@ -1,0 +1,279 @@
+"""Fit an intent to a slot by starting what it renders to (tier 2).
+
+Step 4 of fitting (`docs/design.md`, "Fitting, decomposed"). Rendering ranks candidates by
+an estimate that never decides; this decides, by starting them -- in the estimate's order,
+in the slot, one at a time -- and keeping the first the engine itself says holds what the
+intent needs. Explicit only: several engine starts is not something a client's request
+should set off, so a fit runs when someone asks for one.
+
+**What decides is the engine's own count.** An intent needs `context` times `kv_reserve`
+tokens of KV cache. vLLM refuses to start a `max_model_len` it cannot hold one of -- in 0.34
+it checks again after warmup -- so a reserve of one is decided by whether it starts at all,
+and anything larger by the cache size it reports once it has. A start that fails for any
+other reason (a KV dtype the backend does not take, say) says nothing about capacity: it is
+recorded, and the next candidate tried.
+
+**One start measures** (`docs/design.md`, "Warm before measuring"). Since 0.34 a start
+that compiles gets at most about 1% less cache than one that loads its compilation, and
+never more: a measurement on a start that compiled, or that compiles nothing, stands; one
+on a compile-cache hit needs that 1% to spare, since a later start may be cold.
+
+What a fit keeps is a derived configuration, named for the intent and slot, and a record of
+what it was measured against and every attempt it made -- including the ones that did not
+hold, whose own configurations and runs are not kept. A fit that finds nothing is kept too:
+that this slot cannot take this intent is worth knowing without starting anything.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import math
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
+
+from vllm_untwisted.engine import EngineConfig
+from vllm_untwisted.engine.state import FailureKind
+from vllm_untwisted.manager import Engine, NoRoom, Started
+from vllm_untwisted.placement import WHOLE_BOX
+from vllm_untwisted.render import Candidate
+from vllm_untwisted.requirements import Requirements
+from vllm_untwisted.store import Intent, Slot, Store
+
+GiB = 2**30
+
+#: Tier 2: started in the slot and measured. (3 will be: served at depth.)
+TIER = 2
+
+#: How much more cache than it needs a measurement on a compile-cache hit must show: what a
+#: cold start of a compiled model was measured to lose on 0.34.
+MARGIN_ON_HIT = 0.01
+
+FITS = "fits"
+#: Not enough room: too little cache, or out of memory starting.
+SHORT = "short"
+#: Failed for some other reason, which says nothing about room.
+FAILED = "failed"
+
+#: What the expert cache reports about where its experts went, kept with an attempt.
+EXPERT_FACTS = ("experts_vram_pct", "experts_host_pct", "experts_disk_pct",
+                "experts_vram_gib", "experts_host_gib", "experts_disk_gib",
+                "experts_pinned_gib", "experts_idle_gib")
+
+
+@dataclass
+class Attempt:
+    n: int
+    kv_cache_dtype: str
+    offload_gib: float
+    outcome: str = "starting"
+    detail: str = ""
+    run_id: str | None = None
+    #: The KV cache the engine reported, in tokens.
+    tokens: int | None = None
+    compile_state: str | None = None
+    startup_seconds: float | None = None
+    #: The expert cache's placement, when there is one.
+    experts: dict[str, str] | None = None
+
+    def to_doc(self) -> dict:
+        return asdict(self)
+
+
+@dataclass
+class SlotResult:
+    slot: Slot
+    attempts: list[Attempt] = field(default_factory=list)
+    #: The configuration that held, if one did.
+    config_id: str | None = None
+    #: What to call it: the candidate's own name, intent and slot.
+    name: str | None = None
+    #: Why the slot was not measured to the end -- in use, say. A result with this set is
+    #: not a finding about the slot, and is not kept.
+    interrupted: str | None = None
+
+    @property
+    def measured(self) -> bool:
+        return self.interrupted is None
+
+
+def need_tokens(req: Requirements) -> int:
+    return math.ceil(req.context * req.kv_reserve)
+
+
+def judge(req: Requirements, *, ready: bool, facts: dict[str, str],
+          compile_state: str | None, failure_kind: FailureKind | str | None,
+          failure: str | None) -> tuple[str, str]:
+    """Whether one start holds what the intent needs: an outcome and why."""
+    need = need_tokens(req)
+    if not ready:
+        kind = str(failure_kind) if failure_kind is not None else None
+        if kind == str(FailureKind.NO_KV_CACHE):
+            most = facts.get("estimated_max_model_len")
+            return SHORT, (f"vLLM refused {req.context:,} tokens of context"
+                           + (f"; it could hold {int(most):,}" if most else ""))
+        if kind == str(FailureKind.OOM):
+            return SHORT, "out of memory while starting"
+        return FAILED, failure or "did not start"
+    tokens = _tokens(facts)
+    if tokens is None:
+        return FAILED, "started, but reported no KV cache size to judge by"
+    if tokens < need:
+        return SHORT, f"{tokens:,} tokens of KV cache, {need:,} needed"
+    if compile_state == "hit" and tokens < need * (1 + MARGIN_ON_HIT):
+        return SHORT, (f"{tokens:,} tokens of KV cache for {need:,} needed, measured on a "
+                       f"compile-cache hit: a cold start gets up to "
+                       f"{MARGIN_ON_HIT:.0%} less")
+    return FITS, f"{tokens:,} tokens of KV cache, {need:,} needed"
+
+
+def _tokens(facts: dict[str, str]) -> int | None:
+    raw = facts.get("kv_cache_size_tokens")
+    return int(raw.replace(",", "")) if raw else None
+
+
+async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
+                   candidates: Sequence[Candidate], launcher: Sequence[str],
+                   launch: Callable[[Engine], Awaitable[Started | None]],
+                   stop: Callable[[str], Awaitable[None]],
+                   publish: Callable[..., None], limit: int | None = None) -> SlotResult:
+    """Start a slot's candidates in order until one holds. Each runs as the intent's trial
+    -- with its adapters and templates, since they take memory too -- and is stopped once
+    measured. The losers' configurations are removed whatever happens."""
+    req = intent.requirements
+    result = SlotResult(slot)
+    trials: list[str] = []
+    try:
+        for n, cand in enumerate(candidates[:limit] if limit else candidates, 1):
+            attempt = Attempt(n, cand.config.option("kv_cache_dtype") or "auto",
+                              round(cand.estimate.offloaded / GiB, 2))
+            result.attempts.append(attempt)
+            config = EngineConfig(name=f"{cand.config.name} (fit trial {n})",
+                                  options=cand.config.options, env=cand.config.env,
+                                  launcher=tuple(launcher))
+            cid = store.add(config, origin="derived", derived_by="fit",
+                            description=f"a trial of fitting {intent.name!r} to {slot.name}")
+            trials.append(cid)
+            try:
+                engine = manager.reserve(cid, slot=slot.id or None, intent=intent,
+                                         trial=True)
+            except NoRoom as exc:
+                attempt.outcome, attempt.detail = FAILED, f"the slot is in use: {exc}"
+                result.interrupted = (f"{slot.name} is in use ({exc}); stop what runs "
+                                      f"there, or fit another slot")
+                _publish_attempt(publish, intent, slot, attempt, len(candidates))
+                return result
+            attempt.run_id = engine.id
+            _publish_attempt(publish, intent, slot, attempt, len(candidates))
+            try:
+                started = await launch(engine)
+                # Read before stopping it, which settles its state as stopped.
+                ready = started is not None and started.ok
+                record = started.record if started is not None else None
+                facts = dict(record.facts) if record is not None else {}
+                failure = record.failure if record is not None else None
+            finally:
+                # Measured, or failed: either way it has done its job. Shielded, so a
+                # cancelled fit still stops what it started.
+                with contextlib.suppress(Exception):
+                    await asyncio.shield(stop(engine.id))
+            attempt.outcome, attempt.detail = judge(
+                req, ready=ready, facts=facts,
+                compile_state=engine.supervisor.compile_state,
+                failure_kind=failure.kind if failure else None,
+                failure=(failure.summary if failure else engine.error))
+            attempt.tokens = _tokens(facts)
+            attempt.compile_state = engine.supervisor.compile_state
+            attempt.startup_seconds = record.startup_seconds if record else None
+            experts = {k: facts[k] for k in EXPERT_FACTS if k in facts}
+            attempt.experts = experts or None
+            _publish_attempt(publish, intent, slot, attempt, len(candidates))
+            if attempt.outcome == FITS:
+                result.config_id, result.name = cid, cand.config.name
+                return result
+        return result
+    finally:
+        for cid in trials:
+            if cid != result.config_id:
+                with contextlib.suppress(Exception):
+                    store.delete(cid)
+
+
+def _publish_attempt(publish, intent: Intent, slot: Slot, attempt: Attempt, of: int) -> None:
+    publish("fit.attempt", intent=intent.id, name=intent.name, slot=slot.name, of=of,
+            **attempt.to_doc())
+
+
+def keep(store: Store, intent: Intent, result: SlotResult, *,
+         software: dict[str, str] | None, link: bool = False) -> bool:
+    """Record what a measured slot found, replacing an earlier fit of it; returns whether
+    the intent now runs the configuration found.
+
+    The configuration an earlier fit found is replaced by this one -- intents that ran it
+    run the new one -- unless nothing holds now, when it is kept for any intent that still
+    runs it, since a hand-made choice to keep running it is not this function's to undo.
+    Until intents run their fits (step 5), an intent with no configuration, or running the
+    one this replaces, is linked to what was found; `link` links it regardless.
+    """
+    if not result.measured:
+        raise ValueError(f"{result.slot.name} was not measured: {result.interrupted}")
+    slot = result.slot
+    old = store.get_fit(intent.id, slot.id)
+    old_cid = old.config_id if old else None
+    if old_cid is not None and store.get(old_cid) is None:
+        old_cid = None
+    current = store.get_intent(intent.id)
+    if result.config_id is not None:
+        winner = result.config_id
+        if old_cid is not None:
+            for other in store.intents():
+                if other.configuration_id == old_cid:
+                    store.update_intent(other.id, configuration=winner)
+            store.delete(old_cid)
+        try:
+            store.rename(winner, result.name)
+        except ValueError:
+            # The name is someone else's configuration: keep both, and say when.
+            store.rename(winner, f"{result.name} (fitted "
+                         f"{datetime.now(UTC):%Y-%m-%d %H%M})")
+        won = next(a for a in result.attempts if a.outcome == FITS)
+        store.describe(winner, f"fitted {intent.name!r} to {slot.name} (tier {TIER}): "
+                               f"{won.detail}")
+    elif old_cid is not None and not any(i.configuration_id == old_cid
+                                         for i in store.intents()):
+        store.delete(old_cid)
+    winning = next((a for a in result.attempts if a.outcome == FITS), None)
+    store.put_fit(intent.id, slot.id, result.config_id, TIER, {
+        "requirements": intent.requirements.to_doc(),
+        "need_tokens": need_tokens(intent.requirements),
+        "slot": {"name": slot.name, "gpus": list(slot.gpus), "vram_gib": slot.vram_gib},
+        "measured": winning.to_doc() if winning else None,
+        "attempts": [a.to_doc() for a in result.attempts],
+        "software": software or {},
+    })
+    if result.config_id is None:
+        return False
+    if link or current.configuration_id in (None, old_cid):
+        store.update_intent(intent.id, configuration=result.config_id)
+        return True
+    return False
+
+
+def stale(fit, intent: Intent, slot: Slot | None) -> list[str]:
+    """Why a fit no longer says anything about its intent and slot, if it does not: what
+    it was measured against has changed. Software is not judged here -- which changes
+    matter is a question for the system-knowledge layer, and the fingerprint is kept for
+    it."""
+    reasons = []
+    if intent.requirements is None:
+        reasons.append("the intent states no requirements now")
+    elif fit.doc.get("requirements") != intent.requirements.to_doc():
+        reasons.append("the intent's requirements have changed")
+    if slot is None and fit.slot_id != WHOLE_BOX:
+        reasons.append("the slot is gone")
+    elif slot is not None:
+        was = fit.doc.get("slot") or {}
+        if (was.get("gpus"), was.get("vram_gib")) != (list(slot.gpus), slot.vram_gib):
+            reasons.append("the slot's budget has changed")
+    return reasons

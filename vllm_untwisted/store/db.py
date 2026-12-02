@@ -155,6 +155,20 @@ CREATE TABLE IF NOT EXISTS model_facts (
     computed_at TEXT NOT NULL,
     PRIMARY KEY (repo, revision)
 );
+-- What fitting an intent to a slot found (fit.py): the configuration that held when it was
+-- started there, or none if nothing did. One row per intent and slot ('' for the whole
+-- box); a refit replaces it. The doc holds the requirements and software it was measured
+-- against, what was measured, and every attempt. Gone with the configuration: a fit
+-- without the configuration it found is nothing.
+CREATE TABLE IF NOT EXISTS fits (
+    intent_id  TEXT NOT NULL REFERENCES intents(id) ON DELETE CASCADE,
+    slot_id    TEXT NOT NULL,
+    config_id  TEXT REFERENCES configs(id) ON DELETE CASCADE,
+    tier       INTEGER NOT NULL,
+    doc        TEXT NOT NULL,
+    fitted_at  TEXT NOT NULL,
+    PRIMARY KEY (intent_id, slot_id)
+);
 -- Box-wide policy, one JSON value per key.
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
@@ -262,6 +276,20 @@ class Intent:
 
     def mode(self, part: str) -> ModeLink | None:
         return next((m for m in self.modes if m.as_ == part), None)
+
+
+@dataclass(frozen=True, slots=True)
+class Fit:
+    """What fitting an intent to a slot found."""
+    intent_id: str
+    #: '' for the whole box.
+    slot_id: str
+    #: The configuration that held, or None if nothing did.
+    config_id: str | None
+    #: 2: started and measured. 3 will be: served at depth.
+    tier: int
+    doc: dict
+    fitted_at: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -422,6 +450,13 @@ class Store:
                             (new_name, _now(), entry.id))
         except sqlite3.IntegrityError as exc:
             raise ValueError(f"a configuration named {new_name!r} already exists") from exc
+        self.db.commit()
+
+    @_locked
+    def describe(self, ref: str, description: str | None) -> None:
+        entry = self._require(ref)
+        self.db.execute("UPDATE configs SET description = ?, updated_at = ? WHERE id = ?",
+                        (description, _now(), entry.id))
         self.db.commit()
 
     @_locked
@@ -902,6 +937,36 @@ class Store:
         self.db.execute("INSERT OR REPLACE INTO model_facts VALUES (?,?,?,?,?)",
                         (repo, revision, plugin, json.dumps(facts), _now()))
         self.db.commit()
+
+    # -- fits ----------------------------------------------------------------------
+
+    @_locked
+    def put_fit(self, intent_id: str, slot_id: str, config_id: str | None, tier: int,
+                doc: dict) -> None:
+        self.db.execute("INSERT OR REPLACE INTO fits VALUES (?,?,?,?,?,?)",
+                        (intent_id, slot_id, config_id, tier, json.dumps(doc), _now()))
+        self.db.commit()
+
+    @_locked
+    def fits(self, intent_id: str | None = None) -> list[Fit]:
+        rows = self.db.execute(
+            "SELECT * FROM fits" + (" WHERE intent_id = ?" if intent_id else "")
+            + " ORDER BY intent_id, slot_id", (intent_id,) if intent_id else ()).fetchall()
+        return [Fit(r["intent_id"], r["slot_id"], r["config_id"], r["tier"],
+                    json.loads(r["doc"]), r["fitted_at"]) for r in rows]
+
+    def get_fit(self, intent_id: str, slot_id: str) -> Fit | None:
+        return next((f for f in self.fits(intent_id) if f.slot_id == slot_id), None)
+
+    @_locked
+    def unfitted_trials(self) -> list[str]:
+        """Configurations a fit started and never kept -- left by a manager that stopped
+        mid-fit. Nothing refers to them: not a fit, not an intent."""
+        rows = self.db.execute(
+            "SELECT id FROM configs WHERE derived_by = 'fit' AND id NOT IN"
+            " (SELECT config_id FROM fits WHERE config_id IS NOT NULL)").fetchall()
+        used = {i.configuration_id for i in self.intents()}
+        return [r["id"] for r in rows if r["id"] not in used]
 
     # -- settings ------------------------------------------------------------------
 

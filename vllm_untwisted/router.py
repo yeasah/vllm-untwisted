@@ -365,7 +365,8 @@ class Router:
                 holders = self._holders(opts[0])
                 # Exact for a holder idle now; for one serving or starting, its idle clock
                 # has not begun, so the whole window is a floor rather than an answer.
-                exact = all(_idle(e) for e in holders)
+                # A fit's trial is never switched, so no wait is exact while one holds it.
+                exact = all(_idle(e) and not e.trial for e in holders)
                 wait = max([threshold - e.idle_for() if _idle(e) else threshold
                             for e in holders], default=0.0)
                 wait = max(1, math.ceil(wait))
@@ -385,7 +386,7 @@ class Router:
         return [e for e in self.manager.live() if e.slot.id in option.displaced]
 
     def _only_engine(self) -> Target | Response:
-        live = self.manager.live()
+        live = [e for e in self.manager.live() if not e.trial]
         ready = [e for e in live if e.state is EngineState.READY and e.record is not None]
         if len(ready) == 1:
             return Target(f"http://127.0.0.1:{ready[0].record.port}", ready[0])
@@ -449,8 +450,8 @@ def _idle(engine: Engine) -> bool:
 def _switchable(engine: Engine, threshold: float) -> bool:
     """Whether a request for something else may stop this engine: serving nothing now,
     and nothing for `threshold` seconds. A starting engine is never switchable -- someone
-    is waiting for it."""
-    return _idle(engine) and engine.idle_for() >= threshold
+    is waiting for it. Nor is a fit's trial: it is being measured, and stops by itself."""
+    return not engine.trial and _idle(engine) and engine.idle_for() >= threshold
 
 
 def _duration(seconds: float) -> str:
@@ -460,7 +461,8 @@ def _duration(seconds: float) -> str:
 
 
 def _name(engine: Engine) -> str:
-    return repr(engine.intent.handle) if engine.intent else repr(engine.entry.name)
+    name = repr(engine.intent.handle) if engine.intent else repr(engine.entry.name)
+    return f"a fit of {name}" if engine.trial else name
 
 
 def _not_found(message: str) -> Response:

@@ -207,6 +207,15 @@ class IntentOut(BaseModel):
     requirements: dict | None = None
 
 
+class FitIn(BaseModel):
+    #: One slot, by name or id; every slot if left out.
+    slot: str | None = None
+    #: Make what is found the intent's configuration even if it runs another by hand.
+    link: bool = False
+    #: Try at most this many candidates a slot.
+    limit: int | None = None
+
+
 class RenderSaveIn(BaseModel):
     #: The slot to render for.
     slot: str
