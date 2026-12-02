@@ -124,6 +124,10 @@ small one.
 
 ### The profiling run is contaminated by compilation, and it sizes the KV cache
 
+> **Reported fixed in vLLM 0.34** (2026-12-01), alongside its extensible KV cache.
+> Unverified here: re-measure cold against warm on the current fork before the fit tiers
+> rely on either answer.
+
 vLLM profiles peak activation in the same process that has just compiled the model, and
 sizes the KV cache from what it measures. When substantial compilation lands in that
 process, the profiler counts compilation workspace as model activation, and the engine
@@ -1309,6 +1313,73 @@ way round.
 - **`--max-model-len auto` makes "Maximum concurrency: 1.00x" a tautology**, not an
   observation: `max_model_len` is set *to* the KV capacity. Any `max_num_seqs > 1`
   on such a config is overcommitted by construction.
+
+## Fitting, decomposed
+
+Recorded 2026-12-01, as the plan for the fit tiers and for intents that render their own
+configurations -- the half of the product the rest has been built to carry.
+
+**An intent says what it needs, and three numbers say it, not two.**
+
+- **Context**: the longest session it must serve (`max_model_len`).
+- **Concurrency**: how many sequences run at once (`max_num_seqs`).
+- **KV reserve**: how much cache those sequences need *in total*, as a multiple of the
+  context. Context times concurrency is the wrong target as often as not -- one or two long
+  sessions with several much shorter ones beside them is an ordinary use -- and the plugin's
+  expert cache already asks this exact question: `EXL3_KV_RESERVE`, default 1.0, is how
+  much VRAM it leaves for KV when it sizes itself. So the renderer sets it, and the launch
+  check compares KV capacity against context times reserve.
+
+Beside those: the quant (a catalogue quant and a revision); options -- tool calling,
+reasoning, vision; what may be offloaded and how much host RAM it may take; and for vision,
+the largest image -- `mm_processor_kwargs` `max_pixels`, a real trade of image size against
+VRAM rather than a ritual inclusion, with vision's minimum `max_num_batched_tokens` beside it.
+
+**Some choices follow from concurrency**, and the renderer makes them rather than leaving
+them to luck: `performance_mode: throughput` past a handful of sequences (beyond vLLM's own
+behaviour it changes an expert-cache behaviour that otherwise scales poorly past four), and
+speculative decoding only for small batches -- a draft model is a poor use of resources under
+concurrency compared with nearly anything else, which vLLM's own recipes mark ("for low
+latency & small batch size"). These are system-knowledge facts; until that layer exists they
+are renderer code pointing at it.
+
+**Extensible KV changes slot sizing.** Since vLLM 0.34 the advice is to leave
+`gpu_memory_utilization` at its default and set it only to partition VRAM for something
+else. So a slot sets one only when it **shares a card** with another slot; a slot with its
+cards to itself leaves the default -- read from the definitions (`placement.utilization_for`).
+
+**The steps.** The first three need no GPU; the fourth is the first to spend engine starts.
+
+1. **Model facts** -- looked up, never catalogued (see "What the catalogue is for"):
+   `config.json`, `generation_config.json`, the safetensors header manifest and the quant
+   config, read from the hub without weights; from them, weight bytes by family (language,
+   vision, experts, embeddings), KV bytes per token for each KV dtype (sliding and hybrid
+   layers included), MoE shape, and the tensor-parallel degrees the checkpoint can actually
+   be split at. Read through the plugin's screening tools, installed as part of the plugin
+   (`TODO: preflight-share`), and cached by repo and commit as a cache.
+2. **Intent requirements**: the fields above. A hand-linked configuration stays, as an
+   override.
+3. **Render (tier 1)**: intent, catalogue, facts and slot budget to candidate
+   configurations, ranked by arithmetic -- resident weights, KV for context times reserve, an
+   activation margin, within the budget. The first knobs: context, concurrency and reserve,
+   KV dtype, offload within the allowance, the catalogue's parsers, `language_model_only`
+   without vision, image size and batched tokens with it, performance mode. Speculative
+   decoding, graph capture sizes and the rest stay what a configuration may set. The
+   arithmetic ranks; it never decides.
+4. **Launch check (tier 2)**, run only when asked -- `untwisted fit INTENT [--slot]`, in the
+   background, progress on the event stream -- since several engine starts is not something
+   a client's request should set off. A candidate is started in its slot; the KV capacity
+   logscan already harvests is checked against the need; a cold first start is not trusted,
+   and a second that agrees certifies. The result is a derived configuration carrying the
+   intent, the slot budget, the tier and the fingerprint.
+5. **Intents run their renders**: one certified configuration per slot budget, and placement
+   offers an intent only the slots it has a fit for.
+
+Kept apart, for after: tier 3's depth walk; the interactive configurator; and the plugin's
+**expert cache** as a fit dimension in its own right -- its residency at each of its three
+tiers (VRAM, host RAM, disk) moves performance a long way, it reports its exact allocations
+at startup (so logscan can harvest them), and predicting the effect needs host bus and disk
+timings that `host_survey` is the natural place to measure.
 
 ## Most of tier 0 already exists
 

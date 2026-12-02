@@ -131,12 +131,21 @@ def reasons(need: Need, slots: Sequence[Slot], gpus: Sequence[Gpu]) -> list[str]
     return [r for s in slots if (r := fits(need, s, gpus)) is not None]
 
 
-def utilization_for(slot: Slot, gpus: Sequence[Gpu]) -> float | None:
+def utilization_for(slot: Slot, gpus: Sequence[Gpu],
+                    slots: Sequence[Slot] = ()) -> float | None:
     """The `gpu_memory_utilization` that confines an engine to its slot's budget, for a
-    configuration that does not set its own. vLLM reads it as a fraction of the card's
-    *total*, and a second engine on a card sees the first as missing free memory, so the
-    fraction is the budget over the card -- rounded down, never up."""
+    configuration that does not set its own -- or None, to leave vLLM's default.
+
+    Only a slot that **shares a card** with another needs one. Since vLLM 0.34's extensible
+    KV cache, the official advice is to leave the default (1.0) and set it only to partition
+    VRAM for something else; a slot whose cards no other slot uses is not partitioning
+    anything, and is read as having them whole -- from the definitions, so nobody has to
+    know their card's size to the hundredth of a GiB. Shared, it is the budget over the
+    card's *total*, as vLLM reads it, rounded down, never up: a second engine on a card sees
+    the first as missing free memory."""
     if slot.id == WHOLE_BOX or not gpus:
+        return None
+    if not any(other.id != slot.id and set(other.gpus) & set(slot.gpus) for other in slots):
         return None
     totals = {g.index: g.total_gib for g in gpus}
     card = min(totals[i] for i in slot.gpus if i in totals)

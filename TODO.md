@@ -320,26 +320,34 @@ appliance business. Keeping them in the plugin is still attractive because the p
 used without the appliance. Settle the home before building the renderer. See
 [docs/design.md](docs/design.md).
 
-## `fit-shortlist` -- Answer "will it fit" without spending a launch
+## `fit-shortlist` -- Model facts, intent requirements, and rendering (tiers 0 and 1)
 
-Given a model and this box, return a ranked shortlist of candidate configurations
-worth actually starting. Unblocks every downstream tier by keeping the number of
-engine starts small, which is what makes fitting affordable at all.
+An intent states what it needs -- quant and revision, options, offload allowance, image size,
+context, concurrency and KV reserve -- and renders to candidate configurations per slot
+budget, ranked by arithmetic over facts looked up from the hub. Unblocks `fit-launch`, and
+intents that no longer need a hand-written configuration.
 
-**Candidate approach:** tiers 0 and 1 together -- header reads first
-(`tp_preflight --remote`, `checkpoint_survey`), then `config.json` arithmetic.
-Header-first is the candidate because it is the only tier that can answer before a
-download, and because TP divisibility is not derivable from `config.json` at all.
+**Candidate approach:** steps 1 to 3 of "Fitting, decomposed" in
+[docs/design.md](docs/design.md): model facts through the plugin's installed screening tools
+(`preflight-share` first), cached by repo and commit; the requirements on the intent, with
+the hand-linked configuration kept as an override; and a renderer over a narrow first set of
+knobs whose arithmetic ranks and never decides. Header-first is the candidate because it is
+the only tier that answers before a download, and because TP divisibility is not derivable
+from `config.json` at all.
 
-**Warm before measuring.** A first start on a fresh box is not a measurement of the
-box: discard it, measure the second, require a third to agree before storing a result as
-certified. And warm the same way the appliance serves -- capacity is fixed at engine
-start, so a fit certified warm does not hold for a cold start.
+## `fit-launch` -- Certify a render by starting it (tier 2)
 
-Treat tier 1's arithmetic as a *ranking* signal, never a verdict. The facts that
-decide fit -- total-vs-free, profiler failures at strictly cheaper configs, eager
-sometimes costing more than graphs -- are invisible to it by construction. See
-[docs/design.md](docs/design.md).
+`untwisted fit INTENT [--slot]`: start candidates in their slot, check the KV capacity the
+engine reports against context times reserve, and store the one that holds as a derived
+configuration with its provenance. Unblocks intents running renders instead of hand-picked
+configurations.
+
+**Candidate approach:** explicit only, in the background with progress on the event stream
+-- several engine starts is not something a request should set off. Warm before measuring:
+a cold first start is discarded, a second measures, a third must agree before a result is
+certified rather than provisional. Re-verify first whether 0.34 fixed the compilation
+contamination of the profiler, since it decides how much of that protocol is still needed.
+See [docs/design.md](docs/design.md) ("Fitting, decomposed", "Warm before measuring").
 
 ## `fit-certify` -- Prove a config survives a full-context session
 
@@ -379,16 +387,17 @@ transfer to the MP path is assumed, cannot be resolved by serving in-process, an
 should be checked before any of them are trusted for sizing. See
 [docs/design.md](docs/design.md).
 
-## `preflight-share` -- One home for the screening tools
+## `preflight-share` -- The screening tools, installed with the plugin
 
-`checkpoint_survey.py`, `tp_preflight.py`, `host_survey.py` and `memprof.py` are
-needed by both repos. Unblocks tier 0 without forking them.
+`checkpoint_survey.py`, `tp_preflight.py`, `host_survey.py` and `memprof.py` live in the
+plugin repo's `tools/`, which is not installed. Unblocks tier 0 for untwisted, and the tools
+for every plugin user rather than only those with the repo checked out.
 
-**Candidate approach:** a small extracted package both repos depend on, rather than
-moving them out of the plugin. It is the candidate because the plugin genuinely uses
-them for benchmark provenance, and its boundary note says appliance-specific
-reasoning must not leak upward -- a move would make the plugin's own docstrings
-dishonest about why the tools exist.
+**Candidate approach:** clean them up into installed modules of the plugin with console
+entry points, keeping the plugin as their home -- it uses them for benchmark provenance, and
+`tp_preflight` encodes EXL3 padding behaviour that has to change with the plugin itself (MoEs
+that now shard unevenly across ranks, other shapes planned). untwisted calls them in the
+engine's environment, as it does `probe.py`, rather than carrying a copy.
 
 ## `start-latency` -- Measure what a model change costs
 

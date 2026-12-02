@@ -57,9 +57,16 @@ def test_displacement_is_only_what_conflicts():
     assert set(opts[0].displaced) == {"slot_a", "slot_x"}
 
 
-def test_utilization_confines_an_engine_to_its_budget_rounded_down():
-    assert placement.utilization_for(HALF_A, TWO_CARDS) == pytest.approx(0.471)
-    assert placement.utilization_for(placement.whole_box(TWO_CARDS), TWO_CARDS) is None
+def test_utilization_confines_an_engine_that_shares_its_card_rounded_down():
+    assert placement.utilization_for(HALF_A, TWO_CARDS, ALL) == pytest.approx(0.471)
+    assert placement.utilization_for(placement.whole_box(TWO_CARDS), TWO_CARDS, ALL) is None
+
+
+def test_a_slot_with_its_cards_to_itself_leaves_vllms_default():
+    """vLLM 0.34's extensible KV cache: set a utilization only to partition VRAM."""
+    alone = [HALF_A, CARD1]  # nothing else on either card
+    assert placement.utilization_for(HALF_A, TWO_CARDS, alone) is None
+    assert placement.utilization_for(CARD1, TWO_CARDS, alone) is None
 
 
 def test_with_no_slots_defined_the_box_is_one():

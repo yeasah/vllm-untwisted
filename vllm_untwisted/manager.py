@@ -340,7 +340,7 @@ class Manager:
         if slot.id == placement.WHOLE_BOX:
             return config
         if config.option("gpu_memory_utilization") is None:
-            share = placement.utilization_for(slot, self.gpus)
+            share = placement.utilization_for(slot, self.gpus, self.slots())
             if share is not None:
                 config = config.with_options(gpu_memory_utilization=share)
         env = dict(config.env)
