@@ -132,6 +132,46 @@ FLAGS: tuple[Pattern, ...] = (
     _p("compile_artifacts_bytes", r"collected artifacts: .*?([\d]+) bytes total"),
 )
 
+#: The plugin's expert cache, on whenever experts are offloaded (`cpu_offload_params`
+#: experts with `cpu_offload_gb`). Experts end up in three tiers -- VRAM slots, pinned host
+#: rows, and the checkpoint on disk, read on use -- and how they split is the larger part
+#: of how such an engine performs, settled only once the KV cache is sized. Attested
+#: against two starts of Qwen3.6-35B-A3B EXL3 on one 16 GiB card (plugin 2026-12-02): one
+#: whose host rows end up holding everything VRAM does not, one that spills to disk.
+EXPERTS: tuple[Pattern, ...] = (
+    # Where they all ended up: the near-final line, and the one worth most.
+    _p("experts_vram_gib experts_vram_pct experts_host_gib experts_host_pct "
+       "experts_pinned_gib experts_spare_gib experts_idle_gib experts_disk_gib experts_disk_pct",
+       r"expert placement: VRAM ([\d.]+)\s*GiB \((\d+)%\), host RAM ([\d.]+)\s*GiB "
+       r"\((\d+)%\) in ([\d.]+)\s*GiB pinned \(([\d.]+)\s*GiB of spare rows to swap "
+       r"through, ([\d.]+)\s*GiB idle\), disk ([\d.]+)\s*GiB \((\d+)%\)"),
+    # The VRAM slots: placed after the KV cache when it is extensible, before it otherwise.
+    _p("expert_slots_per_layer moe_layers expert_slots_mib experts_in_vram_pct",
+       r"expert cache: (\d+) slots per layer over (\d+) layers (?:placed after the KV "
+       r"cache )?\((\d+) MiB\), (\d+)% of experts in VRAM"),
+    # What KV was planned at before the slots took the rest -- the reserve at work.
+    _p("expert_kv_planned_gib expert_slot_room_gib",
+       r"expert cache: slots are placed after the KV cache is sized; (?:KV is planned at "
+       r"its reserve,|--max-model-len auto plans KV at) ([\d.]+)\s*GiB.*?([\d.]+)\s*GiB "
+       r"stay free for slots"),
+    # Host rows: as many experts a layer as --cpu-offload-gb allows, and what that leaves
+    # for disk (or, with the disk tier off, VRAM) before the slots take their share.
+    _p("experts_hosted_per_layer experts_per_layer experts_hosted_gib experts_offloadable_gib "
+       "experts_left_gib",
+       r"cpu-offload: hosting (\d+) of (\d+) experts per layer[^,]*, ([\d.]+) of "
+       r"([\d.]+)\s*GiB; ([\d.]+)\s*GiB"),
+    _p("offloaded_gib offloaded_tensors",
+       r"cpu-offload: ([\d.]+)\s*GiB of EXL3 weights in (\d+) tensors across \d+ layers "
+       r"offloaded"),
+    _p("staging_window_mib", r"cpu-offload: (?:\d+ x )?(\d+) MiB prefill staging window"),
+    _p("embedding_host_gib", r"Token embedding \S+ on host: ([\d.]+)\s*GiB pinned"),
+    # Never seen here: what the plugin says when offload turned out unnecessary, and when
+    # the reserve left no room for slots at all.
+    _p("experts_all_in_vram",
+       r"expert cache: every offloaded expert fits in VRAM \((\d+) slots per layer", LIKELY),
+    _p("expert_cache_no_slots", r"expert cache: (no VRAM left for slots)", LIKELY),
+)
+
 #: Failure signatures, most specific first -- the first match wins.
 FAILURES: tuple[tuple[Pattern, FailureKind], ...] = (
     (_p("cuda_oom", r"torch\.(?:cuda\.)?OutOfMemoryError|CUDA out of memory", LIKELY),
@@ -181,7 +221,7 @@ class LogScanner:
         return "unknown"
 
     def feed(self, line: str) -> None:
-        for pat in (*FACTS, *FLAGS):
+        for pat in (*FACTS, *FLAGS, *EXPERTS):
             if pat.keys[0] in self.facts:
                 continue  # first occurrence wins; a restart makes a new scanner
             if m := pat.regex.search(line):

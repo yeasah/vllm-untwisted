@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import sys
 
-from vllm_untwisted.engine.logscan import FACTS, FLAGS, INTERESTING, LogScanner
+from vllm_untwisted.engine.logscan import EXPERTS, FACTS, FLAGS, INTERESTING, LogScanner
 
 
 def calibrate(path: str) -> int:
@@ -25,8 +25,8 @@ def calibrate(path: str) -> int:
                 unclaimed.append(line.rstrip())
 
     missing = 0
-    print(f"== {len(scanner.facts)} facts from {len(FACTS) + len(FLAGS)} patterns")
-    for pat in (*FACTS, *FLAGS):
+    print(f"== {len(scanner.facts)} facts from {len(FACTS) + len(FLAGS) + len(EXPERTS)} patterns")
+    for pat in (*FACTS, *FLAGS, *EXPERTS):
         got = [scanner.facts.get(k) for k in pat.keys]
         if not any(got):
             missing += 1

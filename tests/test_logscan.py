@@ -7,7 +7,7 @@ that was never harvested.
 
 from pathlib import Path
 
-from vllm_untwisted.engine.logscan import FACTS, FLAGS, LogScanner
+from vllm_untwisted.engine.logscan import ATTESTED, EXPERTS, FACTS, FLAGS, LogScanner
 from vllm_untwisted.engine.state import FailureKind
 
 CAPTURE = Path(__file__).parent / "data" / "vllm-start-qwen3.8-27b.log"
@@ -91,7 +91,8 @@ def test_every_pattern_fires_across_the_compile_states():
         states.add(s.compile_state)
 
     assert states == {"off", "hit", "populating", "disabled"}, states
-    unmatched = [p.keys for p in (*FACTS, *FLAGS) if not any(k in seen for k in p.keys)]
+    unmatched = [p.keys for p in (*FACTS, *FLAGS, *EXPERTS)
+                 if p.provenance == ATTESTED and not any(k in seen for k in p.keys)]
     assert not unmatched, f"patterns stopped matching a real log: {unmatched}"
 
 
@@ -115,7 +116,8 @@ def test_first_failure_wins():
 
 
 def test_every_pattern_declares_its_provenance():
-    assert all(p.provenance in {"attested", "likely", "guessed"} for p in (*FACTS, *FLAGS))
+    assert all(p.provenance in {"attested", "likely", "guessed"}
+               for p in (*FACTS, *FLAGS, *EXPERTS))
 
 
 def test_compile_state_is_read_from_the_log():
@@ -205,3 +207,22 @@ def test_compiling_still_costs_a_cold_start_a_little_cache():
     assert float(cold.facts["warmup_peak_gib"]) > float(warm.facts["warmup_peak_gib"])
     c, w = (int(x.facts["kv_cache_size_tokens"].replace(",", "")) for x in (cold, warm))
     assert c < w and (w - c) / w < 0.01
+
+
+def test_the_expert_cache_reports_where_its_experts_ended_up():
+    """The residency line is the one worth most: three tiers, each in GiB and as a share
+    of all routed experts, read once placement is final. Host rows the slots emptied stay
+    pinned, so a generous --cpu-offload-gb shows up as idle pinned memory."""
+    host = scan_file("vllm-start-0.34-experts-host.log").facts
+    assert (host["experts_vram_pct"], host["experts_host_pct"], host["experts_disk_pct"]) \
+        == ("74", "26", "0")
+    assert host["experts_idle_gib"] == "5.04"   # half of the 10 GiB allowed sits unused
+
+    disk = scan_file("vllm-start-0.34-experts-disk.log").facts
+    assert (disk["experts_vram_pct"], disk["experts_host_pct"], disk["experts_disk_pct"]) \
+        == ("46", "29", "25")
+    assert disk["experts_disk_gib"] == "5.62" and disk["experts_idle_gib"] == "0.00"
+    # The slots are what VRAM holds, so the two lines agree.
+    assert disk["experts_in_vram_pct"] == disk["experts_vram_pct"]
+    assert disk["expert_kv_planned_gib"] == "0.85"
+    assert (disk["experts_hosted_per_layer"], disk["experts_per_layer"]) == ("90", "256")

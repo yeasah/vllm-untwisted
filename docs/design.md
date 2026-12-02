@@ -1428,10 +1428,24 @@ cards to itself leaves the default -- read from the definitions (`placement.util
 5. **Intents run their renders**: one certified configuration per slot budget, and placement
    offers an intent only the slots it has a fit for.
 
+The expert cache's startup lines are harvested already (`logscan.EXPERTS`): it is on
+whenever experts are offloaded, and its placement line gives each tier's GiB and share of all
+routed experts once the KV cache is sized. Two captures of Qwen3.6-35B-A3B EXL3 on one 16 GiB
+card at 32K context show what a launch check can read from them:
+
+| checkpoint | `cpu_offload_gb` | VRAM | host RAM | disk | pinned but idle |
+|---|---|---|---|---|---|
+| 4.00bpw | 10 | 11.07 GiB (74%) | 3.93 GiB (26%) | 0 | 5.04 GiB |
+| 6.00bpw | 8 | 10.37 GiB (46%) | 6.50 GiB (29%) | 5.62 GiB (25%) | 0 |
+
+The idle figure is an allowance larger than the placement used: rows the VRAM slots emptied
+stay pinned for the life of the engine. So a fit can measure the allowance as well as the
+KV -- held plus spare rows is what that configuration needs from host RAM.
+
 Kept apart, for after: tier 3's depth walk; the interactive configurator; and the plugin's
 **expert cache** as a fit dimension in its own right -- its residency at each of its three
 tiers (VRAM, host RAM, disk) moves performance a long way, it reports its exact allocations
-at startup (so logscan can harvest them), and predicting the effect needs host bus and disk
+at startup, and predicting the effect needs host bus and disk
 timings that `host_survey` is the natural place to measure.
 
 ## Most of tier 0 already exists
