@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, type Fit, type Intent } from "../api/client";
 import { useEvents } from "../api/events";
+import { PointGrid } from "../components/PointGrid";
 
 interface Requirements {
   quant: string;
@@ -82,37 +83,5 @@ function Fits({ intent }: { intent: string }) {
         </div>
       ))}
     </>
-  );
-}
-
-/** Each KV dtype's contexts, as the fit predicted or measured them. */
-function PointGrid({ points }: { points: Fit["points"] }) {
-  const dtypes = [...new Set(points.map((p) => p.kv_cache_dtype))];
-  const contexts = [...new Set(points.map((p) => p.context))].sort((a, b) => a - b);
-  return (
-    <table className="grid">
-      <thead>
-        <tr><th />{contexts.map((c) => <th key={c}>{Math.round(c / 1024)}K</th>)}</tr>
-      </thead>
-      <tbody>
-        {dtypes.map((d) => (
-          <tr key={d}>
-            <th>{d}</th>
-            {contexts.map((c) => {
-              const p = points.find((x) => x.kv_cache_dtype === d && x.context === c);
-              if (!p) return <td key={c} />;
-              const label = p.slowdown != null ? pct(p.slowdown)
-                : p.kv_tokens ? `${Math.round(p.kv_tokens / 1024)}K tok` : "ok";
-              return (
-                <td key={c} title={p.why ?? undefined}
-                    className={`${p.feasible ? "ok" : "no"}${p.measured ? " measured" : ""}`}>
-                  {label}
-                </td>
-              );
-            })}
-          </tr>
-        ))}
-      </tbody>
-    </table>
   );
 }

@@ -271,6 +271,68 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/surveys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start Survey
+         * @description One measured start of a model in a slot, kept so the grid it predicts can be
+         *     evaluated against any bounds (`evaluate`) -- a guider's way to show a slot's
+         *     options as someone adjusts what they want, without a start for each change. No
+         *     intent is made: the survey runs as a stand-in for one, which is not stored. Shares
+         *     the fit's one-at-a-time; cancelled as a fit is.
+         */
+        post: operations["start_survey_api_surveys_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/surveys/{sid}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Survey */
+        get: operations["get_survey_api_surveys__sid__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/surveys/{sid}/evaluate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Evaluate Survey
+         * @description A survey's grid against these bounds and priorities: each point feasible or
+         *     why not, what the priorities choose, and compromises if nothing. Arithmetic only.
+         */
+        post: operations["evaluate_survey_api_surveys__sid__evaluate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/fit/cancel": {
         parameters: {
             query?: never;
@@ -640,6 +702,22 @@ export interface components {
              */
             trial: boolean;
         };
+        /**
+         * EvaluateIn
+         * @description Bounds and priorities to judge a survey's grid by.
+         */
+        EvaluateIn: {
+            at_least?: components["schemas"]["AtLeast"];
+            at_most?: components["schemas"]["AtMost"];
+            /** Exclude */
+            exclude?: {
+                [key: string]: string[];
+            };
+            /** Prefer */
+            prefer?: string[];
+            /** Display Floor */
+            display_floor?: number | null;
+        };
         /** Features */
         Features: {
             /**
@@ -918,6 +996,18 @@ export interface components {
             ref?: string | null;
             /** Intent */
             intent?: string | null;
+            /** Slot */
+            slot?: string | null;
+        };
+        /**
+         * SurveyIn
+         * @description What a guider asks of a slot before there is an intent: a model, what it needs to
+         *     start at all, and where.
+         */
+        SurveyIn: {
+            /** Model */
+            model: string;
+            requirements: components["schemas"]["RequirementsIn"];
             /** Slot */
             slot?: string | null;
         };
@@ -1613,6 +1703,111 @@ export interface operations {
         responses: {
             /** @description Successful Response */
             202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    start_survey_api_surveys_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SurveyIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_survey_api_surveys__sid__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    evaluate_survey_api_surveys__sid__evaluate_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EvaluateIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };

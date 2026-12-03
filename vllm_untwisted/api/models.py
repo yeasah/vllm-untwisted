@@ -238,6 +238,27 @@ class IntentOut(BaseModel):
     runs: list[dict] = Field(default_factory=list)
 
 
+class SurveyIn(BaseModel):
+    """What a guider asks of a slot before there is an intent: a model, what it needs to
+    start at all, and where."""
+    model: str
+    requirements: RequirementsIn
+    #: A slot, by name or id; the box's first if left out.
+    slot: str | None = None
+
+
+class EvaluateIn(BaseModel):
+    """Bounds and priorities to judge a survey's grid by."""
+    model_config = ConfigDict(extra="forbid")
+
+    at_least: AtLeast = Field(default_factory=AtLeast)
+    at_most: AtMost = Field(default_factory=AtMost)
+    exclude: dict[str, list[str]] = Field(default_factory=dict)
+    prefer: list[str] = Field(default_factory=lambda: ["kv_precision"])
+    #: The shortest context to show, below the floor; a quarter of the floor if left out.
+    display_floor: int | None = None
+
+
 class FitIn(BaseModel):
     #: One slot, by name or id; every slot if left out.
     slot: str | None = None

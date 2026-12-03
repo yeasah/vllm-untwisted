@@ -1765,6 +1765,29 @@ on the `fit.slot` event, and printed. Real vLLM, the same MoE asked for at least
 and nvfp4 is not offered, since it would miss 3% too. Sequences are not yet a compromise:
 nothing predicts what they cost (`TODO: fit-priorities`, the concurrency floors).
 
+### The guider, begun
+
+*Built 2026-12-02* (`POST /api/surveys`, `/api/surveys/{id}/evaluate`; the UI's Guide view).
+The guider is a client of the fit, not a second copy of it. **A survey** is one measured
+start of a model in a slot before any intent exists -- run as a stand-in intent that is never
+stored -- whose base the manager keeps. **Evaluating** a survey against bounds and priorities
+is arithmetic on that base (`choose.evaluate`): every point from a quarter of the floor to the
+model's limit, each feasible or why not (below the floor, excluded, failed at the base, too
+slow), the one the priorities choose, and the compromises if none. The KV reserve moves too:
+the base is re-planned for it. So the controls -- context floor, sequences, reserve, slowdown
+ceiling, exclusions, the order of priorities -- re-answer as they move, with no start per
+change, and when nothing is feasible each compromise is a button that makes it. Then the
+bounds become an intent, and a real fit confirms what the survey predicted.
+
+The view is four steps -- what (model, quant, revision, features, with the checkpoint's facts
+shown), where (a slot, and the survey, its progress live), explore, keep. Driven end to end
+in headless Chromium against real vLLM with Qwen3.6-35B-A3B on one card: one start at 32K put
+`auto` within 10% up to 172K; a 256K floor at 3% left nothing, and offered "at most 5% slower,
+with turboquant_4bit_nc KV" or "at least 100,352 context, with turboquant_4bit_nc KV".
+
+Surveys live as long as the manager. Not yet: modes (their LoRAs take memory) in a survey,
+editing an existing intent through the guider, and survey results kept beyond a restart.
+
 ## Most of tier 0 already exists
 
 `vllm-exl3-plugin/tools/` holds four tools written to one philosophy -- screen

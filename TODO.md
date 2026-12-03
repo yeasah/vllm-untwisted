@@ -140,8 +140,9 @@ nothing. See [docs/design.md](docs/design.md).
 
 Exists (2026-12-02): React + TS + Vite in `frontend/`, served by the manager, types from
 the OpenAPI schema, a shared event-stream client, the dev loop, jsdom render tests, and
-engine and intent views. The image builds the UI in a Node stage (`docker/`). What
-remains: the guider.
+engine and intent views. The image builds the UI in a Node stage (`docker/`). The
+guider's first version exists (Guide view, surveys); see `fit-priorities` and
+docs/design.md, "The guider, begun", for what it does not do yet.
 
 ## `auto-context` -- make concurrency an input to sizing, not an afterthought
 

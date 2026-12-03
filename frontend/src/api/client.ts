@@ -68,6 +68,70 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
   return (await r.json()) as T;
 }
 
+export interface CatalogueModel {
+  id: string;
+  name: string;
+  entries: { quant: { id: string; name: string; repo: string; revisions?: string }[] };
+}
+
+export interface Revisions {
+  quant: string;
+  repo: string;
+  revisions: { revision: string; cached: boolean }[];
+}
+
+export interface FactsSummary {
+  architecture: string;
+  experts: number | null;
+  experts_per_token: number | null;
+  max_position_embeddings: number | null;
+  weights_gib: number;
+  vision_gib: number;
+}
+
+export interface BoxSlot {
+  id: string | null;
+  name: string;
+  gpus: number[];
+  vram_gib: number;
+}
+
+export interface Bounds {
+  at_least: { context: number; sequences: number; kv_reserve: number };
+  at_most: { slowdown: number };
+  exclude: Record<string, string[]>;
+  prefer: string[];
+}
+
+export interface Features {
+  tools: boolean;
+  reasoning: boolean;
+  vision: boolean;
+}
+
+export interface Requirements extends Bounds {
+  quant: string;
+  revision: string;
+  features: Features & { max_pixels: number | null };
+  offload: { gib: number; families: string[] };
+}
+
+export interface Survey {
+  id: string;
+  state: "running" | "done" | "nothing" | "failed" | "cancelled";
+  model: string;
+  slot: string;
+  error: string | null;
+  attempts: Record<string, unknown>[];
+  compromises?: Compromise[];
+}
+
+export interface Evaluation {
+  points: Point[];
+  choice: Point | null;
+  compromises: Compromise[];
+}
+
 export const api = {
   engines: () => call<Engine[]>("GET", "/api/engines"),
   intents: () => call<Intent[]>("GET", "/api/intents"),
@@ -76,4 +140,20 @@ export const api = {
     call<Fit[]>("GET", `/api/intents/${encodeURIComponent(intent)}/fits`),
   stopEngine: (id: string) =>
     call<Engine>("POST", `/api/engines/${encodeURIComponent(id)}/stop`),
+  catalogue: () => call<CatalogueModel[]>("GET", "/api/catalogue"),
+  revisions: (model: string, quant: string) =>
+    call<Revisions>("GET", `/api/revisions?model=${encodeURIComponent(model)}&quant=${encodeURIComponent(quant)}`),
+  facts: (repo: string, revision: string) =>
+    call<{ summary: FactsSummary }>("GET", `/api/facts?repo=${encodeURIComponent(repo)}&revision=${encodeURIComponent(revision)}`),
+  box: () => call<{ slots: BoxSlot[] }>("GET", "/api/box"),
+  startSurvey: (body: { model: string; slot: string | null; requirements: Requirements }) =>
+    call<{ id: string; slot: string; model: string }>("POST", "/api/surveys", body),
+  survey: (id: string) => call<Survey>("GET", `/api/surveys/${encodeURIComponent(id)}`),
+  evaluate: (id: string, bounds: Bounds) =>
+    call<Evaluation>("POST", `/api/surveys/${encodeURIComponent(id)}/evaluate`, bounds),
+  cancelFit: () => call<{ cancelled: boolean }>("POST", "/api/fit/cancel"),
+  createIntent: (body: { name: string; handle: string; model: string; requirements: Requirements }) =>
+    call<Intent>("POST", "/api/intents", body),
+  fit: (intent: string, slot: string | null) =>
+    call<unknown>("POST", `/api/intents/${encodeURIComponent(intent)}/fit`, { slot }),
 };

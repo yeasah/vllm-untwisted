@@ -64,7 +64,7 @@ class Stream {
 export const EVENT_TYPES = [
   "config.added", "config.deleted", "config.renamed",
   "engine.state", "engine.log", "engine.released", "engine.reclaimed",
-  "fit.started", "fit.attempt", "fit.points", "fit.slot", "fit.done",
+  "fit.started", "fit.attempt", "fit.points", "fit.slot", "fit.done", "survey.done",
 ] as const;
 
 const stream = new Stream();

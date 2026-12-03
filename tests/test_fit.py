@@ -653,3 +653,63 @@ async def test_a_dtype_refused_at_the_floor_is_not_tried_longer(box, monkeypatch
     [f] = (await c.get("/api/intents/Coder/fits")).json()
     assert [a["kv_cache_dtype"] for a in f["attempts"] if a["choice"]] == ["nvfp4"]
     assert not any(p["feasible"] for p in f["points"] if p["kv_cache_dtype"] == "fp8")
+
+
+# -- surveys: a slot's options before there is an intent -----------------------------------
+
+async def survey(c, app, **req):
+    body = {"model": "Org/M", "slot": "card0", "requirements": {
+        "quant": "EXL3", "revision": "4.0bpw", **req}}
+    r = await c.post("/api/surveys", json=body)
+    assert r.status_code == 202, r.text
+    await app.state.fitting
+    return r.json()["id"]
+
+
+async def test_a_survey_is_evaluated_against_any_bounds_without_another_start(box):
+    c, store, app = box
+    sid = await survey(c, app, at_least={"context": 200_000})
+    assert (await c.get(f"/api/surveys/{sid}")).json()["state"] == "done"
+    starts = len(store.db.execute("SELECT id FROM runs").fetchall())
+
+    async def evaluate(**bounds):
+        r = await c.post(f"/api/surveys/{sid}/evaluate", json=bounds)
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    plain = await evaluate(at_least={"context": 200_000})
+    assert (plain["choice"]["kv_cache_dtype"], plain["choice"]["context"]) == ("fp8", 200_000)
+    # More context preferred: fp8 holds 344K, the model takes 256K.
+    longer = await evaluate(at_least={"context": 200_000}, prefer=["kv_precision", "context"])
+    assert longer["choice"]["context"] == 262144
+    # A floor nothing holds: compromises, not a choice.
+    none = await evaluate(at_least={"context": 262144, "sequences": 3, "kv_reserve": 3.0})
+    assert none["choice"] is None and none["compromises"]
+    bad = await c.post(f"/api/surveys/{sid}/evaluate", json={"at_least": {"kv_reserve": 2}})
+    assert bad.status_code == 422 and "one per sequence" in bad.json()["detail"]
+    # auto failed at the survey's floor, and says why in the grid.
+    auto = [p for p in plain["points"] if p["kv_cache_dtype"] == "auto"]
+    assert auto and all(not p["feasible"] for p in auto)
+    # Not one more start for any of it -- and the survey kept no intent or configuration.
+    assert len(store.db.execute("SELECT id FROM runs").fetchall()) == starts
+    assert store.intents() == [store.get_intent("Coder")] and store.list() == []
+
+
+async def test_a_survey_of_an_expert_cache_moves_with_the_ceiling(trading):
+    c, store, app = trading
+    sid = await survey(c, app, at_least={"context": 200_000},
+                       offload={"gib": 12, "families": ["experts"]})
+    r = await c.post(f"/api/surveys/{sid}/evaluate",
+                     json={"at_least": {"context": 200_000}, "at_most": {"slowdown": 0.15}})
+    assert r.json()["choice"]["kv_cache_dtype"] == "turboquant_4bit_nc"
+    r = await c.post(f"/api/surveys/{sid}/evaluate",
+                     json={"at_least": {"context": 200_000}, "at_most": {"slowdown": 0.25},
+                           "exclude": {"kv_cache_dtype": ["fp8"]}})
+    assert r.json()["choice"]["kv_cache_dtype"] == "nvfp4"
+
+
+async def test_an_unknown_survey_or_model_says_so(box):
+    c, store, app = box
+    assert (await c.post("/api/surveys/int_nope/evaluate", json={})).status_code == 404
+    r = await c.post("/api/surveys", json={"model": "Nope/M", "requirements": {"quant": "x"}})
+    assert r.status_code == 404

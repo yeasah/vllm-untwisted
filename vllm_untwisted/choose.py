@@ -158,9 +158,11 @@ def predict(base: Base, *, floor: int, max_context: int | None, max_slowdown: fl
 
 
 def compromises(base: Base, *, floor: int, max_slowdown: float, dtypes: Sequence[str],
-                excluded: Sequence[str]) -> list[dict]:
+                excluded: Sequence[str], reserve: float | None = None) -> list[dict]:
     """When nothing meets the bounds: for each bound, the least it would have to give for
     some point to -- the others held where they are. What a guider offers a user."""
+    if reserve is not None and reserve != base.kv_reserve:
+        base = _at_reserve(base, reserve)
     out = []
     at_floor = [point(base, d, floor, max_slowdown=1.0) for d in dtypes]
     slow = [p for p in at_floor if p.slowdown is not None]   # VRAM left: a ceiling apart
@@ -210,6 +212,51 @@ def compromises(base: Base, *, floor: int, max_slowdown: float, dtypes: Sequence
             out.append({"bound": "exclude", "from": d, "to": None, "with": d,
                         "detail": f"allowing {d} KV"})
     return out
+
+
+def _at_reserve(base: Base, reserve: float) -> Base:
+    """The base as if measured at another reserve: the same KV per token, planned for more
+    or fewer of them -- so its slots' VRAM moves the other way."""
+    if base.experts is None:
+        return replace(base, kv_reserve=reserve)
+    e = base.experts
+    kv = e.kv_gib * reserve / base.kv_reserve
+    placement = D.moved(e.placement, e.kv_gib - kv, e.rows_gib)
+    est = D.predict(e.estimate, e.shape, placement, e.link, e.scale)
+    return replace(base, kv_reserve=reserve,
+                   experts=replace(e, placement=placement, estimate=est, kv_gib=kv))
+
+
+def evaluate(base: Base, *, floor: int, display_floor: int, max_context: int | None,
+             max_slowdown: float, reserve: float, dtypes: Sequence[str],
+             excluded: Sequence[str], failed: dict[str, str], prefer: Sequence[str]) -> dict:
+    """The whole grid a slot offers, against a set of bounds: every point from
+    `display_floor` to the model's limit, each feasible or why not; the one the
+    priorities choose; and, if none, what each bound would have to give. Arithmetic over a
+    measured base, so it can be asked again for every change a person makes."""
+    at = _at_reserve(base, reserve)
+    top = max(max_context or floor, floor)
+    steps = sorted(set(contexts(min(display_floor, floor), top)) | {floor})
+    points = []
+    for d in [*dtypes, *excluded, *failed]:
+        for ctx in steps:
+            if d in failed:
+                points.append(Point(d, ctx, False, failed[d], measured=ctx == base.context))
+                continue
+            p = point(at, d, ctx, max_slowdown=max_slowdown)
+            why = ("excluded" if d in excluded
+                   else f"below the {floor:,} context floor" if ctx < floor else p.why)
+            points.append(replace(p, feasible=why is None, why=why,
+                                  measured=(d, ctx) == (base.kv_cache_dtype, base.context)
+                                  and reserve == base.kv_reserve))
+    choice = best(points, prefer)
+    return {
+        "points": [p.to_doc() for p in points],
+        "choice": choice.to_doc() if choice else None,
+        "compromises": [] if choice else compromises(
+            base, floor=floor, max_slowdown=max_slowdown, dtypes=list(dtypes),
+            excluded=list(excluded), reserve=reserve),
+    }
 
 
 def compromises_unstarted(could_hold: dict[str, int], *, floor: int,

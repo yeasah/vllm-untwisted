@@ -166,3 +166,50 @@ def test_with_nothing_started_vllms_own_could_hold_is_what_there_is():
     assert found["context"] == {"bound": "context", "from": 400_000, "to": 344064,
                                 "with": "fp8", "detail": "at least 344,064 context, with fp8 KV"}
     assert C.compromises_unstarted({}, floor=1, reserve=1.0) == []
+
+
+# -- a survey, evaluated against bounds ------------------------------------------------------
+
+def evaluated(base=None, **kw):
+    args = dict(floor=65536, display_floor=16384, max_context=262144, max_slowdown=0.15,
+                reserve=1.0, dtypes=DTYPES, excluded=(), failed={}, prefer=["kv_precision"])
+    return C.evaluate(base or moe(), **{**args, **kw})
+
+
+def test_the_grid_spans_the_display_floor_to_the_models_limit_marking_the_bounds():
+    out = evaluated()
+    ctxs = sorted({p["context"] for p in out["points"]})
+    assert ctxs[0] == 16384 and ctxs[-1] == 262144 and 65536 in ctxs
+    below = [p for p in out["points"] if p["context"] < 65536]
+    assert below and all(not p["feasible"] and "context floor" in p["why"] for p in below)
+    assert any(p["measured"] for p in out["points"])
+
+
+def test_moving_a_bound_moves_the_choice_without_another_start():
+    assert evaluated(max_slowdown=0.15)["choice"]["kv_cache_dtype"] == "turboquant_4bit_nc"
+    assert evaluated(max_slowdown=0.30)["choice"]["kv_cache_dtype"] == "auto"
+    assert evaluated(max_slowdown=0.30, prefer=["performance", "kv_precision"]
+                     )["choice"]["kv_cache_dtype"] == "nvfp4"
+
+
+def test_a_larger_reserve_costs_residency_and_speed():
+    one = {(p["kv_cache_dtype"], p["context"]): p for p in evaluated(max_slowdown=1)["points"]}
+    two = {(p["kv_cache_dtype"], p["context"]): p
+           for p in evaluated(max_slowdown=1, reserve=2.0)["points"]}
+    key = ("fp8", 65536)
+    assert two[key]["slowdown"] > one[key]["slowdown"]
+    assert two[key]["vram_share"] < one[key]["vram_share"]
+
+
+def test_excluded_and_failed_dtypes_are_shown_and_never_chosen():
+    out = evaluated(max_slowdown=0.30, dtypes=("fp8", "turboquant_4bit_nc"),
+                    excluded=("nvfp4",), failed={"auto": "vLLM refused 65,536 tokens"})
+    whys = {p["kv_cache_dtype"]: p["why"] for p in out["points"] if p["context"] == 65536}
+    assert whys["nvfp4"] == "excluded" and whys["auto"].startswith("vLLM refused")
+    assert out["choice"]["kv_cache_dtype"] == "fp8"
+
+
+def test_nothing_within_the_bounds_comes_with_compromises():
+    out = evaluated(max_slowdown=0.12)
+    assert out["choice"] is None
+    assert {c["bound"] for c in out["compromises"]} >= {"slowdown", "context"}

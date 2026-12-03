@@ -157,6 +157,10 @@ class SlotResult:
     surveyed: bool = False
     #: When nothing met the bounds: each bound's least compromise (`choose.compromises`).
     compromises: list[dict] = field(default_factory=list)
+    #: A survey's base, the dtypes it can predict, and those that failed at its floor.
+    base: C.Base | None = None
+    dtypes: list[str] = field(default_factory=list)
+    failed: dict[str, str] = field(default_factory=dict)
 
     @property
     def measured(self) -> bool:
@@ -425,6 +429,10 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                 points=result.points)
         if survey:
             result.surveyed = True
+            # What a survey keeps: the base, to predict from again for any bounds.
+            result.base = grid
+            result.dtypes = [d for d in by_dtype if d not in failed]
+            result.failed = {d: m.detail for d, m in failed.items()}
             return result
 
         # 3. The best, confirmed by starting it, until a measured point is best.

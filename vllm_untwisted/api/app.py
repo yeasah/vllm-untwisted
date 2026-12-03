@@ -28,7 +28,8 @@ from fastapi import APIRouter, FastAPI, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 
 from vllm_untwisted.api.events import CLOSED, EventBus
-from vllm_untwisted import engine_env, facts, fit, render, templates
+from vllm_untwisted import choose, engine_env, facts, fit, render, templates
+from vllm_untwisted.store import Intent, ids
 from vllm_untwisted.adapters import snapshot
 from vllm_untwisted import fingerprint as fp
 from vllm_untwisted.catalogue import load_shipped
@@ -47,7 +48,9 @@ from vllm_untwisted.api.models import (
     SlotIn,
     SlotOut,
     RenameIn,
+    EvaluateIn,
     FitIn,
+    SurveyIn,
     RenderSaveIn,
     RunOut,
     StartIn,
@@ -274,6 +277,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
     app.state.starting = {}
     #: The fit in progress: one at a time, since each takes a slot for minutes.
     app.state.fitting = None
+    #: Surveys by id, with the base each measured: kept for the manager's life.
+    app.state.surveys = {}
     #: What a rendered configuration launches with. The same as any configuration's
     #: default; a seam for tests, which launch a stand-in.
     app.state.launcher = DEFAULT_LAUNCHER
@@ -661,6 +666,126 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
             return {}
         runs = app.state.store.runs(result.config_id, limit=1)
         return dict(runs[0].fingerprint) if runs else {}
+
+    # -- surveys: a slot's options, before there is an intent ---------------------------
+
+    @api.post("/surveys", status_code=202)
+    async def start_survey(body: SurveyIn) -> dict:
+        """One measured start of a model in a slot, kept so the grid it predicts can be
+        evaluated against any bounds (`evaluate`) -- a guider's way to show a slot's
+        options as someone adjusts what they want, without a start for each change. No
+        intent is made: the survey runs as a stand-in for one, which is not stored. Shares
+        the fit's one-at-a-time; cancelled as a fit is."""
+        from vllm_untwisted.requirements import check
+        store, manager = app.state.store, app.state.manager
+        if app.state.shutting_down:
+            raise HTTPException(503, "the manager is shutting down")
+        if app.state.fitting is not None and not app.state.fitting.done():
+            raise HTTPException(409, f"a fit is already running "
+                                f"({app.state.fitting.get_name()}); one at a time")
+        model = store.get_entry(body.model) or store.find_entry("model", body.model)
+        if model is None or model.kind != "model":
+            raise HTTPException(404, f"no base model {body.model!r} in the catalogue")
+        try:
+            req = check(_requirements_in(body.requirements), store, model.id)
+        except (KeyError, ValueError) as exc:
+            raise HTTPException(422, str(exc).strip("'\"")) from exc
+        sid = ids.mint(ids.INTENT)
+        stand_in = Intent(id=sid, name=f"survey of {model.name}", handle="survey",
+                          configuration_id=None, description=None,
+                          idle_release_minutes=None, origin="survey", model_id=model.id,
+                          modes=(), requirements=req)
+        slot_ref = body.slot or manager.slots()[0].id or None
+        [plan] = await _rendered(stand_in, slot_ref)
+        slot = plan[0]
+        app.state.surveys[sid] = {"id": sid, "state": "running", "model": model.name,
+                                  "slot": slot.name, "requirements": req.to_doc(),
+                                  "attempts": [], "error": None}
+        task = asyncio.create_task(_survey(stand_in, plan), name=f"survey {model.name}")
+        app.state.fitting = task
+        return {"id": sid, "slot": slot.name, "model": model.name}
+
+    async def _survey(stand_in, plan) -> None:
+        bus: EventBus = app.state.events
+        survey = app.state.surveys[stand_in.id]
+        slot, cands, why = plan
+        store = app.state.store
+        quant = store.get_entry(stand_in.requirements.quant)
+        revision = stand_in.requirements.revision
+        try:
+            if why is not None:
+                raise ValueError(f"nothing renders for {slot.name}: {why}")
+            checkpoint = await _facts(quant.doc["repo"], revision)
+            moe = None
+            if facts.top_k(checkpoint) and facts.routed_experts(checkpoint):
+                moe = (facts.top_k(checkpoint), facts.routed_experts(checkpoint))
+            result = await fit.fit_slot(
+                store=store, manager=app.state.manager, intent=stand_in, slot=slot,
+                candidates=cands, launcher=app.state.launcher,
+                launch=lambda engine: launch(app, engine),
+                stop=lambda engine_id: stop_engines(app, engine_id),
+                publish=bus.publish, moe=moe, survey=True,
+                max_context=facts.text_config(checkpoint).get("max_position_embeddings"),
+                bandwidth=lambda: fit.box_link(
+                    store, (slot.gpus or (0,))[0], snapshot(quant.doc["repo"], revision),
+                    DEFAULT_LAUNCHER))
+            survey["attempts"] = [a.to_doc() for a in result.attempts]
+            if result.interrupted:
+                raise ValueError(result.interrupted)
+            if result.base is None:
+                survey.update(state="nothing", compromises=result.compromises)
+            else:
+                survey.update(state="done", base=result.base, dtypes=result.dtypes,
+                              failed=result.failed,
+                              max_context=facts.text_config(checkpoint).get(
+                                  "max_position_embeddings"))
+        except asyncio.CancelledError:
+            survey.update(state="cancelled")
+            raise
+        except Exception as exc:
+            survey.update(state="failed", error=str(exc))
+        finally:
+            bus.publish("survey.done", id=stand_in.id, state=survey["state"],
+                        error=survey["error"])
+
+    @api.get("/surveys/{sid}")
+    def get_survey(sid: str) -> dict:
+        survey = _survey_or_404(sid)
+        return {k: v for k, v in survey.items() if k not in ("base", "dtypes", "failed")} | {
+            "measured": survey.get("base") is not None}
+
+    @api.post("/surveys/{sid}/evaluate")
+    def evaluate_survey(sid: str, body: EvaluateIn) -> dict:
+        """A survey's grid against these bounds and priorities: each point feasible or
+        why not, what the priorities choose, and compromises if nothing. Arithmetic only."""
+        from vllm_untwisted.requirements import EXCLUDABLE, PRIORITIES
+        survey = _survey_or_404(sid)
+        if survey["state"] != "done":
+            raise HTTPException(409, f"the survey is {survey['state']}, not done")
+        unknown = [p for p in body.prefer if p not in PRIORITIES]
+        if unknown or any(k not in EXCLUDABLE for k in body.exclude):
+            raise HTTPException(422, f"cannot prefer or exclude {unknown or list(body.exclude)}")
+        if not 0 < body.at_most.slowdown < 1:
+            raise HTTPException(422, "a slowdown is a share between 0 and 1")
+        if not 1 <= body.at_least.kv_reserve <= body.at_least.sequences:
+            # As an intent's requirements are checked, so a guider never offers bounds an
+            # intent could not have.
+            raise HTTPException(422, f"the KV reserve is between one context and one per "
+                                f"sequence (1 to {body.at_least.sequences})")
+        excluded = [d for d in body.exclude.get("kv_cache_dtype", []) if d in survey["dtypes"]]
+        floor = body.at_least.context
+        return choose.evaluate(
+            survey["base"], floor=floor, display_floor=body.display_floor or floor // 4,
+            max_context=survey["max_context"], max_slowdown=body.at_most.slowdown,
+            reserve=body.at_least.kv_reserve,
+            dtypes=[d for d in survey["dtypes"] if d not in excluded], excluded=excluded,
+            failed=survey["failed"], prefer=body.prefer)
+
+    def _survey_or_404(sid: str) -> dict:
+        survey = app.state.surveys.get(sid)
+        if survey is None:
+            raise HTTPException(404, f"no survey {sid!r} (surveys last as long as the manager)")
+        return survey
 
     @api.post("/fit/cancel")
     async def fit_cancel() -> dict:
