@@ -328,6 +328,8 @@ async def _watch_fit(client: httpx.AsyncClient, args) -> int:
                 else:
                     print(f"{data['slot']}: {data['outcome']}"
                           + (f" -- {data['detail']}" if data.get("detail") else ""))
+                for c in data.get("compromises") or []:
+                    print(f"    would fit with {c['detail']}")
             elif event == "fit.done":
                 if data.get("error"):
                     print(f"fit failed: {data['error']}", file=sys.stderr)
@@ -378,6 +380,8 @@ async def _show_fits(client: httpx.AsyncClient, intent: str) -> int:
         if not m:
             for a in f["attempts"]:
                 print(f"    #{a['n']} {a['kv_cache_dtype']}: {a['outcome']} -- {a['detail']}")
+            for c in f.get("compromises") or []:
+                print(f"    would fit with {c['detail']}")
     return 0
 
 

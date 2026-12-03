@@ -197,6 +197,10 @@ async def test_nothing_fitting_is_kept_as_a_finding(box, monkeypatch):
     [f] = (await c.get("/api/intents/Coder/fits")).json()
     assert f["config"] is None and f["measured"] is None and len(f["attempts"]) == 4
     assert store.list() == [] and runs(app, store) == []
+    # Nothing started: vLLM's could-hold is the basis -- turboquant held the most.
+    [shown] = (await c.get("/api/intents/Coder/fits")).json()
+    assert shown["compromises"][0]["detail"] == \
+        "at least 35,840 context, with nvfp4 KV"
     assert events[-1].data["fitted"] == []
 
 
@@ -550,6 +554,9 @@ async def test_a_ceiling_nothing_meets_is_nothing_fitting(trading):
     predicted = {p["kv_cache_dtype"]: p for p in f["points"] if not p["measured"]}
     assert not any(p["feasible"] for p in predicted.values())
     assert predicted["turboquant_4bit_nc"]["why"].startswith("decode ~14% slower")
+    offered = {x["bound"]: x for x in f["compromises"]}
+    assert offered["slowdown"]["with"] == "turboquant_4bit_nc"
+    assert offered["slowdown"]["to"] > 0.10
 
 
 async def test_a_prediction_the_measurement_contradicts_is_not_kept(trading, monkeypatch):

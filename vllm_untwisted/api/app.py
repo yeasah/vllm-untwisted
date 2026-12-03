@@ -638,6 +638,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
                             slot=slot.name, outcome=fit.FITS if kept else "nothing fits",
                             config=kept.name if kept else None,
                             config_id=kept.id if kept else None, overridden_by=overridden,
+                            compromises=result.compromises,
                             detail="; ".join(f"#{a.n} {a.kv_cache_dtype}: {a.outcome}"
                                              for a in result.attempts))
         except asyncio.CancelledError:
@@ -687,7 +688,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
                         "need_tokens": f.doc.get("need_tokens"),
                         "measured": f.doc.get("measured"),
                         "attempts": f.doc.get("attempts", []),
-                        "points": f.doc.get("points", [])})
+                        "points": f.doc.get("points", []),
+                        "compromises": f.doc.get("compromises", [])})
         return out
 
     @api.get("/revisions")

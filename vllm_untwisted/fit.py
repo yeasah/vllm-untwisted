@@ -127,6 +127,8 @@ class Attempt:
     choice: bool = False
     #: The context it was started with.
     context: int | None = None
+    #: Refused for want of KV: the context vLLM said it could have held instead.
+    could_hold: int | None = None
     #: With an expert cache, a timed decode: ms a token over the first and second halves,
     #: and the hit rate the cache reported at the end.
     decode: dict | None = None
@@ -153,6 +155,8 @@ class SlotResult:
     points: list[dict] = field(default_factory=list)
     #: A survey: points predicted, nothing kept.
     surveyed: bool = False
+    #: When nothing met the bounds: each bound's least compromise (`choose.compromises`).
+    compromises: list[dict] = field(default_factory=list)
 
     @property
     def measured(self) -> bool:
@@ -310,6 +314,8 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
             failure_kind=failure.kind if failure else None,
             failure=(failure.summary if failure else engine.error))
         attempt.tokens = _tokens(facts)
+        if facts.get("estimated_max_model_len"):
+            attempt.could_hold = int(facts["estimated_max_model_len"])
         launched = engine.launched
         if launched is not None and launched.option("enable_lora"):
             attempt.lora_rank = int(launched.option("max_lora_rank"))
@@ -379,6 +385,9 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                 break
             _publish_attempt(publish, intent, slot, attempt, of)
         if base is None:
+            result.compromises = C.compromises_unstarted(
+                {a.kv_cache_dtype: a.could_hold for a in result.attempts if a.could_hold},
+                floor=req.context, reserve=req.kv_reserve)
             return _settled(store, result)
         attempt, cand, cid, est = base
         missed = within(attempt, est)
@@ -392,7 +401,8 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         # A dtype that failed at the floor is off the grid: short at the floor is short
         # above it, and a backend that refuses it refuses it at any length.
         failed = {a.kv_cache_dtype: a for a in result.attempts if a.outcome != FITS}
-        points = C.predict(_base(attempt, est, moe, link, req), floor=req.context,
+        grid = _base(attempt, est, moe, link, req)
+        points = C.predict(grid, floor=req.context,
                            max_context=max_context, max_slowdown=req.max_slowdown,
                            dtypes=[d for d in by_dtype if d not in failed],
                            prefer_context="context" in req.prefer)
@@ -446,6 +456,10 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         # What is kept: the best measured point.
         final = C.best([p for p in points if p.measured], req.prefer)
         if final is None:
+            result.compromises = C.compromises(
+                grid, floor=req.context, max_slowdown=req.max_slowdown,
+                dtypes=[d for d in by_dtype if d not in failed],
+                excluded=[d for d in req.exclude.get("kv_cache_dtype", ())])
             return _settled(store, result)
         kept, name, config, cid, need = started[final.key]
         result.config_id, result.name = cid, name
@@ -655,6 +669,7 @@ def keep(store: Store, intent: Intent, result: SlotResult, *,
         "lora_rank": winning.lora_rank if winning else None,
         "attempts": [a.to_doc() for a in result.attempts],
         "points": result.points,
+        "compromises": result.compromises,
         "software": software or {},
     })
 

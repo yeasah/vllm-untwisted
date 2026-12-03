@@ -1721,6 +1721,22 @@ alone is one start:
     nvfp4                128K ~3%  160K ~4%  200K ~4%  250K ~5%  256K ~5%
     turboquant_4bit_nc   128K ~3%  160K ~3%  200K ~4%  250K ~4%  256K ~4%
 
+*Step 3 built 2026-12-02* (`choose.compromises`). When nothing meets the bounds, each bound
+says the least it would have to give for some allowed point to, the others held: the
+slowdown ceiling the least predicted at the floor, the context floor the longest below it
+that fits (by bisection over the same prediction), the KV reserve the largest that fits, and
+each excluded dtype that would. With nothing started at all there is no grid, and vLLM's own
+"could hold N" from the refused starts gives the context and the reserve. Kept with the fit,
+on the `fit.slot` event, and printed. Real vLLM, the same MoE asked for at least 256K at most
+3% slower and never nvfp4 -- one start:
+
+    card0: nothing fits -- #1 auto: slow
+        would fit with at most 5% slower, with turboquant_4bit_nc KV
+        would fit with at least 114,688 context, with turboquant_4bit_nc KV
+
+and nvfp4 is not offered, since it would miss 3% too. Sequences are not yet a compromise:
+nothing predicts what they cost (`TODO: fit-priorities`, the concurrency floors).
+
 ## Most of tier 0 already exists
 
 `vllm-exl3-plugin/tools/` holds four tools written to one philosophy -- screen

@@ -396,7 +396,9 @@ versus improvable; a failure report that names each bound's cheapest compromise.
 Step 1 exists (2026-12-02): the shape, exclusions of KV dtypes, priorities stored, and
 stale versus improvable judged against what a fit kept. Step 2 exists (same day): the grid
 predicted from one measured start, chosen by priority with bands, confirmed by starting,
-and a survey mode that returns it. Next, the failure report.
+and a survey mode that returns it. Step 3 exists (same day): each bound's least compromise
+when nothing fits. What remains: the three concurrency floors (with what sequences cost,
+so they can be compromised on too), and scored quant lists.
 
 
 **Candidate approach:** explicit only, in the background with progress on the event stream

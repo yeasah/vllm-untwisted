@@ -116,3 +116,53 @@ def test_ranked_orders_every_feasible_point():
     assert [p.kv_cache_dtype for p in C.ranked(pts, ["kv_precision"])] == \
         ["fp8", "turboquant_4bit_nc"]
     assert C.best([point("auto", 1, ok=False)], ["kv_precision"]) is None
+
+
+# -- when nothing meets the bounds ---------------------------------------------------------
+
+def by_bound(found):
+    return {c["bound"]: c for c in found}
+
+
+def test_each_bound_says_the_least_it_would_have_to_give():
+    base = moe()
+    found = by_bound(C.compromises(base, floor=65536, max_slowdown=0.12, dtypes=DTYPES,
+                                   excluded=()))
+    slow = found["slowdown"]
+    assert slow["with"] == "turboquant_4bit_nc" and 0.12 < slow["to"] <= 0.15
+    assert C.point(base, "turboquant_4bit_nc", 65536, max_slowdown=slow["to"]).feasible
+    ctx = found["context"]
+    assert ctx["to"] < 65536 and ctx["to"] % 1024 == 0
+    assert C.point(base, ctx["with"], ctx["to"], max_slowdown=0.12).feasible
+    assert not C.point(base, ctx["with"], ctx["to"] + 1024, max_slowdown=0.12).feasible
+    # A ceiling no context reaches -- even none at all frees too little: nothing offered.
+    tight = by_bound(C.compromises(base, floor=65536, max_slowdown=0.10, dtypes=DTYPES,
+                                   excluded=()))
+    assert "context" not in tight and "slowdown" in tight
+
+
+def test_a_reserve_compromise_is_the_largest_that_fits():
+    base = dense(tokens=200_000, reserve=2.0)
+    found = by_bound(C.compromises(base, floor=150_000, max_slowdown=0.1, dtypes=("auto",),
+                                   excluded=()))
+    assert found["kv_reserve"]["to"] == 1.3          # 200K holds 1.33 contexts of 150K
+    assert found["context"]["to"] == 99328           # or half the context, to 1 KiB
+
+
+def test_an_exclusion_that_would_fit_is_offered_as_a_compromise():
+    base = dense(tokens=120_000)
+    found = by_bound(C.compromises(base, floor=150_000, max_slowdown=0.1, dtypes=("auto",),
+                                   excluded=("fp8",)))
+    assert found["exclude"]["detail"] == "allowing fp8 KV"
+    # One that would not fit either is not offered.
+    none = by_bound(C.compromises(dense(tokens=120_000), floor=400_000, max_slowdown=0.1,
+                                  dtypes=("auto",), excluded=("fp8",)))
+    assert "exclude" not in none
+
+
+def test_with_nothing_started_vllms_own_could_hold_is_what_there_is():
+    found = by_bound(C.compromises_unstarted({"auto": 172032, "fp8": 344064},
+                                             floor=400_000, reserve=1.0))
+    assert found["context"] == {"bound": "context", "from": 400_000, "to": 344064,
+                                "with": "fp8", "detail": "at least 344,064 context, with fp8 KV"}
+    assert C.compromises_unstarted({}, floor=1, reserve=1.0) == []

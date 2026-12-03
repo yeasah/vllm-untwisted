@@ -113,44 +113,122 @@ def contexts(floor: int, cap: int) -> list[int]:
     return out
 
 
+def point(base: Base, dtype: str, context: int, *, max_slowdown: float,
+          reserve: float | None = None) -> Point:
+    """One point predicted from the base -- at the base's reserve, or another."""
+    reserve = base.kv_reserve if reserve is None else reserve
+    ratio = F.KV_DTYPE_BYTES[dtype] / F.KV_DTYPE_BYTES[base.kv_cache_dtype]
+    if base.experts is None:
+        capacity = int(base.tokens / ratio)
+        need = math.ceil(context * reserve)
+        ok = need <= capacity
+        return Point(dtype, context, ok,
+                     None if ok else f"{capacity:,} tokens of KV, {need:,} needed",
+                     kv_tokens=capacity)
+    e = base.experts
+    per_token = e.kv_gib / (base.context * base.kv_reserve)    # GiB, in the base dtype
+    kv = per_token * ratio * context * reserve
+    freed = e.kv_gib - kv
+    if e.placement.vram + freed <= 0:
+        return Point(dtype, context, False,
+                     f"{kv:.2f} GiB of KV leaves no VRAM for expert slots")
+    placement = D.moved(e.placement, freed, e.rows_gib)
+    est = D.predict(e.estimate, e.shape, placement, e.link, e.scale)
+    ok = est.slowdown <= max_slowdown
+    return Point(dtype, context, ok, None if ok else
+                 f"decode ~{est.slowdown:.0%} slower than resident, {max_slowdown:.0%} allowed",
+                 token_ms=est.token_ms, slowdown=est.slowdown, vram_share=placement.share)
+
+
 def predict(base: Base, *, floor: int, max_context: int | None, max_slowdown: float,
             dtypes: Sequence[str], prefer_context: bool) -> list[Point]:
     """Every point worth ranking, predicted from the base. Above the floor only when
     context is preferred: otherwise a longer one is never chosen, and is not predicted."""
     limit = max_context or floor
     points = []
-    base_bytes = F.KV_DTYPE_BYTES[base.kv_cache_dtype]
     for dtype in dtypes:
-        ratio = F.KV_DTYPE_BYTES[dtype] / base_bytes
         if base.experts is None:
-            capacity = int(base.tokens / ratio)
-            cap = min(int(capacity / base.kv_reserve), limit)
-            for ctx in (contexts(floor, cap) if prefer_context and cap > floor else [floor]):
-                need = math.ceil(ctx * base.kv_reserve)
-                ok = need <= capacity
-                points.append(Point(dtype, ctx, ok, None if ok else
-                                    f"{capacity:,} tokens of KV, {need:,} needed",
-                                    kv_tokens=capacity))
-            continue
-        e = base.experts
-        per_token = e.kv_gib / (base.context * base.kv_reserve)    # GiB, in the base dtype
-        cap = limit if prefer_context else floor
-        for ctx in contexts(floor, cap) if cap > floor else [floor]:
-            kv = per_token * ratio * ctx * base.kv_reserve
-            freed = e.kv_gib - kv
-            if e.placement.vram + freed <= 0:
-                points.append(Point(dtype, ctx, False,
-                                    f"{kv:.2f} GiB of KV leaves no VRAM for expert slots"))
-                continue
-            placement = D.moved(e.placement, freed, e.rows_gib)
-            est = D.predict(e.estimate, e.shape, placement, e.link, e.scale)
-            ok = est.slowdown <= max_slowdown
-            points.append(Point(dtype, ctx, ok, None if ok else
-                                f"decode ~{est.slowdown:.0%} slower than resident, "
-                                f"{max_slowdown:.0%} allowed",
-                                token_ms=est.token_ms, slowdown=est.slowdown,
-                                vram_share=placement.share))
+            ratio = F.KV_DTYPE_BYTES[dtype] / F.KV_DTYPE_BYTES[base.kv_cache_dtype]
+            cap = min(int(base.tokens / ratio / base.kv_reserve), limit)
+        else:
+            cap = limit
+        steps = contexts(floor, cap) if prefer_context and cap > floor else [floor]
+        points += [point(base, dtype, ctx, max_slowdown=max_slowdown) for ctx in steps]
     return points
+
+
+def compromises(base: Base, *, floor: int, max_slowdown: float, dtypes: Sequence[str],
+                excluded: Sequence[str]) -> list[dict]:
+    """When nothing meets the bounds: for each bound, the least it would have to give for
+    some point to -- the others held where they are. What a guider offers a user."""
+    out = []
+    at_floor = [point(base, d, floor, max_slowdown=1.0) for d in dtypes]
+    slow = [p for p in at_floor if p.slowdown is not None]   # VRAM left: a ceiling apart
+    if slow:
+        least = min(slow, key=lambda p: p.slowdown)
+        need = math.ceil(least.slowdown * 100) / 100
+        if need > max_slowdown:
+            out.append({"bound": "slowdown", "from": max_slowdown, "to": need,
+                        "with": least.kv_cache_dtype,
+                        "detail": f"at most {need:.0%} slower, with {least.kv_cache_dtype} KV"})
+    longest = None
+    for d in dtypes:
+        lo, hi = 0, floor // 1024        # in KiB of tokens: lo fits (or is 0), hi does not
+        while hi - lo > 1:
+            mid = (lo + hi) // 2
+            if point(base, d, mid * 1024, max_slowdown=max_slowdown).feasible:
+                lo = mid
+            else:
+                hi = mid
+        if lo and (longest is None or lo * 1024 > longest[0]):
+            longest = (lo * 1024, d)
+    if longest is not None:
+        out.append({"bound": "context", "from": floor, "to": longest[0], "with": longest[1],
+                    "detail": f"at least {longest[0]:,} context, with {longest[1]} KV"})
+    if base.kv_reserve > 1.0:
+        best_reserve = None
+        for d in dtypes:
+            lo, hi = 1.0, base.kv_reserve
+            if not point(base, d, floor, max_slowdown=max_slowdown, reserve=lo).feasible:
+                continue
+            while hi - lo > 0.05:
+                mid = (lo + hi) / 2
+                if point(base, d, floor, max_slowdown=max_slowdown, reserve=mid).feasible:
+                    lo = mid
+                else:
+                    hi = mid
+            lo = math.floor(lo * 20) / 20
+            if best_reserve is None or lo > best_reserve[0]:
+                best_reserve = (lo, d)
+        if best_reserve is not None:
+            out.append({"bound": "kv_reserve", "from": base.kv_reserve, "to": best_reserve[0],
+                        "with": best_reserve[1],
+                        "detail": f"a KV reserve of {best_reserve[0]:g}, with "
+                                  f"{best_reserve[1]} KV"})
+    for d in excluded:
+        if point(base, d, floor, max_slowdown=max_slowdown).feasible:
+            out.append({"bound": "exclude", "from": d, "to": None, "with": d,
+                        "detail": f"allowing {d} KV"})
+    return out
+
+
+def compromises_unstarted(could_hold: dict[str, int], *, floor: int,
+                          reserve: float) -> list[dict]:
+    """When nothing even started at the floor: vLLM's own account of what each dtype
+    could have held is all there is to go on -- context and reserve."""
+    if not could_hold:
+        return []
+    dtype, most = max(could_hold.items(), key=lambda kv: kv[1])
+    out = []
+    ctx = int(most / reserve) // 1024 * 1024
+    if ctx:
+        out.append({"bound": "context", "from": floor, "to": ctx, "with": dtype,
+                    "detail": f"at least {ctx:,} context, with {dtype} KV"})
+    if reserve > 1.0 and most / floor >= 1.0:
+        r = math.floor(most / floor * 20) / 20
+        out.append({"bound": "kv_reserve", "from": reserve, "to": r, "with": dtype,
+                    "detail": f"a KV reserve of {r:g}, with {dtype} KV"})
+    return out
 
 
 def best(points: Iterable[Point], prefer: Sequence[str]) -> Point | None:
