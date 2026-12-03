@@ -432,8 +432,14 @@ its own is a real decision: sharing saves downloads, and costs every engram and 
 read. It depends on whether there is anything to share with, and whether those tiers will be
 used.
 
+Not all of it is the offload allowance's: the plugin keeps every EXL3 checkpoint's token
+embedding pinned in host RAM regardless (a bf16 one re-quantized to blockq as it loads, so
+smaller there than in the file), outside `cpu_offload_gb` -- logscan reads it as
+`embedding_host_gib`.
+
 **Candidate approach:** host RAM as a box-level budget beside the slots -- fits record what
-their engine pinned (the expert cache's `experts_pinned_gib` already says), placement refuses
+their engine pinned (the expert cache's `experts_pinned_gib` and the embedding's
+`embedding_host_gib` already say), placement refuses
 to start an engine whose pin would overrun what the others hold. The bandwidth probe's disk
 figure, measured per cache mount, is the evidence for the mount decision; external VRAM use
 sampled over time is the evidence for a desktop box's slot budgets. See
