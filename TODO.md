@@ -530,5 +530,5 @@ Exists (2026-12-02, `docker/`): built on the plugin's serve image by tag (`BASE`
 in a Node stage, the manager in `/opt/untwisted`, the sweep at container start, a compose
 file; run with podman on the plugin's 0.12 image, a request through the router answered.
 Every compiler cache moved onto the cache volume -- the CUDA driver's JIT cache above all --
-took a warm start from 191 s to 17 s. What remains: pinning the base by digest, and a base
-that carries the plugin's screening tools (0.12 predates them, so it cannot fit).
+took a warm start from 191 s to 17 s. On the plugin's 0.13 a fit runs in the container,
+probe and trim included. What remains: pinning the base by digest, once one is published.

@@ -8,6 +8,7 @@ git and shipped in the wheel) and served by the manager itself, on its own port.
     npm run build     # typecheck, test, build into the package
     npm test          # views rendered under jsdom
     npm run api       # regenerate src/api/schema.ts from the manager's OpenAPI schema
+    npm run shot -- URL OUT.png [light|dark] [click-text...]   # a headless screenshot
 
 `npm run dev` expects a manager at `http://127.0.0.1:8080` (`untwisted serve`); point it
 elsewhere with `UNTWISTED_URL`. `npm run api` runs `../scripts/openapi.py` with `python3`,

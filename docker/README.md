@@ -9,8 +9,9 @@ untwisted runs from a venv of its own, `/opt/untwisted`.
     docker compose -f docker/compose.yml up       # or podman-compose
 
 The base has to carry the plugin's installed screening tools (`vllm_exl3_plugin.tools`):
-untwisted reads checkpoint facts through them, so rendering and fitting need them. Images
-built before they were (0.12 and earlier) serve configurations by hand but cannot fit.
+untwisted reads checkpoint facts through them, so rendering and fitting need them. 0.12 and
+earlier serve configurations by hand but cannot fit; 0.13 fits (checked: a MoE fitted and
+trimmed inside the container, the bandwidth probe included).
 
 Volumes: `/data` for the store; `/root/.cache` for every cache an engine fills -- the
 Hugging Face hub (usually the host's, mounted over it), vLLM's compile cache, FlashInfer's,
