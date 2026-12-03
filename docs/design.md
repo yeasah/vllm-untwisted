@@ -1886,18 +1886,17 @@ topic with its defaults and an explanation, navigated in order (next / previous)
 What each pane is, and what it needs underneath:
 
 - **Model.** A list on the left -- eventually searchable and filterable -- with modality icons
-  and an estimated minimum VRAM; the selected model's details on the right: parameters (total,
-  active), modalities, the minimum VRAM estimate, and its model card. *Needs*: a minimum VRAM
-  per catalogue model -- its smallest quant's weights on the GPU plus a modest KV, from eval-set
-  sizes where a set exists and header facts otherwise, computed lazily and kept; and the card
-  shown as its README rendered here, since the hub's pages refuse to be framed -- with a link
-  out.
+  and a **practical minimum VRAM**; the selected model's details on the right: parameters
+  (total, active), modalities, that minimum, and its model card. *Needs*: the practical minimum
+  as catalogue data -- a judgement of what the model is usable at, not arithmetic on its
+  smallest quant, which is what curation is for; and the card shown as its README rendered
+  here, since the hub's pages refuse to be framed -- with a link out.
 - **Use.** What a person knows first: agentic or conversational (the KLD mix, and perhaps
   other weightings later), the modalities and features they need from those the model has
   (reasoning, tools, vision), the context they need at least. Defaults: everything the model
   supports, 32K, and agentic if the model's publisher positions it so. *Needs*: that
-  positioning recorded somewhere. It is a fact about the model, published but not parseable --
-  what the catalogue is for -- so a catalogue field is a natural home; the eval set is another.
+  positioning in the catalogue -- a fact about the model, published but not parseable, and true
+  whether or not it has evals; the eval set stays data, with no weightings.
 - **Modes**, if the model has any: a checkable list with descriptions; a LoRA mode shows its
   rank, and if any are chosen, a summary of the largest rank and what it costs. *Needs*: ranks
   read ahead (adapter configs, a small fetch), and an estimate of LoRA memory -- max LoRAs times

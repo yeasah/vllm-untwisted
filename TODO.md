@@ -454,9 +454,9 @@ directly. Unblocks a guide a person new to all this can follow.
 
 **Candidate approach:** as "The guider as panes" in [docs/design.md](docs/design.md), built in
 the order the backend allows: the quant rule and fit across candidates (`fit-priorities`, step
-5) first, then the panes over what exists, then each pane's needs -- minimum VRAM per model,
-the model card's README, the publisher's positioning, LoRA ranks and their cost, `max_loras`
-as a floor, concurrency as a priority.
+5) first, then the panes over what exists, then each pane's needs -- a practical minimum VRAM
+and the publisher's positioning (agentic or not) as catalogue data, the model card's README,
+LoRA ranks and their cost, `max_loras` as a floor, concurrency as a priority.
 
 ## `fit-certify` -- Prove a config survives a full-context session
 
