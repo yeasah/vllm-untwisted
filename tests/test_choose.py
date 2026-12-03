@@ -108,7 +108,7 @@ def test_context_is_the_floor_unless_preferred():
 def test_context_first_then_precision_within_its_band():
     pts = [point("fp8", 131072), point("auto", 122880), point("auto", 65536)]
     # auto at 120K is within 10% of the longest: precision decides among them.
-    assert C.best(pts, ["context", "kv_precision"]).key == ("auto", 122880)
+    assert C.best(pts, ["context", "kv_precision"]).key == (None, "auto", 122880)
 
 
 def test_ranked_orders_every_feasible_point():
@@ -213,3 +213,62 @@ def test_nothing_within_the_bounds_comes_with_compromises():
     out = evaluated(max_slowdown=0.12)
     assert out["choice"] is None
     assert {c["bound"] for c in out["compromises"]} >= {"slowdown", "context"}
+
+
+# -- a quant chosen by a rule ----------------------------------------------------------------
+
+def test_a_larger_quant_without_an_expert_cache_costs_kv_tokens():
+    base = C.Base("auto", 32768, 1.0, 100_000, token_bytes=64 * 1024)   # 64 KiB a token
+    bigger = C.rebase(base, C.Variant("q@6", 6.0, weights_gib=1.0))
+    assert bigger.tokens == 100_000 - 16384 and bigger.quant == "q@6"
+    assert C.rebase(base, C.Variant("q@8", 8.0, weights_gib=7.0)) is None
+    unknown = C.predict(C.Base("auto", 32768, 1.0, 100_000), floor=32768, max_context=None,
+                        max_slowdown=0.1, dtypes=("auto",), prefer_context=False,
+                        variants=[C.Variant("q@6", 6.0, weights_gib=1.0)])
+    assert "cannot be predicted" in unknown[0].why
+
+
+def test_a_larger_quant_with_an_expert_cache_has_fewer_slots_and_bigger_experts():
+    base = moe()
+    v = C.Variant("q@6", 6.0, weights_gib=6.0, dense_gib=1.0, expert_ratio=1.5)
+    b = C.rebase(base, v)
+    p = b.experts.placement
+    assert p.vram == pytest.approx(5.0) and p.total == pytest.approx(22.5)
+    assert b.experts.estimate.resident_ms == pytest.approx(base.experts.estimate.resident_ms)
+    assert b.experts.estimate.token_ms > base.experts.estimate.token_ms
+
+
+def qpoint(quant, quality, dtype="fp8", *, ms=None, band=0.0, higher=True):
+    return C.Point(dtype, 1, True, token_ms=ms, quant=quant, quality=quality,
+                   quality_band=band, quality_higher=higher)
+
+
+def test_quality_first_keeps_its_band_for_the_next_priority():
+    # KLD, lower better, a 10% band: 0.0105 is a tie with 0.010; performance decides.
+    pts = [qpoint("a", 0.010, ms=12.0, band=0.001, higher=False),
+           qpoint("b", 0.0105, ms=10.0, band=0.00105, higher=False),
+           qpoint("c", 0.020, ms=8.0, band=0.002, higher=False)]
+    assert C.best(pts, ["quality", "performance"]).quant == "b"
+    assert C.best(pts, ["performance"]).quant == "c"
+    # What no priority settles goes to the better quant.
+    assert C.best(pts[::-1], ["kv_precision"]).quant == "a"
+
+
+def test_each_variant_is_predicted_and_ranked():
+    base = C.Base("fp8", 32768, 1.0, 100_000, token_bytes=32 * 1024, quant="q@4")
+    variants = [C.Variant("q@6", 6.0, weights_gib=1.0), C.Variant("q@4", 4.0)]
+    pts = C.predict(base, floor=50_000, max_context=None, max_slowdown=0.1,
+                    dtypes=("auto", "fp8"), prefer_context=False, variants=variants)
+    ok = {(p.quant, p.kv_cache_dtype) for p in pts if p.feasible}
+    assert ok == {("q@6", "fp8"), ("q@4", "auto"), ("q@4", "fp8")}
+    assert C.best(pts, ["quality"]).key == ("q@6", "fp8", 50_000)
+    assert C.best(pts, ["kv_precision", "quality"]).key == ("q@4", "auto", 50_000)
+
+
+def test_a_quants_tokens_move_at_the_pessimistic_bound_on_a_tokens_cost():
+    """Averaged over the cache, a token costs the linear-attention state too; from the
+    headers, none of vLLM's paging. A larger quant loses at the cheaper, a smaller one gains
+    at the dearer -- Qwen3.8-27B's 3.50bpw from a 4.00bpw start, as measured."""
+    base = C.Base("fp8", 32768, 1.0, 100_000, token_bytes=80 * 1024, token_bytes_min=32 * 1024)
+    assert C.rebase(base, C.Variant("q@6", 6.0, weights_gib=1.0)).tokens == 100_000 - 32768
+    assert C.rebase(base, C.Variant("q@3", 3.0, weights_gib=-1.0)).tokens == 100_000 + 13107

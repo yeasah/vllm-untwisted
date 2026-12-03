@@ -1879,6 +1879,46 @@ First read, Qwen3.8-27B: 35 members (43 less 8 uncalibrated baselines), every on
 stale, in about two seconds. Next: the rule in requirements and the fit across a family's
 candidates; then the guide's modes and charts.
 
+*Step 2 built 2026-12-03* (`selection.py`; `select` in requirements; `choose.Variant`). The
+rule, beside `quant`:
+
+    select: {by: bits, min_bits: 4.0}                  # the intent's quant, at 4 bits or more
+    select: {by: evals, family: exl3, use: agentic, rank_by: kld,
+             limits: [{metric: retention, at_least: 0.95},
+                      {metric: kld, no_worse_than: "ref:unsloth/Qwen3.8-27B-GGUF@UD-Q4_K_M"}]}
+
+**Resolved when fitting**, never stored resolved: by bits, the hub's branches of the quant
+that its pattern allows, the rate read from the branch name; by evals, every member of the
+family within every limit, a reference found among every member of any family. A limit holds
+within its band -- a KLD up to 10% over, a recall figure whose interval reaches it -- since
+the figures are measurements. **A stale eval is kept**, its old scores flagged: quants are
+rarely republished worse, and leaving one out most likely leaves out the winner.
+
+**One start predicts them all.** The fit measures one quant -- the best that fits by the
+estimate -- and predicts the others from it by their weights on the GPU, read from headers:
+without an expert cache, KV tokens gained or lost at a token's cost; with one, VRAM taken from or given to expert
+slots, and every expert scaled by the size of its experts. A token's resident time is taken
+as the measured one's; the confirming start corrects it. A KV dtype short at the floor is
+short for the quant measured, not for a smaller one; one a backend refuses is refused for all.
+**"quality" is a priority** like the others, banded by its metric; what no priority settles
+goes to the better quant. What is kept records the quant chosen and its scores, so a limit
+raised past them stales the fit without the eval set; another change of the rule -- and a new
+quant or eval, which needs the hub -- only makes a refit worth asking for. Surveys take the
+rule too, and evaluate the whole grid of quant, dtype and context.
+
+**A token's cost is bounded, not known.** First real run (Qwen3.8-27B, one 5060 Ti, 32K
+context, retention at least 0.90): sixteen EXL3 quants across yeasah's and turboderp's
+lines, resolved in two seconds; 4.00bpw measured (nvfp4 the only KV that held), the 5 and
+6 bit quants left no room, the rest predicted. vLLM's KV memory moved by the weights almost
+exactly -- 2.59 GiB to 4.18 for 1.56 GiB less of them -- but the tokens did not move at the
+bytes a token the start averaged (2.59 GiB over its tokens: 81 KB in nvfp4), since that
+counts the linear-attention layers' fixed state, nor at the headers' 32 KB fp8, which counts
+none of vLLM's paging: a fp8 token cost 42 KB. Predicted 44K tokens for 3.50bpw with fp8,
+started 60K. So each direction takes the pessimistic bound -- a larger quant loses tokens at
+the headers' cost, a smaller one gains them at the average -- and a misprediction costs an
+option, never a start that fails. Two measured quants would pin the real cost; a fit that
+confirms another quant has them, and does not use them yet.
+
 ## The guider as panes
 
 Recorded 2026-12-03, from the user: the guide's one page becomes **tabbed panes**, each on one

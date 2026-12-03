@@ -29,7 +29,7 @@ from fastapi import APIRouter, FastAPI, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 
 from vllm_untwisted.api.events import CLOSED, EventBus
-from vllm_untwisted import choose, engine_env, evals, facts, fit, render, templates
+from vllm_untwisted import choose, engine_env, evals, facts, fit, render, selection, templates
 from vllm_untwisted.store import Intent, ids
 from vllm_untwisted.adapters import hub_cache, snapshot
 from vllm_untwisted import fingerprint as fp
@@ -560,6 +560,15 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
                  "candidates": [_candidate_out(c) for c in cands]}
                 for s, cands, why in await _rendered(intent, slot)]
 
+    @api.get("/intents/{ref}/quants")
+    async def intent_quants(ref: str) -> list[dict]:
+        """The quants an intent's rule allows now, best first, with their scores and
+        whether each eval is stale (`selection.py`) -- what a fit of it chooses among."""
+        intent = _or_404(app.state.store.get_intent(ref), "intent", ref)
+        if intent.requirements is None or intent.requirements.select is None:
+            raise HTTPException(409, f"{intent.name!r} names its quant exactly")
+        return [c.to_doc() for c in await _choices(intent)]
+
     @api.post("/intents/{ref}/render", status_code=201)
     async def save_render(ref: str, body: RenderSaveIn) -> dict:
         """Keep a slot's best candidate as a derived configuration -- and, if asked, link
@@ -598,7 +607,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
             raise HTTPException(409, f"a fit is already running "
                                 f"({app.state.fitting.get_name()}); one at a time")
         intent = _or_404(store.get_intent(ref), "intent", ref)
-        plan = await _rendered(intent, body.slot)
+        plan = await _plan(intent, body.slot)
         for leftover in store.unfitted_trials():
             with contextlib.suppress(Exception):
                 store.delete(leftover)
@@ -614,33 +623,31 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
         found = []
         cancelled = False
         store = app.state.store
-        quant = store.get_entry(intent.requirements.quant)
-        revision = intent.requirements.revision
-        try:
-            checkpoint = await _facts(quant.doc["repo"], revision)
-        except HTTPException:
-            checkpoint = None
-        max_context = (facts.text_config(checkpoint).get("max_position_embeddings")
-                       if checkpoint else None)
-        moe = None
-        if checkpoint and facts.top_k(checkpoint) and facts.routed_experts(checkpoint):
-            moe = (facts.top_k(checkpoint), facts.routed_experts(checkpoint))
         try:
             for slot, cands, why in plan:
                 if why is not None:
                     bus.publish("fit.slot", intent=intent.id, name=intent.name,
                                 slot=slot.name, outcome="unrenderable", detail=why)
                     continue
+                quants = cands if intent.requirements.select else None
+                quant, revision = _measured_first(intent, quants)
+                try:
+                    checkpoint = await _facts(quant.doc["repo"], revision)
+                except HTTPException:
+                    checkpoint = None
+                max_context, moe = _shape_of(checkpoint)
                 result = await fit.fit_slot(
                     store=app.state.store, manager=app.state.manager, intent=intent,
-                    slot=slot, candidates=cands, launcher=app.state.launcher,
+                    slot=slot, candidates=[] if quants else cands,
+                    launcher=app.state.launcher,
                     launch=lambda engine: launch(app, engine),
                     stop=lambda engine_id: stop_engines(app, engine_id),
                     publish=bus.publish, limit=body.limit, moe=moe,
-                    max_context=max_context, survey=body.survey,
-                    bandwidth=lambda slot=slot: fit.box_link(
-                        store, (slot.gpus or (0,))[0],
-                        snapshot(quant.doc["repo"], revision), DEFAULT_LAUNCHER))
+                    max_context=max_context, survey=body.survey, quants=quants,
+                    kv_bytes=_kv_bytes(checkpoint),
+                    bandwidth=lambda slot=slot, repo=quant.doc["repo"], revision=revision:
+                        fit.box_link(store, (slot.gpus or (0,))[0],
+                                     snapshot(repo, revision), DEFAULT_LAUNCHER))
                 if not result.measured:
                     bus.publish("fit.slot", intent=intent.id, name=intent.name,
                                 slot=slot.name, outcome="interrupted",
@@ -680,6 +687,35 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
                             cancelled=True)
         bus.publish("fit.done", intent=intent.id, name=intent.name, fitted=found)
 
+    async def _plan(intent, slot_ref: str | None):
+        """Each slot's candidates -- or with a quant chosen by a rule, its quants."""
+        if intent.requirements is not None and intent.requirements.select:
+            return await _quant_plan(intent, slot_ref)
+        return await _rendered(intent, slot_ref)
+
+    def _measured_first(intent, quants):
+        """The catalogue quant and revision a fit starts with."""
+        store = app.state.store
+        if quants:
+            c = quants[0].choice
+            return store.get_entry(c["quant_id"]), c["revision"]
+        return store.get_entry(intent.requirements.quant), intent.requirements.revision
+
+    def _kv_bytes(checkpoint):
+        """The headers' KV bytes a token, by dtype -- None without headers."""
+        if not checkpoint:
+            return None
+        return lambda dtype: facts.kv_bytes(checkpoint, 1, dtype)
+
+    def _shape_of(checkpoint):
+        """The longest context a checkpoint takes, and its MoE routing, if any."""
+        if not checkpoint:
+            return None, None
+        moe = None
+        if facts.top_k(checkpoint) and facts.routed_experts(checkpoint):
+            moe = (facts.top_k(checkpoint), facts.routed_experts(checkpoint))
+        return facts.text_config(checkpoint).get("max_position_embeddings"), moe
+
     def _software_of(result) -> dict:
         """The fingerprint of the run that held: what it was measured on."""
         if result.config_id is None:
@@ -716,7 +752,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
                           idle_release_minutes=None, origin="survey", model_id=model.id,
                           modes=(), requirements=req)
         slot_ref = body.slot or manager.slots()[0].id or None
-        [plan] = await _rendered(stand_in, slot_ref)
+        [plan] = await _plan(stand_in, slot_ref)
         slot = plan[0]
         app.state.surveys[sid] = {"id": sid, "state": "running", "model": model.name,
                                   "slot": slot.name, "requirements": req.to_doc(),
@@ -730,22 +766,21 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
         survey = app.state.surveys[stand_in.id]
         slot, cands, why = plan
         store = app.state.store
-        quant = store.get_entry(stand_in.requirements.quant)
-        revision = stand_in.requirements.revision
+        quants = cands if stand_in.requirements.select else None
         try:
             if why is not None:
                 raise ValueError(f"nothing renders for {slot.name}: {why}")
+            quant, revision = _measured_first(stand_in, quants)
             checkpoint = await _facts(quant.doc["repo"], revision)
-            moe = None
-            if facts.top_k(checkpoint) and facts.routed_experts(checkpoint):
-                moe = (facts.top_k(checkpoint), facts.routed_experts(checkpoint))
+            max_context, moe = _shape_of(checkpoint)
             result = await fit.fit_slot(
                 store=store, manager=app.state.manager, intent=stand_in, slot=slot,
-                candidates=cands, launcher=app.state.launcher,
+                candidates=[] if quants else cands, launcher=app.state.launcher,
                 launch=lambda engine: launch(app, engine),
                 stop=lambda engine_id: stop_engines(app, engine_id),
-                publish=bus.publish, moe=moe, survey=True,
-                max_context=facts.text_config(checkpoint).get("max_position_embeddings"),
+                publish=bus.publish, moe=moe, survey=True, quants=quants,
+                kv_bytes=_kv_bytes(checkpoint),
+                max_context=max_context,
                 bandwidth=lambda: fit.box_link(
                     store, (slot.gpus or (0,))[0], snapshot(quant.doc["repo"], revision),
                     DEFAULT_LAUNCHER))
@@ -756,9 +791,10 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
                 survey.update(state="nothing", compromises=result.compromises)
             else:
                 survey.update(state="done", base=result.base, dtypes=result.dtypes,
-                              failed=result.failed,
-                              max_context=facts.text_config(checkpoint).get(
-                                  "max_position_embeddings"))
+                              failed=result.failed, variants=result.variants,
+                              variant_dtypes=result.variant_dtypes,
+                              quants=[o.choice for o in quants or ()],
+                              max_context=max_context)
         except asyncio.CancelledError:
             survey.update(state="cancelled")
             raise
@@ -822,7 +858,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
     @api.get("/surveys/{sid}")
     def get_survey(sid: str) -> dict:
         survey = _survey_or_404(sid)
-        return {k: v for k, v in survey.items() if k not in ("base", "dtypes", "failed")} | {
+        return {k: v for k, v in survey.items()
+                if k not in ("base", "dtypes", "failed", "variants", "variant_dtypes")} | {
             "measured": survey.get("base") is not None}
 
     @api.post("/surveys/{sid}/evaluate")
@@ -850,7 +887,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
             max_context=survey["max_context"], max_slowdown=body.at_most.slowdown,
             reserve=body.at_least.kv_reserve,
             dtypes=[d for d in survey["dtypes"] if d not in excluded], excluded=excluded,
-            failed=survey["failed"], prefer=body.prefer)
+            failed=survey["failed"], prefer=body.prefer, variants=survey.get("variants"),
+            variant_dtypes=survey.get("variant_dtypes"))
 
     def _survey_or_404(sid: str) -> dict:
         survey = app.state.surveys.get(sid)
@@ -883,6 +921,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
                         "stale": judged.stale, "improvable": judged.improvable,
                         "need_tokens": f.doc.get("need_tokens"),
                         "measured": f.doc.get("measured"),
+                        "kept": f.doc.get("kept"),
                         "attempts": f.doc.get("attempts", []),
                         "points": f.doc.get("points", []),
                         "compromises": f.doc.get("compromises", [])})
@@ -929,9 +968,36 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
         base = store.get_entry(model) or store.find_entry("model", model)
         if base is None or base.kind != "model":
             raise HTTPException(404, f"no base model {model!r} in the catalogue")
-        found, why = await _evalset(base.name)
+        found, why, members = await _eval_members(base)
         if found is None:
             return {"available": False, "model": base.name, "why": why}
+
+        def out(m: selection.Member) -> dict:
+            s = m.scored
+            return {
+                "label": s.label, "repo": s.repo, "revision": s.revision, "commit": s.commit,
+                "engine": s.engine, "vram_gib": s.vram_gib,
+                "kld": {use: s.kld(use) for use in evals.MIXES},
+                "retention": s.retention, "retention_interval": s.interval("retention"),
+                "confident_errors": s.confident_errors,
+                "confident_errors_interval": s.interval("confident_errors"),
+                "recall_n": s.recall_n,
+                "quant": {"id": m.quant_id, "name": m.quant_name} if m.quant_id else None,
+                "family": m.family, "stale": m.stale,
+            }
+        return {"available": True, "model": base.name, "version": found.version,
+                "base_revision": found.base_revision, "slices": list(found.slices),
+                "mixes": evals.MIXES, "better": evals.BETTER,
+                "checkpoints": [out(m) for m in members]}
+
+    async def _eval_members(base) -> tuple[evals.EvalSet | None, str | None,
+                                           list[selection.Member]]:
+        """A base model's eval set, each member with the catalogue quant it is and that
+        quant's family, and whether its eval is stale -- or why there is no set."""
+        store = app.state.store
+        found, why = await _evalset(base.name)
+        if found is None:
+            return None, why, []
         quants = store.catalogue(kind="quant", parent=base.id)
 
         def quant_of(s: evals.Scored):
@@ -984,24 +1050,114 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
                 return None
             return None if got["commit"] is None else got["commit"] != s.weights_commit
 
-        async def out(s: evals.Scored) -> dict:
+        members = []
+        for s in found.scored:
             q = quant_of(s)
-            return {
-                "label": s.label, "repo": s.repo, "revision": s.revision, "commit": s.commit,
-                "engine": s.engine, "vram_gib": s.vram_gib,
-                "kld": {use: s.kld(use) for use in evals.MIXES},
-                "retention": s.retention, "retention_interval": s.interval("retention"),
-                "confident_errors": s.confident_errors,
-                "confident_errors_interval": s.interval("confident_errors"),
-                "recall_n": s.recall_n,
-                "quant": {"id": q.id, "name": q.name} if q else None,
-                "family": families.get(q.id) if q else None,
-                "stale": await stale(s),
-            }
-        return {"available": True, "model": base.name, "version": found.version,
-                "base_revision": found.base_revision, "slices": list(found.slices),
-                "mixes": evals.MIXES, "better": evals.BETTER,
-                "checkpoints": [await out(s) for s in found.scored]}
+            members.append(selection.Member(s, q.id if q else None, q.name if q else None,
+                                            families.get(q.id) if q else None,
+                                            await stale(s)))
+        return found, None, members
+
+    async def _choices(intent) -> list[selection.Choice]:
+        """The quants an intent's rule allows, best first (`selection.py`) -- or a 422
+        saying why none."""
+        store = app.state.store
+        req = intent.requirements
+        sel = req.select
+        if sel["by"] == "bits":
+            quant = store.get_entry(req.quant)
+            pattern = quant.doc.get("revisions")
+            if pattern is None:
+                raise HTTPException(422, f"{quant.name} has one revision: nothing to choose "
+                                    f"by bits")
+            try:
+                listed = await templates.run({"op": "branches", "repo": quant.doc["repo"]},
+                                             DEFAULT_LAUNCHER, timeout=60.0)
+            except engine_env.EngineEnvError as exc:
+                raise HTTPException(502, str(exc)) from exc
+            found = selection.by_bits(
+                quant.id, quant.name,
+                [b for b in listed["branches"] if re.fullmatch(pattern, b)], sel["min_bits"])
+            if not found:
+                raise HTTPException(422, f"no revision of {quant.name} has "
+                                    f"{sel['min_bits']:g} bits or more")
+            return found
+        base = store.get_entry(intent.model_id)
+        evalset, why, members = await _eval_members(base)
+        if evalset is None:
+            raise HTTPException(422, f"choosing by evals needs an eval set: {why}")
+        found, left = selection.by_evals(
+            members, family=sel["family"], use=sel.get("use", "agentic"),
+            limits=sel.get("limits") or [], rank_by=sel.get("rank_by", "kld"),
+            references={m.scored.label: m.scored for m in members})
+        if not found:
+            raise HTTPException(422, f"no {sel['family']} quant of {base.name} meets the "
+                                f"limits" + (": " + "; ".join(f"{label}: {w}"
+                                                              for label, w in left)
+                                             if left else ""))
+        return found
+
+    async def _quant_plan(intent, slot_ref: str | None):
+        """Every slot's quants for an intent whose quant is chosen by a rule: each allowed
+        quant rendered there, the one to measure first, and the rest as it differs from
+        that one (`choose.rebase`) -- or why none renders."""
+        from dataclasses import replace as _replace
+        store, manager = app.state.store, app.state.manager
+        req = intent.requirements
+        model = store.get_entry(intent.model_id)
+        choices = await _choices(intent)
+        found = {}
+        for c in choices:
+            quant = store.get_entry(c.quant_id)
+            try:
+                found[c.key] = await _facts(quant.doc["repo"], c.revision)
+            except HTTPException:
+                continue
+        slots = manager.slots()
+        if slot_ref is not None:
+            slots = [s for s in slots if slot_ref in (s.id, s.name)]
+            if not slots:
+                raise HTTPException(404, f"no slot {slot_ref!r}")
+        out = []
+        for slot in slots:
+            rendered = []
+            for c in choices:
+                if c.key not in found:
+                    continue
+                one = _replace(req, quant=c.quant_id, revision=c.revision, select=None)
+                try:
+                    cands = render.render(intent.name, one, model, store.get_entry(c.quant_id),
+                                          found[c.key], slot, manager.gpus)
+                except render.Unrenderable:
+                    continue
+                if cands:
+                    rendered.append((c, cands))
+            if not rendered:
+                out.append((slot, [], "no quant the rule allows renders here"))
+                continue
+            # Measured first: the best that fits by the estimate, else the best.
+            first = next((r for r in rendered if r[1][0].fits), rendered[0])
+            rendered.remove(first)
+            rendered.insert(0, first)
+
+            def sizes(c):
+                f = found[c.key]
+                weights = facts.weight_bytes(f, vision=req.vision and facts.multimodal(f),
+                                             embedding=not facts.exl3(f))
+                experts = f["bytes"].get("experts", 0)
+                return weights - experts, experts
+            dense0, experts0 = sizes(first[0])
+            options = []
+            for c, cands in rendered:
+                dense, experts = sizes(c)
+                options.append(fit.QuantOption(
+                    choose.Variant(c.key, c.quality, c.higher_is_better, c.band,
+                                   weights_gib=(dense + experts - dense0 - experts0) / 2**30,
+                                   dense_gib=(dense - dense0) / 2**30,
+                                   expert_ratio=experts / experts0 if experts0 else 1.0),
+                    cands, c.to_doc()))
+            out.append((slot, options, None))
+        return out
 
     @api.get("/revisions")
     async def revisions(model: str, quant: str) -> dict:

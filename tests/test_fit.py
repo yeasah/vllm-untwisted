@@ -746,3 +746,100 @@ async def test_an_intent_whose_engine_runs_is_not_deleted(box):
         assert r.status_code == 409 and "stop it first" in r.json()["detail"]
     finally:
         app.state.manager.engines.pop(engine.id, None)
+
+
+# -- a quant chosen by a rule --------------------------------------------------------------
+
+@pytest.fixture
+def choosing(box, monkeypatch):
+    """EXL3 at 3, 4 and 6 bits on the hub. 6.0bpw's weights take half a GiB more than
+    4.0bpw's, and the fake engine's KV cache shrinks to match."""
+    c, store, app = box
+    from vllm_untwisted import templates
+    sizes = {"3.0bpw": 5.5, "4.0bpw": 6.0, "6.0bpw": 6.5}
+
+    async def by_revision(store_, repo, revision, launcher, degrees=(), plugin=None,
+                          refresh=False):
+        return facts(weights=sizes[revision], layers=4, max_pos=262144)
+
+    async def hub(request, launcher, timeout=0):
+        assert request["op"] == "branches", request
+        return {"branches": [*sizes, "main"], "commits": {}}
+    monkeypatch.setattr(F, "gather", by_revision)
+    monkeypatch.setattr(templates, "run", hub)
+    monkeypatch.setenv("FAKE_EXTRA_GIB", "6.0bpw=0.5,3.0bpw=-0.5")
+    return box
+
+
+def by_bits(store, *, context, prefer, min_bits=4.0):
+    req = store.get_intent("Coder").requirements
+    store.update_intent("Coder", requirements=dataclasses.replace(
+        req, context=context, prefer=prefer, select={"by": "bits", "min_bits": min_bits}))
+
+
+async def test_quality_first_keeps_the_best_quant_that_holds(choosing):
+    c, store, app = choosing
+    by_bits(store, context=160_000, prefer=("quality", "kv_precision"))
+    events = await run_fit(c, app, slot="card0")
+    kept = store.get("Coder @ card0")
+    assert (kept.config.option("revision"), kept.config.option("kv_cache_dtype")) == \
+        ("6.0bpw", "fp8")
+    [f] = (await c.get("/api/intents/Coder/fits")).json()
+    assert (f["kept"]["quant"]["revision"], f["kept"]["quant"]["quality"]) == ("6.0bpw", 6.0)
+    # Every quant the rule allows was on the grid; 3 bits was not allowed.
+    quants = {p["quant"] for e in events if e.type == "fit.points" for p in e.data["points"]}
+    assert quants == {"EXL3@6.0bpw", "EXL3@4.0bpw"}
+    assert f["stale"] == []
+
+
+async def test_precision_first_takes_a_smaller_quant_predicted_then_confirmed(choosing):
+    """6.0bpw's auto cache holds 143K of the 160K needed; 4.0bpw's, predicted from the
+    6.0bpw start, 167K -- and started, 172K."""
+    c, store, app = choosing
+    by_bits(store, context=160_000, prefer=("kv_precision", "quality"))
+    events = await run_fit(c, app, slot="card0")
+    kept = store.get("Coder @ card0")
+    assert (kept.config.option("revision"), kept.config.option("kv_cache_dtype")) == \
+        ("4.0bpw", None)                                        # auto: vLLM's default
+    tried = [(e.data["quant"], e.data["kv_cache_dtype"], e.data["outcome"])
+             for e in events if e.type == "fit.attempt" and e.data["outcome"] != "starting"]
+    assert tried[0] == ("EXL3@6.0bpw", "auto", "short")
+    assert tried[-1] == ("EXL3@4.0bpw", "auto", "fits")
+
+
+async def test_a_rule_raised_past_what_was_kept_stales_the_fit(choosing):
+    c, store, app = choosing
+    by_bits(store, context=160_000, prefer=("kv_precision", "quality"))
+    await run_fit(c, app, slot="card0")
+    by_bits(store, context=160_000, prefer=("kv_precision", "quality"), min_bits=5.0)
+    [f] = (await c.get("/api/intents/Coder/fits")).json()
+    assert f["stale"] == ["EXL3@4.0bpw has fewer than 5 bits"]
+    by_bits(store, context=160_000, prefer=("kv_precision", "quality"), min_bits=3.0)
+    [f] = (await c.get("/api/intents/Coder/fits")).json()
+    assert f["stale"] == [] and any("bits needed fell" in b for b in f["improvable"])
+
+
+async def test_a_survey_of_a_rule_is_evaluated_for_quality_too(choosing):
+    c, store, app = choosing
+    sid = await survey(c, app, at_least={"context": 160_000},
+                       select={"by": "bits", "min_bits": 4.0})
+
+    async def evaluate(prefer):
+        r = await c.post(f"/api/surveys/{sid}/evaluate",
+                         json={"at_least": {"context": 160_000}, "prefer": prefer})
+        assert r.status_code == 200, r.text
+        return r.json()["choice"]
+
+    assert (await evaluate(["quality"]))["quant"] == "EXL3@6.0bpw"
+    first = await evaluate(["kv_precision", "quality"])
+    assert (first["quant"], first["kv_cache_dtype"]) == ("EXL3@4.0bpw", "auto")
+
+
+async def test_what_a_rule_allows_can_be_asked(choosing):
+    c, store, app = choosing
+    by_bits(store, context=160_000, prefer=("quality",), min_bits=3.5)
+    r = await c.get("/api/intents/Coder/quants")
+    assert [q["revision"] for q in r.json()] == ["6.0bpw", "4.0bpw"]
+    by_bits(store, context=160_000, prefer=("quality",), min_bits=7.0)
+    r = await c.get("/api/intents/Coder/quants")
+    assert r.status_code == 422 and "7 bits or more" in r.json()["detail"]

@@ -37,7 +37,14 @@ EXCLUDABLE = {"kv_cache_dtype": KV_DTYPES}
 
 #: What a fit can be asked to maximize above the bounds, in an order of priority:
 #: decode speed against fully resident, KV precision, and context beyond its floor.
-PRIORITIES = ("performance", "kv_precision", "context")
+PRIORITIES = ("quality", "performance", "kv_precision", "context")
+
+#: How a quant can be chosen other than exactly: by bit rate within one quant, or by evals
+#: within one family (docs/design.md, "Choosing a quant by quality").
+SELECT_BY = ("bits", "evals")
+#: What evals can be ranked and limited by; bits ranks a selection by bit rate.
+QUALITY_METRICS = ("kld", "retention", "confident_errors", "bits")
+USES = ("agentic", "chat")
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,6 +77,13 @@ class Requirements:
     #: What to maximize above the bounds, first first (`PRIORITIES`). The default is what
     #: fitting did before priorities: the most precise KV within the bounds.
     prefer: tuple[str, ...] = ("kv_precision",)
+    #: A rule choosing the quant, rather than `quant` and `revision` exactly: None for exact.
+    #: `{"by": "bits", "min_bits": 4.0}` -- the quant's revisions at that rate or more -- or
+    #: `{"by": "evals", "family": "exl3", "use": "agentic", "limits": [...], "rank_by":
+    #: "kld"}` -- every evaluated quant of a family within the limits, each limit a metric
+    #: with `at_least`, `at_most` or `no_worse_than` a member's label. `rank_by` is what
+    #: "quality" means in `prefer`. Resolved when fitting (`selection.py`).
+    select: dict | None = None
 
     def to_doc(self) -> dict:
         """As stored and as the API states it: bounds, exclusions, priorities."""
@@ -83,6 +97,7 @@ class Requirements:
             "features": {"tools": self.tools, "reasoning": self.reasoning,
                          "vision": self.vision, "max_pixels": self.max_pixels},
             "offload": {"gib": self.offload_gib, "families": list(self.offload)},
+            "select": self.select,
         }
 
     @classmethod
@@ -106,7 +121,8 @@ class Requirements:
             prefer=tuple(doc.get("prefer", defaults.prefer)),
             tools=features.get("tools", False), reasoning=features.get("reasoning", False),
             vision=features.get("vision", False), max_pixels=features.get("max_pixels"),
-            offload_gib=offload.get("gib", 0.0), offload=tuple(offload.get("families", ())))
+            offload_gib=offload.get("gib", 0.0), offload=tuple(offload.get("families", ())),
+            select=doc.get("select"))
 
     def allows(self, what: str, value: str) -> bool:
         return value not in self.exclude.get(what, ())
@@ -117,6 +133,7 @@ class Requirements:
         doc = self.to_doc()
         doc.pop("prefer")
         doc["at_most"].pop("slowdown")
+        doc.pop("select")   # judged against the scores a fit kept (`fit.assess`)
         return doc
 
 
@@ -133,10 +150,12 @@ def check(req: Requirements, store, model_id: str | None) -> Requirements:
     if quant is None or quant.kind != "quant" or quant.parent != model_id:
         raise KeyError(f"the base model has no quant {req.quant!r}")
     pattern = quant.doc.get("revisions")
-    if pattern is not None and not re.fullmatch(pattern, req.revision):
+    if req.select is not None:
+        _check_select(req)
+    elif pattern is not None and not re.fullmatch(pattern, req.revision):
         raise ValueError(f"{req.revision!r} is not a revision of {quant.name} "
                          f"(they match {pattern!r})")
-    if pattern is None and req.revision != "main":
+    if req.select is None and pattern is None and req.revision != "main":
         raise ValueError(f"{quant.name} is served from its repository's main branch")
     if req.context < 1 or req.concurrency < 1:
         raise ValueError("context and concurrency are at least one")
@@ -173,3 +192,29 @@ def check(req: Requirements, store, model_id: str | None) -> Requirements:
     if "vision" in req.offload and not req.vision:
         raise ValueError("there is no vision tower to offload without vision")
     return Requirements.from_doc({**req.to_doc(), "quant": quant.id})
+
+
+def _check_select(req: Requirements) -> None:
+    sel = req.select
+    by = sel.get("by")
+    if by not in SELECT_BY:
+        raise ValueError(f"a quant is chosen by {', '.join(SELECT_BY)}, not {by!r}")
+    if by == "bits":
+        if not isinstance(sel.get("min_bits"), (int, float)) or sel["min_bits"] <= 0:
+            raise ValueError("choosing by bits needs a min_bits above zero")
+        return
+    if not sel.get("family"):
+        raise ValueError("choosing by evals stays within one family: name it")
+    if sel.get("use", "agentic") not in USES:
+        raise ValueError(f"the use is {' or '.join(USES)}, not {sel.get('use')!r}")
+    if sel.get("rank_by", "kld") not in QUALITY_METRICS:
+        raise ValueError(f"quality is ranked by {', '.join(QUALITY_METRICS)}, not "
+                         f"{sel.get('rank_by')!r}")
+    for limit in sel.get("limits") or []:
+        if limit.get("metric") not in QUALITY_METRICS[:3]:
+            raise ValueError(f"a limit is on {', '.join(QUALITY_METRICS[:3])}, not "
+                             f"{limit.get('metric')!r}")
+        bounds = [k for k in ("at_least", "at_most", "no_worse_than") if k in limit]
+        if len(bounds) != 1:
+            raise ValueError(f"a limit on {limit['metric']} says one of at_least, at_most "
+                             f"or no_worse_than")

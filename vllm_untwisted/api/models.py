@@ -182,6 +182,8 @@ class RequirementsIn(BaseModel):
     prefer: list[str] = Field(default_factory=lambda: ["kv_precision"])
     features: Features = Field(default_factory=Features)
     offload: Offload = Field(default_factory=Offload)
+    #: A rule choosing the quant, rather than `quant` and `revision` exactly (requirements.py).
+    select: dict | None = None
 
 
 class IntentIn(BaseModel):

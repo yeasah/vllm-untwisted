@@ -19,6 +19,15 @@ among them, and so on. Without bands the first priority would decide everything 
 performance first would take a smaller KV for a 1% gain. What no priority settles goes to
 the most precise KV, then the dtype preference order, then -- unless context is preferred
 -- the smallest context, the floor.
+
+**A quant chosen by a rule** (`selection.py`) adds an axis: each candidate quant is a
+`Variant`, predicted from the one measured by the difference in its weights on the GPU --
+without an expert cache, KV tokens gained or lost at the base's bytes a token -- whichever of
+two bounds on it is pessimistic for the direction (`Base.token_bytes`); with one,
+VRAM moved from or to expert slots, and every expert's size scaled. A token's resident time
+is taken to be the base's; confirming a point corrects it. "quality" is then a priority
+like the others, with its band from the metric: 10% of a KLD, a recall figure's interval.
+What no priority settles goes to the better quant first.
 """
 
 from __future__ import annotations
@@ -61,13 +70,19 @@ class Point:
     #: Without one: the KV cache it would get, in tokens.
     kv_tokens: int | None = None
     measured: bool = False
+    #: With a quant chosen by a rule: which (`Variant.key`), and its quality.
+    quant: str | None = None
+    quality: float | None = None
+    quality_band: float = 0.0
+    quality_higher: bool = True
 
     @property
-    def key(self) -> tuple[str, int]:
-        return (self.kv_cache_dtype, self.context)
+    def key(self) -> tuple[str | None, str, int]:
+        return (self.quant, self.kv_cache_dtype, self.context)
 
     def to_doc(self) -> dict:
-        return {"kv_cache_dtype": self.kv_cache_dtype, "context": self.context,
+        return {"quant": self.quant, "quality": self.quality,
+                "kv_cache_dtype": self.kv_cache_dtype, "context": self.context,
                 "feasible": self.feasible, "why": self.why,
                 "token_ms": None if self.token_ms is None else round(self.token_ms, 2),
                 "slowdown": None if self.slowdown is None else round(self.slowdown, 4),
@@ -97,6 +112,84 @@ class Base:
     #: The KV cache it got, in tokens.
     tokens: int
     experts: ExpertBase | None = None
+    #: KV bytes a token in its dtype, two ways: the KV memory vLLM reported over its tokens,
+    #: and the attention layers' own from the headers (`facts.kv_bytes`). The first counts
+    #: state that does not grow with tokens -- a hybrid model's linear-attention layers --
+    #: and the second none of what vLLM's paging adds, so a token's real cost lies between
+    #: them (Qwen3.8-27B, measured 2026-12-03: 81 KB average, 32 from the headers, 42 real).
+    token_bytes: float | None = None
+    token_bytes_min: float | None = None
+    #: The quant it measured, with a quant chosen by a rule.
+    quant: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Variant:
+    """A candidate quant, against the one the base measured."""
+    key: str
+    quality: float | None
+    higher_is_better: bool = True
+    band: float = 0.0
+    #: GiB more weights on the GPU than the base's: all of them, and those that are not
+    #: routed experts -- which an expert cache places apart.
+    weights_gib: float = 0.0
+    dense_gib: float = 0.0
+    #: Its routed experts' size over the base's.
+    expert_ratio: float = 1.0
+
+
+def rebase(base: Base, v: Variant) -> Base | None:
+    """The base as if it had measured `v`'s weights, or None if they leave no room."""
+    if base.experts is None:
+        if not v.weights_gib:
+            return replace(base, quant=v.key)
+        if not base.token_bytes:
+            return None
+        # Whichever bound is the pessimistic one: a larger quant costs tokens at the
+        # cheapest a token could be, a smaller one gains them at the dearest.
+        per = (base.token_bytes if v.weights_gib < 0
+               else min(base.token_bytes_min or base.token_bytes, base.token_bytes))
+        tokens = int(base.tokens - v.weights_gib * GiB / per)
+        return replace(base, tokens=tokens, quant=v.key) if tokens > 0 else None
+    e = base.experts
+    total = e.placement.total * v.expert_ratio
+    vram = min(e.placement.vram - v.dense_gib, total)
+    if vram <= 0:
+        return None
+    outside = total - vram
+    host = min(outside, e.rows_gib)
+    placement = D.Placement(vram, host, outside - host)
+    shape = replace(e.shape, expert_bytes=e.shape.expert_bytes * v.expert_ratio)
+    est = D.predict(e.estimate, shape, placement, e.link, e.scale)
+    return replace(base, quant=v.key, experts=replace(e, shape=shape, placement=placement,
+                                                      estimate=est))
+
+
+def tagged(points: list[Point], v: Variant | None) -> list[Point]:
+    if v is None:
+        return points
+    return [replace(p, quant=v.key, quality=v.quality, quality_band=v.band,
+                    quality_higher=v.higher_is_better) for p in points]
+
+
+def across(base: Base, variants: Sequence[Variant] | None, fn) -> list[Point]:
+    """`fn(base)`'s points for each variant, its base rebased; a variant whose weights
+    leave no room is one infeasible point at the floor's place -- `fn` of nothing."""
+    if not variants:
+        return fn(base)
+    out = []
+    for v in variants:
+        b = rebase(base, v)
+        if b is None:
+            why = ("cannot be predicted: the start measured no KV bytes a token"
+                   if base.experts is None and not base.token_bytes
+                   else "its weights leave no room")
+            out.append(Point("auto", 0, False, why,
+                             quant=v.key, quality=v.quality, quality_band=v.band,
+                             quality_higher=v.higher_is_better))
+            continue
+        out += tagged(fn(b), v)
+    return out
 
 
 def contexts(floor: int, cap: int) -> list[int]:
@@ -141,9 +234,15 @@ def point(base: Base, dtype: str, context: int, *, max_slowdown: float,
 
 
 def predict(base: Base, *, floor: int, max_context: int | None, max_slowdown: float,
-            dtypes: Sequence[str], prefer_context: bool) -> list[Point]:
-    """Every point worth ranking, predicted from the base. Above the floor only when
-    context is preferred: otherwise a longer one is never chosen, and is not predicted."""
+            dtypes: Sequence[str], prefer_context: bool,
+            variants: Sequence[Variant] | None = None) -> list[Point]:
+    """Every point worth ranking, predicted from the base -- for each variant, if a quant
+    is chosen by a rule. Above the floor only when context is preferred: otherwise a longer
+    one is never chosen, and is not predicted."""
+    if variants:
+        return across(base, variants, lambda b: predict(
+            b, floor=floor, max_context=max_context, max_slowdown=max_slowdown,
+            dtypes=dtypes, prefer_context=prefer_context))
     limit = max_context or floor
     points = []
     for dtype in dtypes:
@@ -244,26 +343,40 @@ def columns(low: int, high: int, floor: int, n: int = COLUMNS) -> list[int]:
 
 def evaluate(base: Base, *, floor: int, display_floor: int, max_context: int | None,
              max_slowdown: float, reserve: float, dtypes: Sequence[str],
-             excluded: Sequence[str], failed: dict[str, str], prefer: Sequence[str]) -> dict:
+             excluded: Sequence[str], failed: dict[str, str], prefer: Sequence[str],
+             variants: Sequence[Variant] | None = None,
+             variant_dtypes: Sequence[str] | None = None) -> dict:
     """The whole grid a slot offers, against a set of bounds: every point from
-    `display_floor` to the model's limit, each feasible or why not; the one the
-    priorities choose; and, if none, what each bound would have to give. Arithmetic over a
-    measured base, so it can be asked again for every change a person makes."""
-    at = _at_reserve(base, reserve)
+    `display_floor` to the model's limit, each feasible or why not -- for each variant, if
+    a quant is chosen by a rule; the one the priorities choose; and, if none, what each
+    bound would have to give. Arithmetic over a measured base, so it can be asked again
+    for every change a person makes. A dtype that failed at the floor failed for the
+    base's quant; `variant_dtypes` are those the other quants are predicted with."""
     top = max(max_context or floor, floor)
     steps = columns(min(display_floor, floor), top, floor)
-    points = []
-    for d in [*dtypes, *excluded, *failed]:
-        for ctx in steps:
-            if d in failed:
-                points.append(Point(d, ctx, False, failed[d], measured=ctx == base.context))
-                continue
-            p = point(at, d, ctx, max_slowdown=max_slowdown)
-            why = ("excluded" if d in excluded
-                   else f"below the {floor:,} context floor" if ctx < floor else p.why)
-            points.append(replace(p, feasible=why is None, why=why,
-                                  measured=(d, ctx) == (base.kv_cache_dtype, base.context)
-                                  and reserve == base.kv_reserve))
+
+    def grid(b: Base) -> list[Point]:
+        at = _at_reserve(b, reserve)
+        own = b.quant == base.quant
+        mine = dtypes if own or variant_dtypes is None else [
+            d for d in variant_dtypes if d not in excluded]
+        points = []
+        for d in [*mine, *excluded, *(failed if own else ())]:
+            for ctx in steps:
+                if d in failed and own:
+                    points.append(Point(d, ctx, False, failed[d],
+                                        measured=ctx == base.context))
+                    continue
+                p = point(at, d, ctx, max_slowdown=max_slowdown)
+                why = ("excluded" if d in excluded
+                       else f"below the {floor:,} context floor" if ctx < floor else p.why)
+                points.append(replace(p, feasible=why is None, why=why,
+                                      measured=own and (d, ctx) == (base.kv_cache_dtype,
+                                                                    base.context)
+                                      and reserve == base.kv_reserve))
+        return points
+
+    points = across(base, variants, grid)
     choice = best(points, prefer)
     return {
         "points": [p.to_doc() for p in points],
@@ -299,7 +412,13 @@ def best(points: Iterable[Point], prefer: Sequence[str]) -> Point | None:
     if not cand:
         return None
     for dim in prefer:
-        if dim == "performance":
+        if dim == "quality":
+            scored = [p for p in cand if p.quality is not None]
+            if scored:
+                top = max(scored, key=_goodness)
+                cand = [p for p in cand if p.quality is None
+                        or _goodness(p) >= _goodness(top) - top.quality_band]
+        elif dim == "performance":
             timed = [p.token_ms for p in cand if p.token_ms is not None]
             if timed:
                 fastest = min(timed)
@@ -311,12 +430,18 @@ def best(points: Iterable[Point], prefer: Sequence[str]) -> Point | None:
         elif dim == "context":
             longest = max(p.context for p in cand)
             cand = [p for p in cand if p.context >= longest * (1 - CONTEXT_BAND)]
-    # What no priority settled: the most precise KV, the preference order, then the
-    # longest context if it is preferred and the floor if it is not.
+    # What no priority settled: the better quant, the most precise KV, the preference
+    # order, then the longest context if it is preferred and the floor if it is not.
     longer = "context" in prefer
-    return min(cand, key=lambda p: (-PRECISION[p.kv_cache_dtype],
+    return min(cand, key=lambda p: (p.quality is None, -_goodness(p) if p.quality is not None
+                                    else 0, -PRECISION[p.kv_cache_dtype],
                                     KV_DTYPES.index(p.kv_cache_dtype),
                                     -p.context if longer else p.context))
+
+
+def _goodness(p: Point) -> float:
+    """Quality as higher-is-better, whichever way its metric runs."""
+    return p.quality if p.quality_higher else -p.quality
 
 
 def ranked(points: Iterable[Point], prefer: Sequence[str]) -> list[Point]:

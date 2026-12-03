@@ -292,7 +292,8 @@ async def _watch_fit(client: httpx.AsyncClient, args) -> int:
             if event == "fit.attempt":
                 head = (f"{data['slot']} trim: KV {data['kv_cache_dtype']}, "
                         f"{data['offload_gib']:g} GiB of host RAM allowed" if data.get("trim")
-                        else f"{data['slot']} #{data['n']}/{data['of']} KV "
+                        else f"{data['slot']} #{data['n']}/{data['of']} "
+                        + (f"{data['quant']} " if data.get("quant") else "") + "KV "
                         f"{data['kv_cache_dtype']}" + (f", {data['offload_gib']:g} GiB offloaded"
                                                        if data["offload_gib"] else ""))
                 if data["outcome"] == "starting":
@@ -342,9 +343,13 @@ async def _watch_fit(client: httpx.AsyncClient, args) -> int:
 
 
 def _print_points(points: list[dict]) -> None:
-    """Every point a fit considered, by KV dtype: what each context would give."""
-    for dtype in dict.fromkeys(p["kv_cache_dtype"] for p in points):
-        row = [p for p in points if p["kv_cache_dtype"] == dtype]
+    """Every point a fit considered, by quant if a rule chose among several, and KV dtype:
+    what each context would give."""
+    for quant, dtype in dict.fromkeys((p.get("quant"), p["kv_cache_dtype"]) for p in points):
+        row = [p for p in points if (p.get("quant"), p["kv_cache_dtype"]) == (quant, dtype)]
+        if all(not p["context"] for p in row):     # a quant whose weights leave no room
+            print(f"    {quant}: {row[0]['why']}")
+            continue
         cells = []
         for p in row:
             what = (f"~{p['slowdown']:.0%}" if p["slowdown"] is not None
@@ -352,7 +357,7 @@ def _print_points(points: list[dict]) -> None:
             mark = "" if p["feasible"] else " x"
             cells.append(f"{p['context'] // 1024}K {what}{mark}"
                          + ("*" if p["measured"] else ""))
-        print(f"    {dtype:<20} " + "  ".join(cells))
+        print(f"    {(quant + ' ') if quant else ''}{dtype:<20} " + "  ".join(cells))
 
 
 async def _show_fits(client: httpx.AsyncClient, intent: str) -> int:

@@ -404,8 +404,11 @@ stale versus improvable judged against what a fit kept. Step 2 exists (same day)
 predicted from one measured start, chosen by priority with bands, confirmed by starting,
 and a survey mode that returns it. Step 3 exists (same day): each bound's least compromise
 when nothing fits. What remains: the three concurrency floors (with what sequences cost,
-so they can be compromised on too), and choosing a quant by rule -- bit rate, or evals
-(docs/design.md, "Choosing a quant by quality"; step 1, reading eval sets, exists).
+so they can be compromised on too), and the guide's modes and charts for choosing a quant by
+rule (docs/design.md, "Choosing a quant by quality"; reading eval sets, and the rule fitted
+across a family's quants, exist). Open there: a new quant or eval making a fit improvable
+(needs the hub, so asked for, not judged synchronously), and rendering a rule's intent outside
+a fit (`/render` still takes the intent's quant and revision as stated).
 
 
 **Candidate approach:** explicit only, in the background with progress on the event stream

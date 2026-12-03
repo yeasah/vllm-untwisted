@@ -75,6 +75,8 @@ class Scored:
     confident_errors: float | None = None
     #: How many questions the recall figures rest on.
     recall_n: int | None = None
+    #: The bit rate its sizes record.
+    bits: float | None = None
 
     def kld(self, use: str) -> float | None:
         """Scored KLD for a use case, or None if a slice it weights was not scored."""
@@ -87,6 +89,17 @@ class Scored:
         if name == "kld":
             return self.kld(use)
         return getattr(self, name)
+
+    def band(self, name: str, use: str = "agentic") -> float:
+        """How far from this score another counts as tied with it: 10% of a KLD, a recall
+        figure's own interval (half of it), nothing for bits."""
+        value = self.metric(name, use)
+        if value is None:
+            return 0.0
+        if name == "kld":
+            return 0.10 * value
+        iv = self.interval(name)
+        return (iv[1] - iv[0]) / 2 if iv else 0.0
 
     def interval(self, name: str) -> tuple[float, float] | None:
         """A 95% Wilson interval around a recall figure, for comparing two within noise."""
@@ -173,7 +186,7 @@ def load(directory: Path | str, base: str = "") -> EvalSet:
             vram_gib=served_gib(member.get("sizes")) or row.get("vram"),
             files=tuple(member.get("files") or ()), excess=row.get("excess", {}),
             retention=row.get("retention"), confident_errors=row.get("confident_errors"),
-            recall_n=row.get("recall_n")))
+            recall_n=row.get("recall_n"), bits=(member.get("sizes") or {}).get("bits")))
     return EvalSet(base=base, version=version,
                    base_revision=(info.get("base") or {}).get("revision"),
                    scored=tuple(scored), slices=tuple(slices))

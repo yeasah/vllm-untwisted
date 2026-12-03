@@ -42,6 +42,7 @@ import httpx
 from vllm_untwisted import choose as C
 from vllm_untwisted import decode_cost as D
 from vllm_untwisted import facts as F
+from vllm_untwisted import selection
 from vllm_untwisted.engine import EngineConfig
 from vllm_untwisted.engine.state import FailureKind
 from vllm_untwisted.manager import Engine, NoRoom, Started
@@ -135,9 +136,22 @@ class Attempt:
     #: With an expert cache, the estimate from that decode (`decode_cost.py`).
     slowdown: float | None = None
     resident_ms: float | None = None
+    #: The KV cache's memory as vLLM reported it, GiB: with `tokens`, its bytes a token.
+    kv_gib: float | None = None
+    #: With a quant chosen by a rule: which it started (`choose.Variant.key`).
+    quant: str | None = None
 
     def to_doc(self) -> dict:
         return asdict(self)
+
+
+@dataclass(frozen=True)
+class QuantOption:
+    """One quant a rule allows (`selection.py`), as a fit takes it: how it differs from the
+    one measured, the configurations it renders to in the slot, and what it is."""
+    variant: C.Variant
+    candidates: Sequence[Candidate]
+    choice: dict
 
 
 @dataclass
@@ -161,6 +175,10 @@ class SlotResult:
     base: C.Base | None = None
     dtypes: list[str] = field(default_factory=list)
     failed: dict[str, str] = field(default_factory=dict)
+    #: With a quant chosen by a rule: each quant it allows, and the one kept.
+    variants: list[C.Variant] = field(default_factory=list)
+    variant_dtypes: list[str] = field(default_factory=list)
+    quant: dict | None = None
 
     @property
     def measured(self) -> bool:
@@ -248,7 +266,9 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                    publish: Callable[..., None], limit: int | None = None,
                    moe: tuple[int, int] | None = None,
                    bandwidth: Callable[[], Awaitable[D.Link | None]] | None = None,
-                   max_context: int | None = None, survey: bool = False) -> SlotResult:
+                   max_context: int | None = None, survey: bool = False,
+                   quants: Sequence[QuantOption] | None = None,
+                   kv_bytes: Callable[[str], float] | None = None) -> SlotResult:
     """Fit an intent to one slot (`docs/design.md`, "Bounds and priorities").
 
     1. **A base**: the slot's candidates, in the estimate's order at the context floor,
@@ -261,6 +281,11 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
        measured -- never one only predicted.
     4. **The allowance trimmed**, if what was kept pinned host RAM it never used.
 
+    With a quant chosen by a rule, `quants` are what it allows, the first measured and the
+    rest predicted from it (`choose.rebase`); `candidates` are ignored for the first's.
+    `kv_bytes(dtype)` is the headers' KV bytes a token, one bound on what a quant's weights
+    cost in tokens (`choose.Base.token_bytes`).
+
     A survey stops after 2: the points are what it is for, and nothing is kept. Each start
     runs as the intent's trial -- with its adapters and templates, since they take memory
     too -- and is stopped once measured. Configurations not kept are removed whatever
@@ -268,6 +293,10 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
     req = intent.requirements
     result = SlotResult(slot)
     trials: list[str] = []
+    rep_key = quants[0].variant.key if quants else None
+    if quants:
+        candidates = quants[0].candidates
+    options = {o.variant.key: o for o in quants or ()}
     tried = candidates[:limit] if limit else candidates
     of = len(tried)
 
@@ -326,6 +355,8 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         attempt.compile_state = engine.supervisor.compile_state
         attempt.startup_seconds = record.startup_seconds if record else None
         attempt.experts = {k: facts[k] for k in EXPERT_FACTS if k in facts} or None
+        if facts.get("available_kv_cache_gib"):
+            attempt.kv_gib = float(facts["available_kv_cache_gib"])
         return cid
 
     link: D.Link | None = None
@@ -380,7 +411,8 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         base = None
         for n, cand in enumerate(tried, 1):
             attempt = Attempt(n, cand.config.option("kv_cache_dtype") or "auto",
-                              round(cand.estimate.offloaded / GiB, 2), context=req.context)
+                              round(cand.estimate.offloaded / GiB, 2), context=req.context,
+                              quant=rep_key)
             cid = await trial(attempt, cand.config.name, cand.config, req)
             if cid is None:
                 return result
@@ -400,26 +432,55 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         if missed:
             attempt.detail += f" -- over the {req.max_slowdown:.0%} allowed"
 
-        # 2. Every point, predicted from it.
-        by_dtype = {c.config.option("kv_cache_dtype") or "auto": c for c in tried}
+        # 2. Every point, predicted from it -- of every quant the rule allows.
+        by_quant = {rep_key: {c.config.option("kv_cache_dtype") or "auto": c for c in tried}}
+        for key, o in options.items():
+            if key != rep_key:
+                by_quant[key] = {c.config.option("kv_cache_dtype") or "auto": c
+                                 for c in o.candidates}
+        by_dtype = by_quant[rep_key]
         # A dtype that failed at the floor is off the grid: short at the floor is short
         # above it, and a backend that refuses it refuses it at any length.
         failed = {a.kv_cache_dtype: a for a in result.attempts if a.outcome != FITS}
-        grid = _base(attempt, est, moe, link, req)
-        points = C.predict(grid, floor=req.context,
-                           max_context=max_context, max_slowdown=req.max_slowdown,
-                           dtypes=[d for d in by_dtype if d not in failed],
-                           prefer_context="context" in req.prefer)
+        variants = [o.variant for o in options.values()] or None
+        own = options[rep_key].variant if options else None
+
+        def tag(p: C.Point) -> C.Point:
+            return C.tagged([p], own)[0]
+
+        grid = _base(attempt, est, moe, link, req, quant=rep_key,
+                     floor=kv_bytes(attempt.kv_cache_dtype) if kv_bytes else None)
+        # Short at the floor is short for the quant measured; another's weights may leave
+        # room. Refused is refused for every quant.
+        refused = [d for d, a in failed.items() if a.outcome == FAILED]
+        others = [d for d in by_dtype if d not in refused]
+        points = []
+        for group, dtypes in (([own] if own else None, [d for d in by_dtype
+                                                        if d not in failed]),
+                              ([v for v in variants or () if v is not own], others)):
+            if group is None or group:
+                points += C.predict(grid, floor=req.context,
+                                    max_context=max_context, max_slowdown=req.max_slowdown,
+                                    dtypes=dtypes, prefer_context="context" in req.prefer,
+                                    variants=group)
+        # A quant that renders no configuration with a dtype cannot be started with it.
+        points = [p if p.quant is None or p.kv_cache_dtype in by_quant.get(p.quant, {})
+                  or not p.feasible else replace(p, feasible=False,
+                                                 why=f"{p.quant} renders no {p.kv_cache_dtype} "
+                                                     f"configuration here")
+                  for p in points]
         for dtype, miss in failed.items():
-            points = _replace(points, C.Point(dtype, req.context, False, miss.detail,
-                                              measured=True))
-        here = C.Point(attempt.kv_cache_dtype, req.context, missed is None, missed)
+            points = _replace(points, tag(C.Point(dtype, req.context, False, miss.detail,
+                                                  measured=True)))
+        here = tag(C.Point(attempt.kv_cache_dtype, req.context, missed is None, missed))
         points = _replace(points, C.measured(here, feasible=missed is None, why=missed,
                                              estimate=est))
         started = {here.key: (attempt, cand.config.name, cand.config, cid, req)}
         top = C.best(points, req.prefer)
         if top is not None and not top.measured:
-            attempt.detail += (f"; the priorities choose {top.kv_cache_dtype} at "
+            attempt.detail += (f"; the priorities choose "
+                               + (f"{top.quant} with " if top.quant else "")
+                               + f"{top.kv_cache_dtype} at "
                                f"{top.context:,} context, predicted"
                                + (f" ~{top.slowdown:.0%} slower" if top.slowdown is not None
                                   else "") + " -- trying it")
@@ -433,18 +494,20 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
             result.base = grid
             result.dtypes = [d for d in by_dtype if d not in failed]
             result.failed = {d: m.detail for d, m in failed.items()}
+            result.variants = variants or []
+            result.variant_dtypes = others
             return result
 
         # 3. The best, confirmed by starting it, until a measured point is best.
         confirms = 0
         while top is not None and not top.measured and confirms < CONFIRMS:
             confirms += 1
-            cand = by_dtype[top.kv_cache_dtype]
+            cand = by_quant[top.quant][top.kv_cache_dtype]
             need = replace(req, context=top.context)
             config = cand.config.with_options(max_model_len=top.context)
             chosen = Attempt(len(result.attempts) + 1, top.kv_cache_dtype,
                              round(cand.estimate.offloaded / GiB, 2), choice=True,
-                             context=top.context)
+                             context=top.context, quant=top.quant)
             ccid = await trial(chosen, cand.config.name, config, need)
             if ccid is None:
                 result.interrupted = None   # what held is still a finding
@@ -471,6 +534,8 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
             return _settled(store, result)
         kept, name, config, cid, need = started[final.key]
         result.config_id, result.name = cid, name
+        if final.quant is not None:
+            result.quant = options[final.quant].choice
         for other, *_ in started.values():
             if other is not kept and other.outcome == FITS:
                 other.outcome = UNCHOSEN
@@ -493,8 +558,11 @@ def _replace(points: list[C.Point], point: C.Point) -> list[C.Point]:
     return found if any(p.key == point.key for p in points) else [*found, point]
 
 
-def _base(attempt: Attempt, est: D.Estimate | None, moe, link, req: Requirements) -> C.Base:
+def _base(attempt: Attempt, est: D.Estimate | None, moe, link, req: Requirements,
+          quant: str | None = None, floor: float | None = None) -> C.Base:
     tokens = attempt.tokens or need_tokens(req)
+    token_bytes = (attempt.kv_gib * GiB / attempt.tokens
+                   if attempt.kv_gib and attempt.tokens else None)
     experts = None
     e = attempt.experts or {}
     placement = D.Placement.of(e)
@@ -509,7 +577,8 @@ def _base(attempt: Attempt, est: D.Estimate | None, moe, link, req: Requirements
             hit = (attempt.decode or {}).get("hit_pct")
             scale = D.calibrate(placement, None if hit is None else hit / 100)
             experts = C.ExpertBase(shape, placement, link, est, scale, kv, rows)
-    return C.Base(attempt.kv_cache_dtype, req.context, req.kv_reserve, tokens, experts)
+    return C.Base(attempt.kv_cache_dtype, req.context, req.kv_reserve, tokens, experts,
+                  token_bytes, floor or None, quant)
 
 
 async def measure_decode(port: int, model: str, tokens: int | None = None) -> dict | None:
@@ -672,7 +741,7 @@ def keep(store: Store, intent: Intent, result: SlotResult, *,
         "slot": {"name": slot.name, "gpus": list(slot.gpus), "vram_gib": slot.vram_gib},
         "measured": winning.to_doc() if winning else None,
         # What the configuration kept provides, which later bounds are judged against.
-        "kept": _provides(store, result.config_id, winning),
+        "kept": _provides(store, result.config_id, winning, result.quant),
         # What a change of modes is judged against (`lora_outgrown`).
         "lora_rank": winning.lora_rank if winning else None,
         "attempts": [a.to_doc() for a in result.attempts],
@@ -686,12 +755,14 @@ def keep(store: Store, intent: Intent, result: SlotResult, *,
 UNKNOWN = object()
 
 
-def _provides(store: Store, config_id: str | None, winning: Attempt | None) -> dict | None:
+def _provides(store: Store, config_id: str | None, winning: Attempt | None,
+              quant: dict | None = None) -> dict | None:
     entry = store.get(config_id) if config_id else None
     if entry is None or winning is None:
         return None
     c = entry.config
-    return {"context": c.option("max_model_len"), "sequences": c.option("max_num_seqs"),
+    return {"quant": quant,
+            "context": c.option("max_model_len"), "sequences": c.option("max_num_seqs"),
             "kv_cache_dtype": c.option("kv_cache_dtype") or "auto",
             "offload_gib": c.option("cpu_offload_gb") or 0,
             "offload_params": list(c.option("cpu_offload_params") or []),
@@ -738,6 +809,43 @@ class Assessment:
     improvable: list[str]
 
 
+def _assess_rule(then: Requirements, req: Requirements, kept: dict | None,
+                 stale_: list[str], better: list[str]) -> None:
+    """A fit of a quant chosen by a rule, against the rule now: the quant it kept judged
+    by the limits that can be judged from its recorded scores, and any other change of the
+    rule a reason a refit might choose another (`selection.py`). Whether the quants the
+    rule allows have changed -- a new one published, an eval updated -- needs the hub, and
+    is not judged here."""
+    was, now = then.select, req.select
+    if kept is None:
+        if was != now:
+            stale_.append("the intent's quant rule has changed")
+        return
+    if (was.get("by"), was.get("family"), was.get("use", "agentic")) != \
+            (now.get("by"), now.get("family"), now.get("use", "agentic")):
+        stale_.append("the intent's quant rule has changed")
+        return
+    if now["by"] == "bits":
+        if req.quant != then.quant:
+            stale_.append("the intent's quant has changed")
+        elif (kept.get("quality") or 0) < now["min_bits"]:
+            stale_.append(f"{kept['quant']}@{kept['revision']} has fewer than "
+                          f"{now['min_bits']:g} bits")
+        elif now["min_bits"] < was["min_bits"]:
+            better.append(f"the bits needed fell from {was['min_bits']:g} to "
+                          f"{now['min_bits']:g}")
+        return
+    scored = selection.from_scores(kept.get("scores") or {})
+    for limit in now.get("limits") or []:
+        if "no_worse_than" in limit:
+            continue
+        if (why := selection.meets(scored, limit, now.get("use", "agentic"), None)) is not None:
+            stale_.append(f"{kept['quant']}@{kept['revision']} misses a quality limit: {why}")
+    if not stale_ and (now.get("limits") != was.get("limits")
+                       or now.get("rank_by", "kld") != was.get("rank_by", "kld")):
+        better.append("the quant rule's limits or ranking changed")
+
+
 def stale(fit, intent: Intent, slot: Slot | None, *, lora_rank=UNKNOWN) -> list[str]:
     return assess(fit, intent, slot, lora_rank=lora_rank).stale
 
@@ -776,7 +884,9 @@ def assess(fit, intent: Intent, slot: Slot | None, *, lora_rank=UNKNOWN) -> Asse
             stale_.append("the intent's requirements have changed")
         return Assessment(stale_, better)
 
-    if (then.quant, then.revision) != (req.quant, req.revision):
+    if req.select is not None and then.select is not None:
+        _assess_rule(then, req, kept.get("quant"), stale_, better)
+    elif (then.quant, then.revision, then.select) != (req.quant, req.revision, req.select):
         stale_.append("the intent's quant has changed")
     if (then.tools, then.reasoning, then.vision, then.max_pixels) != \
             (req.tools, req.reasoning, req.vision, req.max_pixels):

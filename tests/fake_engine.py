@@ -234,6 +234,7 @@ def main() -> int:
     ap.add_argument("--served-model-name")
     ap.add_argument("--max-model-len")
     ap.add_argument("--kv-cache-dtype", default="auto")
+    ap.add_argument("--revision")
     ap.add_argument("--cpu-offload-gb", type=float, default=0.0)
     # From the environment too, for a configuration a test did not write (a fit's).
     ap.add_argument("--fake-kv-tokens", type=int,
@@ -270,7 +271,14 @@ def main() -> int:
 
     for line in BANNER:
         print(line, flush=True)
-    tokens = int(args.fake_kv_tokens * KV_SCALE.get(args.kv_cache_dtype, 1.0))
+    auto = args.fake_kv_tokens
+    # FAKE_EXTRA_GIB=rev=gib,...: a revision whose weights take that much more VRAM than
+    # the 3.01 GiB of KV the banner reports leaves, at the banner's bytes a token.
+    extra = dict(kv.split("=") for kv in os.environ.get("FAKE_EXTRA_GIB", "").split(",")
+                 if kv)
+    if args.revision in extra:
+        auto = int(auto - float(extra[args.revision]) / 3.01 * auto)
+    tokens = int(auto * KV_SCALE.get(args.kv_cache_dtype, 1.0))
     if args.kv_cache_dtype in args.fake_refuse_dtype:
         print(f"(EngineCore pid=1) ERROR NotImplementedError: no attention backend takes "
               f"kv_cache_dtype {args.kv_cache_dtype}", flush=True)
