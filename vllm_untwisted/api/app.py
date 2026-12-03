@@ -1003,11 +1003,16 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
 
     @api.get("/box")
     def box() -> dict:
-        """The cards, the slots engines run in, and anything reclaimed at startup."""
+        """The cards, the slots engines run in, host memory, what has been measured of the
+        box (`observations`: the link to each card, the disk each checkpoint is on), and
+        anything reclaimed at startup. Shown so a person can see what decisions are made
+        from -- and notice when something reads wrong."""
         manager: Manager = app.state.manager
         return {
             "gpus": [{"index": g.index, "total_gib": g.total_gib, "name": g.name}
                      for g in manager.gpus],
+            "memory": host_memory(),
+            "observations": app.state.store.observations(),
             "slots": [{"id": s.id or None, "name": s.name, "gpus": list(s.gpus),
                        "vram_gib": s.vram_gib} for s in manager.slots()],
             "reclaimed_orphans": [f"pid {o.pid}: {o.cmdline[:120]}"
@@ -1085,6 +1090,29 @@ def ui_routes(app: FastAPI, root: Path | None = None) -> None:
                      else "no-cache")
             return FileResponse(wanted, headers={"Cache-Control": cache})
         return FileResponse(index, headers={"Cache-Control": "no-cache"})
+
+
+def host_memory() -> dict | None:
+    """Host RAM, GiB: the machine's, what is available now, and a container's limit if one
+    is set -- the least of which is what offloaded weights can have at most. Host RAM is
+    shared with everything else on the box and no slot holds any of it; this is what can be
+    said of it."""
+    info = {}
+    with contextlib.suppress(OSError):
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            key, _, rest = line.partition(":")
+            if key in ("MemTotal", "MemAvailable"):
+                info[key] = int(rest.split()[0]) * 1024
+    if "MemTotal" not in info:
+        return None
+    limit = None
+    with contextlib.suppress(OSError, ValueError):
+        raw = Path("/sys/fs/cgroup/memory.max").read_text().strip()
+        limit = None if raw == "max" else int(raw)
+    gib = 2**30
+    return {"total_gib": round(info["MemTotal"] / gib, 1),
+            "available_gib": round(info.get("MemAvailable", 0) / gib, 1),
+            "limit_gib": round(limit / gib, 1) if limit and limit < info["MemTotal"] else None}
 
 
 def _download_out(job: dict) -> dict:

@@ -15,7 +15,12 @@ interface Asked { at_least: { context: number }; at_most: { slowdown: number };
 function setup({ toolParser = false } = {}) {
   serve("/api/catalogue", [{ id: "cat_m", name: "Org/M", ...(toolParser ? { tool_parser: "x" } : {}),
                              entries: { quant: [{ id: "cat_q", name: "EXL3", repo: "org/m" }] } }]);
-  serve("/api/box", { slots: [{ id: "slot_a", name: "card0", gpus: [0], vram_gib: 15.5 }] });
+  serve("/api/box", {
+    gpus: [{ index: 0, total_gib: 15.9, name: "RTX" }],
+    slots: [{ id: "slot_a", name: "card0", gpus: [0], vram_gib: 15.5 }],
+    memory: { total_gib: 40.9, available_gib: 36.3, limit_gib: null },
+    observations: { "link:gpu0": { uva_gbps: 23.7, observed_at: "now" } },
+  });
   serve("/api/revisions?model=Org%2FM&quant=EXL3", { quant: "EXL3", repo: "org/m",
     revisions: [{ revision: "4.0bpw", cached: true }] });
   serve("/api/facts?repo=org%2Fm&revision=4.0bpw", { summary: {
@@ -58,7 +63,7 @@ async function surveyed() {
   };
   await select(/^Model/, "Org/M");
   await select(/^Quant/, "EXL3");
-  expect(await screen.findByText(/MoE, 8 of 256 experts/)).toBeTruthy();
+  expect(await screen.findByText(/18.7 GiB of weights/)).toBeTruthy();
   fireEvent.click(await screen.findByText("Survey this slot"));
   await waitFor(() => expect(screen.getByText("cancel")).toBeTruthy());
   act(() => FakeSource.last!.emit("survey.done", { id: "int_s", state: "done" }));
@@ -105,11 +110,37 @@ describe("guide", () => {
   it("lets a number be cleared and retyped", async () => {
     setup();
     await surveyed();
-    const seqs = screen.getByText(/^Sequences at once/).closest("label")!.querySelector("input")!;
+    const seqs = screen.getByText(/^Most requests at once/).closest("label")!.querySelector("input")!;
     fireEvent.change(seqs, { target: { value: "" } });
     expect(seqs.value).toBe("");                              // not snapped back mid-edit
     fireEvent.change(seqs, { target: { value: "4" } });
     const reserve = screen.getByText(/^Of those, at full context/).closest("label")!.querySelector("input")!;
     expect(reserve.disabled).toBe(false);                     // more than one sequence now
+  });
+});
+
+describe("guide, before and around a survey", () => {
+  it("says what is wrong with a handle where it is typed, and will not submit it", async () => {
+    setup();
+    await surveyed();
+    const handle = screen.getByPlaceholderText("e.g. coder");
+    fireEvent.change(handle, { target: { value: "my coder" } });
+    expect(screen.getByText(/letters, digits/)).toBeTruthy();
+    expect((screen.getByText("Create intent") as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(handle, { target: { value: "my-coder" } });
+    expect(screen.queryByText(/letters, digits/)).toBeNull();
+  });
+
+  it("asks what a model can do only once a revision says", async () => {
+    setup({ toolParser: true });
+    render(<Guide />);
+    const el = (await screen.findByText(/^Model/)).closest("label")!.querySelector("select")!;
+    await waitFor(() => expect([...el.options].some((o) => o.value === "Org/M")).toBe(true));
+    fireEvent.change(el, { target: { value: "Org/M" } });
+    expect(screen.queryByText("tools")).toBeNull();          // no quant yet: nothing known
+    const q = (await screen.findByText(/^Quant/)).closest("label")!.querySelector("select")!;
+    await waitFor(() => expect([...q.options].some((o) => o.value === "EXL3")).toBe(true));
+    fireEvent.change(q, { target: { value: "EXL3" } });
+    expect(await screen.findByText("tools")).toBeTruthy();   // a tool parser catalogued
   });
 });

@@ -414,6 +414,31 @@ warm one and never more, so a cold measurement is conservative and a cache-hit o
 that 1% spare. The compile state is recorded beside the result.
 See [docs/design.md](docs/design.md) ("Fitting, decomposed", "Warm before measuring").
 
+## `host-resources` -- What the box shares that no slot holds
+
+Host RAM is shared with everything else on the box, and nothing like a slot budgets it: an
+intent's offload allowance is taken at its word, checked only against the machine's (or the
+container's) total, while the plugin caps what it pins at what vLLM sees free at startup less a
+margin. Two engines with expert caches can each be fitted alone and not fit together. Unblocks
+placement that knows two offloading engines cannot share a box's RAM, and fits that hold when
+something else on the box grows.
+
+Beside it, what a **shared desktop or WSL box** costs: the VRAM other programs take moves over
+time and nobody on the box knows how much -- worth profiling, as the slot budgets assume it
+fixed; and **disk timing depends on how the cache is mounted** -- a WSL2 bind mount is far
+slower than a volume (the plugin measured disk-tier decode at 16 t/s through one against 21-24
+from the WSL filesystem), so whether the image shares the host's Hugging Face cache or keeps
+its own is a real decision: sharing saves downloads, and costs every engram and disk-tier
+read. It depends on whether there is anything to share with, and whether those tiers will be
+used.
+
+**Candidate approach:** host RAM as a box-level budget beside the slots -- fits record what
+their engine pinned (the expert cache's `experts_pinned_gib` already says), placement refuses
+to start an engine whose pin would overrun what the others hold. The bandwidth probe's disk
+figure, measured per cache mount, is the evidence for the mount decision; external VRAM use
+sampled over time is the evidence for a desktop box's slot budgets. See
+[docs/design.md](docs/design.md) ("The guider, begun").
+
 ## `fit-certify` -- Prove a config survives a full-context session
 
 A config that starts is not a config that serves. Certification means a run at

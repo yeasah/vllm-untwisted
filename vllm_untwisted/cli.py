@@ -416,6 +416,12 @@ async def cmd_facts(client: httpx.AsyncClient, args) -> int:
     print(f"  weights    {s['weights_gib']} GiB"
           + (f" ({s['vision_gib']} vision)" if s["vision_gib"] else "")
           + (f" at {s['quant']} bpw" if s["quant"] else ""))
+    if s.get("engram_gib"):
+        print(f"  engram     {s['engram_gib']} GiB, read from disk a step at a time")
+    if p := s.get("params"):
+        print(f"  params     {p['total'] / 1e9:.1f}B, {p['active'] / 1e9:.1f}B active"
+              + (f", plus {p['engram'] / 1e9:.1f}B of engram" if p.get("engram") else "")
+              + "  (as stored: true only of an unquantized checkpoint)")
     kv = s["kv_gib_estimate"]
     print(f"  KV         ~{kv['auto']} GiB, ~{kv['fp8']} GiB as fp8, for {s['kv_context']:,}"
           f" tokens (estimate; a fit measures it)")

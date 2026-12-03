@@ -84,6 +84,8 @@ export interface Revisions {
 
 export interface FactsSummary {
   architecture: string;
+  engram_gib?: number;
+  params?: { total: number; active: number; vision: number; engram: number } | null;
   experts: number | null;
   experts_per_token: number | null;
   max_position_embeddings: number | null;
@@ -96,6 +98,13 @@ export interface BoxSlot {
   name: string;
   gpus: number[];
   vram_gib: number;
+}
+
+export interface Box {
+  gpus: { index: number; total_gib: number; name: string }[];
+  slots: BoxSlot[];
+  memory: { total_gib: number; available_gib: number; limit_gib: number | null } | null;
+  observations: Record<string, Record<string, unknown> & { observed_at: string }>;
 }
 
 export interface Bounds {
@@ -147,7 +156,7 @@ export const api = {
     call<Revisions>("GET", `/api/revisions?model=${encodeURIComponent(model)}&quant=${encodeURIComponent(quant)}`),
   facts: (repo: string, revision: string) =>
     call<{ summary: FactsSummary }>("GET", `/api/facts?repo=${encodeURIComponent(repo)}&revision=${encodeURIComponent(revision)}`),
-  box: () => call<{ slots: BoxSlot[] }>("GET", "/api/box"),
+  box: () => call<Box>("GET", "/api/box"),
   startSurvey: (body: { model: string; slot: string | null; requirements: Requirements }) =>
     call<{ id: string; slot: string; model: string }>("POST", "/api/surveys", body),
   survey: (id: string) => call<Survey>("GET", `/api/surveys/${encodeURIComponent(id)}`),

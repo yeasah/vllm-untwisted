@@ -1811,6 +1811,21 @@ editing an existing intent through the guider, and survey results kept beyond a 
   cleared while typed, the handle comes first and the name is optional, and a stop is shown at
   once (an `engine.state` of `stopping`, published as it is asked).
 
+**A second look** brought the checkpoint's description closer to what people know: **total
+and active parameters**, counted from the catalogue's base model -- a quant's tensors are
+packed, a base model's are true -- with the vision tower and an **engram table** apart. The
+table (Qwen3.8-Flash-Next's 51B parameters, `ngram_embedding.safetensors`, outside the shard
+index) is read from disk a step at a time, so the facts now count it separately and the
+estimate never counts it against VRAM: the 2.05bpw quant is 33.9 GiB of weights and 24.4 GiB
+of table, where it had read as 58.3 GiB of weights. The guide asks what a model can do only
+once a revision says; a dense model offloads only its vision tower, so it asks whether, not
+how much; an MoE's host RAM is capped at the box's (or the container's) total, with what is
+free shown. **What the guide knows of the box is shown** -- the cards, the measured link and
+disk, host RAM -- since a person can only trust a decision whose inputs they can see, and a
+savvy one may notice an input that reads wrong. Host RAM itself stays unbudgeted: `TODO:
+host-resources`. Gemma's recommendations are known to need its system knowledge (`TODO:
+system-knowledge`) and mostly will not run without it.
+
 ## Most of tier 0 already exists
 
 `vllm-exl3-plugin/tools/` holds four tools written to one philosophy -- screen

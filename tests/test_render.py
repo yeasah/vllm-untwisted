@@ -254,3 +254,24 @@ def test_an_excluded_kv_dtype_is_never_a_candidate_whatever_it_would_win():
                      MODEL, QUANT, f, CARD, TWO)
     assert "nvfp4" not in [c.config.option("kv_cache_dtype") for c in cands]
     assert cands[0].config.option("kv_cache_dtype") == "turboquant_4bit_nc"
+
+
+def test_an_engram_table_never_counts_against_vram():
+    """Read from disk a step at a time (the plugin's engram.py): Qwen3.8-Flash-Next 2.05bpw
+    is 33.9 GiB of weights and 24.4 GiB of table, and only the first is loaded."""
+    f = facts(weights=33.9)
+    f["bytes"]["total"] += int(24.4 * GiB)
+    f["bytes"]["engram"] = int(24.4 * GiB)
+    assert F.weight_bytes(f) == int(33.9 * GiB)
+
+
+def test_parameters_are_total_and_active_with_the_tower_and_table_apart():
+    """Qwen3.6-35B-A3B's base: 35.5B in the language model, 8 of 256 experts a token."""
+    f = facts()
+    f["config"].update(num_experts=256, num_experts_per_tok=8)
+    f["params"] = {"total": 35.9e9, "vision": 0.4e9, "experts": 33.3e9, "engram": 0}
+    p = F.summary(f)["params"]
+    assert p["total"] == pytest.approx(35.5e9)
+    assert p["active"] == pytest.approx(35.5e9 - 33.3e9 * (1 - 8 / 256))
+    f["params"] = {"total": 27.8e9, "vision": 0.5e9, "experts": 0, "engram": 0}
+    assert F.summary(f)["params"]["active"] == F.summary(f)["params"]["total"]   # dense

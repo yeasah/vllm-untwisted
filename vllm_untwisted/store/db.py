@@ -985,6 +985,11 @@ class Store:
         self.db.commit()
 
     @_locked
+    def observations(self) -> dict[str, dict]:
+        return {r["key"]: {**json.loads(r["value"]), "observed_at": r["observed_at"]}
+                for r in self.db.execute("SELECT * FROM observations").fetchall()}
+
+    @_locked
     def observation(self, key: str) -> dict | None:
         row = self.db.execute("SELECT * FROM observations WHERE key = ?", (key,)).fetchone()
         return None if row is None else {**json.loads(row["value"]),

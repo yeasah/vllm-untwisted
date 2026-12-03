@@ -108,7 +108,9 @@ def weight_bytes(facts: dict, *, vision: bool = True, mtp: bool = False,
     where it lives in host RAM instead."""
     b = facts["bytes"]
     return (b["total"] - (0 if vision else b["vision"]) - (0 if mtp else b["mtp"])
-            - (0 if embedding else b.get("embedding", 0)))
+            - (0 if embedding else b.get("embedding", 0))
+            # An engram table is read from disk a step at a time: never in VRAM.
+            - b.get("engram", 0))
 
 
 def top_k(facts: dict) -> int | None:
@@ -157,6 +159,20 @@ def sampling_defaults(facts: dict) -> dict:
     return {k: v for k, v in (facts.get("generation") or {}).items() if k in keys}
 
 
+def _params(facts: dict, c: dict) -> dict | None:
+    """Total and active parameters, from an unquantized checkpoint's own shapes: the language
+    model, with what a token routes through -- every expert-free tensor, and top-k of each
+    layer's experts. The vision tower and an engram table are counted apart."""
+    p = facts.get("params")
+    if not p or not p.get("total"):
+        return None
+    language = p["total"] - p.get("vision", 0)
+    experts, k, n = p.get("experts", 0), top_k(facts), routed_experts(facts)
+    active = language - experts * (1 - k / n) if experts and k and n else language
+    return {"total": language, "active": int(active), "vision": p.get("vision", 0),
+            "engram": p.get("engram", 0)}
+
+
 def summary(facts: dict, context: int = 32768) -> dict:
     """The facts a person choosing would look at, in one flat view."""
     c = text_config(facts)
@@ -170,7 +186,10 @@ def summary(facts: dict, context: int = 32768) -> dict:
                                                    "moe_top_k") if c.get(k)), None),
         "max_position_embeddings": c.get("max_position_embeddings"),
         "quant": facts["config"].get("quantization_config", {}).get("bits"),
-        "weights_gib": round(facts["bytes"]["total"] / 2**30, 2),
+        "weights_gib": round((facts["bytes"]["total"] - facts["bytes"].get("engram", 0))
+                             / 2**30, 2),
+        "engram_gib": round(facts["bytes"].get("engram", 0) / 2**30, 2),
+        "params": _params(facts, c),
         "vision_gib": round(facts["bytes"]["vision"] / 2**30, 2),
         "kv_gib_estimate": {d: round(kv_bytes(facts, context, d) / 2**30, 2)
                             for d in ("auto", "fp8")},

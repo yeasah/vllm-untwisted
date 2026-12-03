@@ -542,7 +542,10 @@ export interface paths {
         };
         /**
          * Box
-         * @description The cards, the slots engines run in, and anything reclaimed at startup.
+         * @description The cards, the slots engines run in, host memory, what has been measured of the
+         *     box (`observations`: the link to each card, the disk each checkpoint is on), and
+         *     anything reclaimed at startup. Shown so a person can see what decisions are made
+         *     from -- and notice when something reads wrong.
          */
         get: operations["box_api_box_get"];
         put?: never;

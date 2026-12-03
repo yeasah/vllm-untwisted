@@ -7,7 +7,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   api, type BoxSlot, type Bounds, type CatalogueModel, type Compromise, type Evaluation,
-  type FactsSummary, type Features, type Point, type Revisions, type Survey,
+  type Box, type FactsSummary, type Features, type Point, type Revisions, type Survey,
 } from "../api/client";
 import { useEvents } from "../api/events";
 import { PointGrid } from "../components/PointGrid";
@@ -32,11 +32,12 @@ interface Draft {
   handle: string;
   name: string;
   pinned: { point: { kv_cache_dtype: string; context: number }; before: Bounds } | null;
+  offloadVision: boolean;
 }
 
 const FRESH: Draft = {
   model: "", quant: "", revision: "", features: { tools: false, reasoning: false, vision: false },
-  offloadGib: 16, slot: "", surveyId: null, handle: "", name: "", pinned: null,
+  offloadGib: 16, slot: "", surveyId: null, handle: "", name: "", pinned: null, offloadVision: true,
   bounds: {
     at_least: { context: 32768, sequences: 1, kv_reserve: 1 },
     at_most: { slowdown: 0.1 }, exclude: {}, prefer: ["kv_precision"],
@@ -68,7 +69,9 @@ export function Guide() {
 
   // -- what ---------------------------------------------------------------------------
   const [catalogue, setCatalogue] = useState<CatalogueModel[]>([]);
-  const [slots, setSlots] = useState<BoxSlot[]>([]);
+  const [box, setBox] = useState<Box | null>(null);
+  const slots: BoxSlot[] = box?.slots ?? [];
+  const [params, setParams] = useState<FactsSummary["params"]>(null);
   const [revisions, setRevisions] = useState<Revisions | null>(null);
   const [sizes, setSizes] = useState<Record<string, FactsSummary>>({});
   const [facts, setFacts] = useState<FactsSummary | null>(null);
@@ -76,7 +79,7 @@ export function Guide() {
   useEffect(() => {
     api.catalogue().then(setCatalogue).catch((e) => setError(e.message));
     api.box().then((b) => {
-      setSlots(b.slots);
+      setBox(b);
       setDraft((d) => ({ ...d, slot: d.slot || (b.slots[0]?.id ? b.slots[0].name : "") }));
     }).catch((e) => setError(e.message));
   }, []);
@@ -121,6 +124,13 @@ export function Guide() {
     setFacts(revision ? sizes[revision] ?? null : null);
   }, [revision, sizes]);
 
+  // Parameters are counted from the base model's own checkpoint: a quant's are packed.
+  useEffect(() => {
+    setParams(null);
+    if (!model) return;
+    api.facts(model, "main").then((f) => setParams(f.summary.params ?? null)).catch(() => {});
+  }, [model]);
+
   const moe = !!facts?.experts;
   const multimodal = (facts?.vision_gib ?? 0) > 0;
   const maxContext = facts?.max_position_embeddings ?? 131072;
@@ -134,13 +144,18 @@ export function Guide() {
     vision: features.vision && offered.vision,
   };
   // The vision tower first -- the plugin offloads it before experts, from the same budget.
-  const families = [...(wanted.vision ? ["vision"] : []), ...(moe ? ["experts"] : [])];
+  // A dense model offloads only the tower, which is small: whether, not how much.
+  const families = [...(wanted.vision && draft.offloadVision ? ["vision"] : []),
+                    ...(moe ? ["experts"] : [])];
+  const visionGib = Math.ceil((facts?.vision_gib ?? 0) * 10) / 10 + 0.1;
+  const hostCap = box?.memory ? box.memory.limit_gib ?? box.memory.total_gib : null;
+  const offloadTotal = moe ? offloadGib : families.includes("vision") ? visionGib : 0;
 
   const requirements = () => ({
     quant, revision, ...bounds,
     features: { ...wanted, max_pixels: null },
-    offload: families.length && offloadGib > 0 ? { gib: offloadGib, families }
-                                               : { gib: 0, families: [] },
+    offload: families.length && offloadTotal > 0 ? { gib: offloadTotal, families }
+                                                 : { gib: 0, families: [] },
   });
 
   // -- download, then survey -----------------------------------------------------------
@@ -262,15 +277,17 @@ export function Guide() {
 
   // -- keeping it as an intent -----------------------------------------------------------
   const [saved, setSaved] = useState<string | null>(null);
+  const [keepError, setKeepError] = useState<string | null>(null);
+  const handleProblem = handleIssue(handle);
   const save = async (andFit: boolean) => {
-    setError(null);
+    setKeepError(null);
     try {
       const intent = await api.createIntent({ name: name.trim() || handle, handle, model,
                                              requirements: requirements() });
       setSaved(intent.handle);
       if (andFit) await api.fit(intent.id, slot || null);
     } catch (e) {
-      setError((e as Error).message);
+      setKeepError((e as Error).message);
     }
   };
 
@@ -320,31 +337,50 @@ export function Guide() {
         </div>
         {facts && (
           <p className="quiet">
-            {facts.architecture} · {facts.weights_gib} GiB of weights
-            {facts.experts ? ` · MoE, ${facts.experts_per_token} of ${facts.experts} experts a token` : " · dense"}
+            {params ? `${billions(params.total)} parameters` + (params.active < params.total * 0.9
+              ? `, ${billions(params.active)} active` : "") + " · " : ""}
+            {facts.weights_gib} GiB of weights
+            {facts.engram_gib ? ` · ${facts.engram_gib} GiB engram table, read from disk as it runs` : ""}
             {multimodal ? ` · vision tower ${facts.vision_gib} GiB` : ""}
             {facts.max_position_embeddings ? ` · up to ${k(facts.max_position_embeddings)} context` : ""}
+            <span title="the checkpoint's architecture"> · {facts.architecture}</span>
           </p>
         )}
-        <div className="row">
+        {/* What a model can do is known only once a revision is: shown from then. */}
+        {facts && <div className="row">
           {(["tools", "reasoning", "vision"] as const).filter((f) => offered[f]).map((f) => (
             <label key={f} className="check">
               <input type="checkbox" checked={features[f]}
                      onChange={(e) => update({ features: { ...features, [f]: e.target.checked } })} /> {f}
             </label>
           ))}
-          {families.length > 0 && (
+          {wanted.vision && !moe && (
+            <label className="check">
+              <input type="checkbox" checked={draft.offloadVision}
+                     onChange={(e) => update({ offloadVision: e.target.checked })} />
+              keep the vision tower in host RAM ({facts.vision_gib} GiB)
+            </label>
+          )}
+          {moe && (
             <label>Host RAM for offloaded weights (GiB)
-              <NumberField value={offloadGib} min={0} onChange={(v) => update({ offloadGib: v })} />
+              <NumberField value={offloadGib} min={0} max={hostCap ?? undefined}
+                           onChange={(v) => update({ offloadGib: v })} />
               <span className="hint">
-                {[families.includes("vision") ? "the vision tower first" : null,
-                  moe ? `${families.includes("vision") ? "then " : ""}experts the VRAM slots do not hold` : null]
-                  .filter(Boolean).join(", ")}
-                {moe ? "; a fit gives back what goes unused" : ""}
+                {families.includes("vision") ? "the vision tower first, then " : ""}
+                experts the VRAM slots do not hold; a fit gives back what goes unused.
+                {box?.memory && ` At most ${hostCap} GiB: this box has ${box.memory.total_gib} GiB,
+                  ${box.memory.available_gib} free now -- shared with everything else on it.`}
               </span>
             </label>
           )}
-        </div>
+          {wanted.vision && moe && (
+            <label className="check">
+              <input type="checkbox" checked={draft.offloadVision}
+                     onChange={(e) => update({ offloadVision: e.target.checked })} />
+              the vision tower too ({facts.vision_gib} GiB)
+            </label>
+          )}
+        </div>}
       </section>
 
       <section className="card">
@@ -364,6 +400,7 @@ export function Guide() {
           </button>
           {survey?.state === "running" && <button onClick={() => api.cancelFit()}>cancel</button>}
         </div>
+        {box && <BoxLine box={box} slot={slots.find((s) => (s.id ? s.name : "") === slot)} />}
         <p className="quiet">
           One engine start at the context floor below, measured; everything else is predicted from it.
         </p>
@@ -393,7 +430,7 @@ export function Guide() {
                 <option value={bounds.at_least.context}>{k(bounds.at_least.context)}</option>}
             </select>
           </label>
-          <label>Sequences at once
+          <label>Most requests at once
             <NumberField value={bounds.at_least.sequences} min={1}
                          onChange={(v) => set((b) => { b.at_least.sequences = v; return b; })} />
           </label>
@@ -465,16 +502,49 @@ export function Guide() {
         <div className="row">
           <label>Handle clients send
             <input value={handle} onChange={(e) => update({ handle: e.target.value })} placeholder="e.g. coder" />
+            {handle && handleProblem && <span className="hint warn">{handleProblem}</span>}
           </label>
           <label>Name (optional)
             <input value={name} onChange={(e) => update({ name: e.target.value })} placeholder={handle || "the handle"} />
           </label>
-          <button disabled={!handle} onClick={() => save(false)}>Create intent</button>
-          <button disabled={!handle} onClick={() => save(true)}>Create and fit</button>
+          <button disabled={!handle || !!handleProblem} onClick={() => save(false)}>Create intent</button>
+          <button disabled={!handle || !!handleProblem} onClick={() => save(true)}>Create and fit</button>
         </div>
+        {keepError && <p className="error">{keepError}</p>}
         {saved && <p className="note">Created {saved}. <a href="#/intents">See intents</a></p>}
       </section>
     </div>
+  );
+}
+
+const billions = (n: number) => `${n >= 10e9 ? Math.round(n / 1e9) : (n / 1e9).toFixed(1)}B`;
+
+/** What makes a handle unusable, as the store would say (store/ids.py), or null. */
+export function handleIssue(handle: string): string | null {
+  if (!handle) return null;
+  if (handle.length > 64) return "at most 64 characters";
+  if (!/^[A-Za-z0-9._-]+$/.test(handle)) return "letters, digits, '.', '_' and '-' only";
+  if (/^[a-z]+_[0-9a-f]{12}$/.test(handle)) return "shaped like an id; choose another";
+  return null;
+}
+
+/** What the guide knows of the box: what its decisions are made from, and a check that
+ * none of it reads wrong. */
+function BoxLine({ box, slot }: { box: Box; slot?: BoxSlot }) {
+  const gpus = slot ? box.gpus.filter((g) => slot.gpus.includes(g.index)) : box.gpus;
+  const parts = gpus.map((g) => {
+    const link = box.observations[`link:gpu${g.index}`];
+    return `GPU ${g.index} ${g.name} ${g.total_gib.toFixed(1)} GiB`
+      + (link ? `, link ${link.uva_gbps} GB/s` : "");
+  });
+  const disks = Object.entries(box.observations).filter(([key]) => key.startsWith("disk:"))
+    .map(([, v]) => `disk ${v.gbps} GB/s${v.direct ? "" : " (buffered)"}`);
+  return (
+    <p className="quiet boxline" title="measured on this box; links and disks once a survey or fit has needed them">
+      This box: {parts.join(" · ")}
+      {box.memory && ` · host RAM ${box.memory.total_gib} GiB, ${box.memory.available_gib} free`}
+      {disks.length ? ` · ${[...new Set(disks)].join(", ")}` : ""}
+    </p>
   );
 }
 

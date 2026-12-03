@@ -24,7 +24,13 @@ from importlib import metadata
 
 #: The shape of what this prints. A cached result of another shape is read as stale.
 #: 3: the token embedding's bytes.
-SCHEMA = 3
+#: 4: an engram table's bytes, and parameter counts.
+SCHEMA = 4
+
+#: Where an engram checkpoint keeps its n-gram table: outside the indexed shards, read from
+#: disk a step at a time and never loaded (the plugin's engram.py, hy4_engram.py).
+NGRAM_FILE = "ngram_embedding.safetensors"
+NGRAM = "ngram_embedding"
 
 
 def snapshot(repo: str, revision: str) -> tuple[str | None, str | None]:
@@ -62,8 +68,13 @@ def gather(repo: str, revision: str, degrees: list[int]) -> dict:
         from huggingface_hub import HfApi
         tensors = _checkpoint.remote_tensors(repo, revision)
         config = _checkpoint.remote_config(repo, revision)
-        commit = HfApi().model_info(repo, revision=revision).sha
+        info = HfApi().model_info(repo, revision=revision, files_metadata=True)
+        commit = info.sha
         source = "hub"
+        # The index never names the engram file, so its headers are never read remotely:
+        # its size, from the hub's listing, is what there is to go on.
+        remote_engram = sum(s.size or 0 for s in info.siblings or []
+                            if s.rfilename == NGRAM_FILE)
 
     # What serving text never loads -- the plugin's own list, so "without vision" here means
     # what `language_model_only` means to it.
@@ -86,13 +97,29 @@ def gather(repo: str, revision: str, degrees: list[int]) -> dict:
         return sum(b for n, (_s, _d, b) in tensors.items() if any(m in n for m in names))
 
     survey = checkpoint_survey.summarize(tensors, config)
+    # In the shards' own headers (a base model may index its table), and when read
+    # remotely, the separate file the index never names.
+    engram = bytes_where((NGRAM,)) + (remote_engram if local is None else 0)
+
+    def params_where(names=None, but=()) -> int:
+        n = 0
+        for name, (shape, _d, _b) in tensors.items():
+            if (names is None or any(m in name for m in names)) and not any(m in name for m in but):
+                count = 1
+                for x in shape:
+                    count *= x
+                n += count
+        return n
     return {
         "schema": SCHEMA,
         "repo": repo, "revision": revision, "commit": commit, "source": source,
         "plugin": metadata.version("vllm-exl3-plugin"),
         "config": config,
         "generation": _json_file(local, repo, revision, "generation_config.json"),
-        "bytes": {"total": survey["bytes"], "vision": bytes_where(vision),
+        "bytes": {"total": survey["bytes"] + (engram if local is None else 0),
+                  "vision": bytes_where(vision),
+                  # Read from disk a step at a time, never into VRAM or host RAM.
+                  "engram": engram,
                   "mtp": bytes_where(("mtp",)),
                   # The text model's token embedding, which the plugin keeps in host RAM.
                   "embedding": sum(b for n, (_s, _d, b) in tensors.items()
@@ -101,6 +128,10 @@ def gather(repo: str, revision: str, degrees: list[int]) -> dict:
                   # Routed experts: what offloading experts to host RAM can free.
                   "experts": bytes_where((".experts.",)),
                   "buckets": {k: v["bytes"] for k, v in survey["buckets"].items()}},
+        # As stored: true parameter counts only for an unquantized checkpoint -- a quant's
+        # tensors are packed -- which is why they are read from a catalogue's base model.
+        "params": {"total": params_where(but=(NGRAM,)), "vision": params_where(vision, (NGRAM,)),
+                   "experts": params_where((".experts.",)), "engram": params_where((NGRAM,))},
         "clean": survey["clean"],
         "unrecognized": survey["unrecognized_families"],
         # Empty when nothing is EXL3: the splitting rules judged here are EXL3's.
