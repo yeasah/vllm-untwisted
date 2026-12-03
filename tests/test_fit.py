@@ -843,3 +843,35 @@ async def test_what_a_rule_allows_can_be_asked(choosing):
     by_bits(store, context=160_000, prefer=("quality",), min_bits=7.0)
     r = await c.get("/api/intents/Coder/quants")
     assert r.status_code == 422 and "7 bits or more" in r.json()["detail"]
+
+
+async def test_a_survey_of_the_broadest_rule_is_evaluated_under_narrower_ones(choosing):
+    c, store, app = choosing
+    sid = await survey(c, app, at_least={"context": 160_000},
+                       select={"by": "bits", "min_bits": 3.0})
+
+    async def evaluate(**body):
+        r = await c.post(f"/api/surveys/{sid}/evaluate",
+                         json={"at_least": {"context": 160_000}, **body})
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    broad = await evaluate(prefer=["kv_precision"])
+    assert {p["quant"] for p in broad["points"]} == {"EXL3@3.0bpw", "EXL3@4.0bpw", "EXL3@6.0bpw"}
+    narrow = await evaluate(prefer=["kv_precision"], select={"by": "bits", "min_bits": 5.0})
+    assert {p["quant"] for p in narrow["points"]} == {"EXL3@6.0bpw"}
+    pinned = await evaluate(prefer=["quality"], quants=["EXL3@4.0bpw"])
+    assert pinned["choice"]["quant"] == "EXL3@4.0bpw"
+    none = await evaluate(select={"by": "bits", "min_bits": 9.0})
+    assert none["choice"] is None and "allows none" in none["why"]
+
+
+async def test_a_rule_is_resolved_without_an_intent(choosing):
+    c, store, app = choosing
+    r = await c.post("/api/quants/select", json={"model": "Org/M", "quant": "EXL3",
+                                                 "select": {"by": "bits", "min_bits": 4.0}})
+    assert r.status_code == 200, r.text
+    assert [q["revision"] for q in r.json()["choices"]] == ["6.0bpw", "4.0bpw"]
+    bad = await c.post("/api/quants/select", json={"model": "Org/M", "quant": "EXL3",
+                                                   "select": {"by": "vibes"}})
+    assert bad.status_code == 422

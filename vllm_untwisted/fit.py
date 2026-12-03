@@ -483,7 +483,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                                + f"{top.kv_cache_dtype} at "
                                f"{top.context:,} context, predicted"
                                + (f" ~{top.slowdown:.0%} slower" if top.slowdown is not None
-                                  else "") + " -- trying it")
+                                  else "") + ("" if survey else " -- trying it"))
         _publish_attempt(publish, intent, slot, attempt, of)
         result.points = [p.to_doc() for p in points]
         publish("fit.points", intent=intent.id, name=intent.name, slot=slot.name,

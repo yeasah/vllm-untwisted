@@ -413,11 +413,12 @@ def best(points: Iterable[Point], prefer: Sequence[str]) -> Point | None:
         return None
     for dim in prefer:
         if dim == "quality":
+            # Unscored is unknown, and goes behind every quant whose quality is known.
             scored = [p for p in cand if p.quality is not None]
             if scored:
                 top = max(scored, key=_goodness)
-                cand = [p for p in cand if p.quality is None
-                        or _goodness(p) >= _goodness(top) - top.quality_band]
+                cand = [p for p in scored
+                        if _goodness(p) >= _goodness(top) - top.quality_band]
         elif dim == "performance":
             timed = [p.token_ms for p in cand if p.token_ms is not None]
             if timed:

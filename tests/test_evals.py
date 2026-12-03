@@ -171,3 +171,16 @@ async def test_no_set_says_why(api, tmp_path):
     (tmp_path / "evals" / "Org" / "M" / "eval.json").unlink()
     r = (await c.get("/api/evals", params={"model": "Org/M"})).json()
     assert not r["available"] and "no eval set for Org/M" in r["why"]
+
+
+async def test_a_rule_by_evals_says_what_it_allows_and_what_it_left_out(api):
+    c, hub = api
+    rule = {"by": "evals", "family": "exl3", "use": "agentic", "rank_by": "kld",
+            "limits": [{"metric": "kld", "no_worse_than": "ref:other/M-GGUF@Q4_K_M"}]}
+    r = (await c.post("/api/quants/select", json={"model": "Org/M", "select": rule})).json()
+    assert [(q["quant"], q["revision"]) for q in r["choices"]] == \
+        [("EXL3", "4.0bpw"), ("EXL3-SC", "SC_4.0bpw_H5")]       # fp8: another family
+    rule["limits"] = [{"metric": "kld", "at_most": 0.0165}]
+    r = (await c.post("/api/quants/select", json={"model": "Org/M", "select": rule})).json()
+    assert [q["revision"] for q in r["choices"]] == ["4.0bpw"]
+    assert [x["label"] for x in r["left"]] == ["ref:org/m-exl3@SC_4.0bpw_H5"]

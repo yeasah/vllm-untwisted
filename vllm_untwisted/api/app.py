@@ -16,6 +16,7 @@ reason the stream exists.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import contextlib
 import json
 import logging
@@ -51,6 +52,7 @@ from vllm_untwisted.api.models import (
     RenameIn,
     DownloadIn,
     EvaluateIn,
+    SelectIn,
     FitIn,
     SurveyIn,
     RenderSaveIn,
@@ -863,7 +865,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
             "measured": survey.get("base") is not None}
 
     @api.post("/surveys/{sid}/evaluate")
-    def evaluate_survey(sid: str, body: EvaluateIn) -> dict:
+    async def evaluate_survey(sid: str, body: EvaluateIn) -> dict:
         """A survey's grid against these bounds and priorities: each point feasible or
         why not, what the priorities choose, and compromises if nothing. Arithmetic only."""
         from vllm_untwisted.requirements import EXCLUDABLE, PRIORITIES
@@ -882,12 +884,34 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
                                 f"sequence (1 to {body.at_least.sequences})")
         excluded = [d for d in body.exclude.get("kv_cache_dtype", []) if d in survey["dtypes"]]
         floor = body.at_least.context
+        variants = survey.get("variants") or None
+        if variants and (body.select is not None or body.quants is not None):
+            keep = {v.key for v in variants}
+            if body.select is not None:
+                store = app.state.store
+                base = store.find_entry("model", survey["model"])
+                quant = survey["requirements"].get("quant")
+                found, _, _ = await _resolve(base, quant, body.select)
+                keep &= {c.key for c in found}
+                # Scored as the rule now ranks them: another use or metric re-ranks the
+                # quants surveyed without another start.
+                now = {c.key: c for c in found}
+                variants = [dataclasses.replace(v, quality=now[v.key].quality,
+                                                higher_is_better=now[v.key].higher_is_better,
+                                                band=now[v.key].band)
+                            if v.key in now else v for v in variants]
+            if body.quants is not None:
+                keep &= set(body.quants)
+            variants = [v for v in variants if v.key in keep]
+            if not variants:
+                return {"points": [], "choice": None, "compromises": [],
+                        "why": "the quant rule allows none of the quants surveyed"}
         return choose.evaluate(
             survey["base"], floor=floor, display_floor=body.display_floor or floor // 4,
             max_context=survey["max_context"], max_slowdown=body.at_most.slowdown,
             reserve=body.at_least.kv_reserve,
             dtypes=[d for d in survey["dtypes"] if d not in excluded], excluded=excluded,
-            failed=survey["failed"], prefer=body.prefer, variants=survey.get("variants"),
+            failed=survey["failed"], prefer=body.prefer, variants=variants,
             variant_dtypes=survey.get("variant_dtypes"))
 
     def _survey_or_404(sid: str) -> dict:
@@ -1061,11 +1085,24 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
     async def _choices(intent) -> list[selection.Choice]:
         """The quants an intent's rule allows, best first (`selection.py`) -- or a 422
         saying why none."""
-        store = app.state.store
         req = intent.requirements
-        sel = req.select
+        base = app.state.store.get_entry(intent.model_id)
+        found, left, why = await _resolve(base, req.quant, req.select)
+        if not found:
+            raise HTTPException(422, why + (": " + "; ".join(f"{label}: {w}"
+                                                              for label, w in left)
+                                            if left else ""))
+        return found
+
+    async def _resolve(base, quant_id: str | None, sel: dict
+                       ) -> tuple[list[selection.Choice], list[tuple[str, str]], str | None]:
+        """What a rule allows of a base model's quants, best first; the eval members it left
+        out and why; and, if it allows none, why."""
+        store = app.state.store
         if sel["by"] == "bits":
-            quant = store.get_entry(req.quant)
+            quant = store.get_entry(quant_id) if quant_id else None
+            if quant is None:
+                raise HTTPException(422, "choosing by bits needs a quant")
             pattern = quant.doc.get("revisions")
             if pattern is None:
                 raise HTTPException(422, f"{quant.name} has one revision: nothing to choose "
@@ -1078,11 +1115,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
             found = selection.by_bits(
                 quant.id, quant.name,
                 [b for b in listed["branches"] if re.fullmatch(pattern, b)], sel["min_bits"])
-            if not found:
-                raise HTTPException(422, f"no revision of {quant.name} has "
-                                    f"{sel['min_bits']:g} bits or more")
-            return found
-        base = store.get_entry(intent.model_id)
+            return found, [], None if found else (
+                f"no revision of {quant.name} has {sel['min_bits']:g} bits or more")
         evalset, why, members = await _eval_members(base)
         if evalset is None:
             raise HTTPException(422, f"choosing by evals needs an eval set: {why}")
@@ -1090,12 +1124,31 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
             members, family=sel["family"], use=sel.get("use", "agentic"),
             limits=sel.get("limits") or [], rank_by=sel.get("rank_by", "kld"),
             references={m.scored.label: m.scored for m in members})
-        if not found:
-            raise HTTPException(422, f"no {sel['family']} quant of {base.name} meets the "
-                                f"limits" + (": " + "; ".join(f"{label}: {w}"
-                                                              for label, w in left)
-                                             if left else ""))
-        return found
+        return found, left, None if found else (
+            f"no {sel['family']} quant of {base.name} meets the limits")
+
+    @api.post("/quants/select")
+    async def select_quants(body: SelectIn) -> dict:
+        """What a rule would allow, without an intent: each quant best first with its
+        scores, and each eval member it left out with why -- for a guide drawing the rule
+        over a chart of what exists."""
+        from vllm_untwisted.requirements import Requirements, _check_select
+        store = app.state.store
+        base = store.get_entry(body.model) or store.find_entry("model", body.model)
+        if base is None or base.kind != "model":
+            raise HTTPException(404, f"no base model {body.model!r} in the catalogue")
+        quant = None
+        if body.quant:
+            quant = store.get_entry(body.quant) or store.find_entry("quant", body.quant, base.id)
+            if quant is None:
+                raise HTTPException(404, f"{base.name} has no quant {body.quant!r}")
+        try:
+            _check_select(Requirements(quant=quant.id if quant else "", select=body.select))
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        found, left, why = await _resolve(base, quant.id if quant else None, body.select)
+        return {"choices": [c.to_doc() for c in found],
+                "left": [{"label": label, "why": w} for label, w in left], "why": why}
 
     async def _quant_plan(intent, slot_ref: str | None):
         """Every slot's quants for an intent whose quant is chosen by a rule: each allowed
@@ -1135,8 +1188,14 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
             if not rendered:
                 out.append((slot, [], "no quant the rule allows renders here"))
                 continue
-            # Measured first: the best that fits by the estimate, else the best.
-            first = next((r for r in rendered if r[1][0].fits), rendered[0])
+            # Measured first: the best that fits by the estimate and is downloaded -- any
+            # predicts the rest, and a survey should not wait on a download -- else the
+            # best that fits, else the best.
+            def cached(c) -> bool:
+                snap = snapshot(store.get_entry(c.quant_id).doc["repo"], c.revision)
+                return snap is not None and any(snap.glob("*.safetensors"))
+            first = next((r for r in rendered if r[1][0].fits and cached(r[0])),
+                         next((r for r in rendered if r[1][0].fits), rendered[0]))
             rendered.remove(first)
             rendered.insert(0, first)
 

@@ -272,3 +272,12 @@ def test_a_quants_tokens_move_at_the_pessimistic_bound_on_a_tokens_cost():
     base = C.Base("fp8", 32768, 1.0, 100_000, token_bytes=80 * 1024, token_bytes_min=32 * 1024)
     assert C.rebase(base, C.Variant("q@6", 6.0, weights_gib=1.0)).tokens == 100_000 - 32768
     assert C.rebase(base, C.Variant("q@3", 3.0, weights_gib=-1.0)).tokens == 100_000 + 13107
+
+
+def test_a_quant_without_a_score_is_behind_every_one_with():
+    """Seen on a real survey: a 2-bit quant unscored for the use slipped past quality, and
+    KV precision then chose it."""
+    pts = [qpoint("scored", 0.004, "nvfp4", band=0.0004, higher=False),
+           qpoint("unscored", None, "auto")]
+    assert C.best(pts, ["quality", "kv_precision"]).quant == "scored"
+    assert C.best([qpoint("unscored", None, "auto")], ["quality"]).quant == "unscored"

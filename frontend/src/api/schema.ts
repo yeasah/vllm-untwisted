@@ -174,7 +174,11 @@ export interface paths {
         get: operations["get_intent_api_intents__ref__get"];
         put?: never;
         post?: never;
-        /** Delete Intent */
+        /**
+         * Delete Intent
+         * @description An intent, its fits and what they found. Not while its engine runs: a client is
+         *     using it, and stopping that is a separate decision.
+         */
         delete: operations["delete_intent_api_intents__ref__delete"];
         options?: never;
         head?: never;
@@ -243,6 +247,27 @@ export interface paths {
          *     it to the intent, so it runs until a fitted one replaces it.
          */
         post: operations["save_render_api_intents__ref__render_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/intents/{ref}/quants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Intent Quants
+         * @description The quants an intent's rule allows now, best first, with their scores and
+         *     whether each eval is stale (`selection.py`) -- what a fit of it chooses among.
+         */
+        get: operations["intent_quants_api_intents__ref__quants_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -391,6 +416,52 @@ export interface paths {
         get: operations["intent_fits_api_intents__ref__fits_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/evals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Model Evals
+         * @description What is known of a base model's quants' quality (`evals.py`): every member its
+         *     eval set scored, with the catalogue quant it is and that quant's family -- a choice
+         *     by quality stays within one, since families serve too differently to fit together
+         *     -- or none, for a reference the catalogue does not carry (GGUF); and whether the
+         *     weights scored are still what its revision holds.
+         */
+        get: operations["model_evals_api_evals_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/quants/select": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Select Quants
+         * @description What a rule would allow, without an intent: each quant best first with its
+         *     scores, and each eval member it left out with why -- for a guide drawing the rule
+         *     over a chart of what exists.
+         */
+        post: operations["select_quants_api_quants_select_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -753,6 +824,12 @@ export interface components {
             prefer?: string[];
             /** Display Floor */
             display_floor?: number | null;
+            /** Select */
+            select?: {
+                [key: string]: unknown;
+            } | null;
+            /** Quants */
+            quants?: string[] | null;
         };
         /** Features */
         Features: {
@@ -976,6 +1053,10 @@ export interface components {
             prefer?: string[];
             features?: components["schemas"]["Features"];
             offload?: components["schemas"]["Offload"];
+            /** Select */
+            select?: {
+                [key: string]: unknown;
+            } | null;
         };
         /** RunOut */
         RunOut: {
@@ -1000,6 +1081,20 @@ export interface components {
             /** Fingerprint */
             fingerprint: {
                 [key: string]: string;
+            };
+        };
+        /**
+         * SelectIn
+         * @description A quant rule to resolve against a base model's quants (`selection.py`).
+         */
+        SelectIn: {
+            /** Model */
+            model: string;
+            /** Quant */
+            quant?: string | null;
+            /** Select */
+            select: {
+                [key: string]: unknown;
             };
         };
         /** SlotIn */
@@ -1722,6 +1817,39 @@ export interface operations {
             };
         };
     };
+    intent_quants_api_intents__ref__quants_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ref: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    }[];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     fit_intent_api_intents__ref__fit_post: {
         parameters: {
             query?: never;
@@ -1963,6 +2091,74 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     }[];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    model_evals_api_evals_get: {
+        parameters: {
+            query: {
+                model: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    select_quants_api_quants_select_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SelectIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
                 };
             };
             /** @description Validation Error */

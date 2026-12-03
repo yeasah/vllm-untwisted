@@ -1919,6 +1919,23 @@ the headers' cost, a smaller one gains them at the average -- and a mispredictio
 option, never a start that fails. Two measured quants would pin the real cost; a fit that
 confirms another quant has them, and does not use them yet.
 
+*Step 3 built 2026-12-03* (the guide's `QuantRule`, `QualityChart`; `POST /api/quants/select`;
+`select` and `quants` in a survey's evaluation). The guide chooses a quant exactly, by a bit
+rate floor within one quant, or by evals within a family: the eval set drawn as the cards draw
+it -- size as served across, a metric up, KLD on a log scale -- the family in colour, filled
+where the rule allows a quant and hollow where its limits leave it out, everything else grey to
+compare with; **a click on a point makes it a limit** -- one of the family, "this value or
+better"; any other, "no worse than" it -- and a limit is a dashed line. The manager resolves
+the rule as it changes, so the chart and the count it allows are its answer, not the browser's.
+**A survey resolves the broadest rule** -- the family without limits, or the lowest bit rate --
+and each evaluation applies the rule as it stands, re-scoring the quants for its use and metric:
+only a change of family, or of mode, needs another start. A survey measures a downloaded quant
+where the rule allows one, since any predicts the rest. The grid gains a table of quants, best
+first, each with the best it can do in the slot or why nothing; a row shows its grid, and a cell
+chosen by hand makes the intent name that quant exactly. Seen on the first real survey: a quant
+unscored for the use slipped past quality and won on KV precision -- unscored now ranks behind
+every scored quant.
+
 ## The guider as panes
 
 Recorded 2026-12-03, from the user: the guide's one page becomes **tabbed panes**, each on one

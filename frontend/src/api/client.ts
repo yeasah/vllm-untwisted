@@ -17,6 +17,9 @@ export interface Point {
   vram_share: number | null;
   kv_tokens: number | null;
   measured: boolean;
+  /** With a quant chosen by a rule: which (`Quant@revision`), and its quality. */
+  quant?: string | null;
+  quality?: number | null;
 }
 
 export interface Compromise {
@@ -128,9 +131,22 @@ export interface Features {
   vision: boolean;
 }
 
+/** A limit on a quality metric: a value, or no worse than another eval member (its label). */
+export interface Limit {
+  metric: "kld" | "retention" | "confident_errors";
+  at_least?: number;
+  at_most?: number;
+  no_worse_than?: string;
+}
+
+export type Select =
+  | { by: "bits"; min_bits: number }
+  | { by: "evals"; family: string; use: "agentic" | "chat"; rank_by: string; limits: Limit[] };
+
 export interface Requirements extends Bounds {
   quant: string;
   revision: string;
+  select?: Select | null;
   features: Features & { max_pixels: number | null };
   offload: { gib: number; families: string[] };
 }
@@ -143,12 +159,56 @@ export interface Survey {
   error: string | null;
   attempts: Record<string, unknown>[];
   compromises?: Compromise[];
+  /** With a quant rule: the quants it surveyed (`Choice.to_doc`). */
+  quants?: Choice[];
+}
+
+export interface Choice {
+  quant_id: string;
+  quant: string;
+  revision: string;
+  quality: number | null;
+  higher_is_better: boolean;
+  band: number;
+  scores: { label?: string; kld?: number | null; retention?: number | null;
+            confident_errors?: number | null; bits?: number | null };
+  stale: boolean | null;
+}
+
+export interface EvalMember {
+  label: string;
+  repo: string;
+  revision: string | null;
+  engine: string;
+  vram_gib: number | null;
+  kld: Record<"agentic" | "chat", number | null>;
+  retention: number | null;
+  retention_interval: [number, number] | null;
+  confident_errors: number | null;
+  confident_errors_interval: [number, number] | null;
+  quant: { id: string; name: string } | null;
+  family: string | null;
+  stale: boolean | null;
+}
+
+export interface Evals {
+  available: boolean;
+  why?: string;
+  model: string;
+  checkpoints?: EvalMember[];
+}
+
+export interface Selected {
+  choices: Choice[];
+  left: { label: string; why: string }[];
+  why: string | null;
 }
 
 export interface Evaluation {
   points: Point[];
   choice: Point | null;
   compromises: Compromise[];
+  why?: string;
 }
 
 export const api = {
@@ -169,8 +229,11 @@ export const api = {
   startSurvey: (body: { model: string; slot: string | null; requirements: Requirements }) =>
     call<{ id: string; slot: string; model: string }>("POST", "/api/surveys", body),
   survey: (id: string) => call<Survey>("GET", `/api/surveys/${encodeURIComponent(id)}`),
-  evaluate: (id: string, bounds: Bounds) =>
-    call<Evaluation>("POST", `/api/surveys/${encodeURIComponent(id)}/evaluate`, bounds),
+  evaluate: (id: string, body: Bounds & { select?: Select | null; quants?: string[] | null }) =>
+    call<Evaluation>("POST", `/api/surveys/${encodeURIComponent(id)}/evaluate`, body),
+  evals: (model: string) => call<Evals>("GET", `/api/evals?model=${encodeURIComponent(model)}`),
+  selectQuants: (body: { model: string; quant?: string | null; select: Select }) =>
+    call<Selected>("POST", "/api/quants/select", body),
   download: (repo: string, revision: string) =>
     call<{ key: string; state: string; bytes: number; total: number | null }>(
       "POST", "/api/downloads", { repo, revision }),

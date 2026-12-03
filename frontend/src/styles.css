@@ -83,3 +83,23 @@ table.grid td.pickable:hover { background: var(--line); border-radius: 4px; }
 .pinned { display: flex; gap: 10px; align-items: center; }
 .cardhead { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
 .confirm { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; }
+.quantrule { margin-top: 8px; display: grid; gap: 6px; }
+svg.qchart { width: 100%; max-width: 720px; height: auto; font-size: 11px; fill: var(--muted); }
+svg.qchart .gridline { stroke: var(--line); }
+svg.qchart circle, svg.qchart rect { stroke-width: 1.5; }
+svg.qchart .allowed { fill: var(--accent); stroke: var(--accent); }
+svg.qchart .left { fill: var(--card); stroke: var(--accent); }
+svg.qchart .other { fill: var(--muted); stroke: var(--muted); opacity: 0.6; }
+svg.qchart .stale { stroke-dasharray: 2 2; stroke: var(--warn); }
+svg.qchart .pickable { cursor: pointer; }
+svg.qchart .pickable:hover { stroke-width: 3; }
+svg.qchart .limit line { stroke: var(--warn); stroke-dasharray: 5 4; }
+svg.qchart .limit text { fill: var(--warn); }
+.tabs button.on { border-color: var(--accent); color: var(--accent); }
+.limits input { width: 90px; }
+table.quants { margin-top: 6px; font-variant-numeric: tabular-nums; border-collapse: collapse; }
+table.quants td, table.quants th { padding: 2px 10px 2px 0; text-align: left; }
+table.quants tr { cursor: pointer; }
+table.quants tr.no td { color: var(--muted); }
+table.quants tr.shown td { background: var(--line); }
+table.quants tr.chosen td:first-child { font-weight: 700; color: var(--accent); }

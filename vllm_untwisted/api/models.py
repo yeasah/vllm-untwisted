@@ -264,6 +264,20 @@ class EvaluateIn(BaseModel):
     prefer: list[str] = Field(default_factory=lambda: ["kv_precision"])
     #: The shortest context to show, below the floor; a quarter of the floor if left out.
     display_floor: int | None = None
+    #: With a survey of a quant rule: the rule now, which allows a subset of the quants
+    #: surveyed -- a survey resolves the broadest -- and quants to keep to (`Variant.key`).
+    select: dict | None = None
+    quants: list[str] | None = None
+
+
+class SelectIn(BaseModel):
+    """A quant rule to resolve against a base model's quants (`selection.py`)."""
+    model_config = ConfigDict(extra="forbid")
+
+    model: str
+    #: The quant whose revisions a rule by bits chooses among.
+    quant: str | None = None
+    select: dict
 
 
 class FitIn(BaseModel):

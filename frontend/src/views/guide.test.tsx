@@ -162,3 +162,91 @@ describe("guide defaults", () => {
     expect(req.at_least.sequences).toBe(4);
   });
 });
+
+// -- choosing the quant by evals ---------------------------------------------------------
+
+const evalMember = (label: string, quant: { id: string; name: string } | null, family: string | null,
+                    vram: number, kld: number, retention: number) => ({
+  label, repo: label.slice(4).split("@")[0], revision: label.split("@")[1], engine: "exllamav3",
+  vram_gib: vram, kld: { agentic: kld, chat: kld }, retention, retention_interval: null,
+  confident_errors: 0.01, confident_errors_interval: null, quant, family, stale: false,
+});
+
+const choice = (revision: string, kld: number) => ({
+  quant_id: "cat_q", quant: "EXL3", revision, quality: kld, higher_is_better: false, band: kld / 10,
+  scores: { label: `ref:org/m@${revision}`, kld }, stale: false,
+});
+
+function setupEvals() {
+  setup();
+  const q = { id: "cat_q", name: "EXL3" };
+  serve("/api/evals?model=Org%2FM", { available: true, model: "Org/M", checkpoints: [
+    evalMember("ref:org/m@4.0bpw", q, "exl3", 12, 0.004, 0.95),
+    evalMember("ref:org/m@3.0bpw", q, "exl3", 9, 0.014, 0.89),
+    evalMember("ref:other/M-GGUF@Q4_K_M", null, null, 15, 0.006, 0.94),
+  ] });
+  serve("/api/surveys/int_s", { id: "int_s", state: "done", model: "Org/M", slot: "card0",
+                                error: null, attempts: [], quants: [choice("4.0bpw", 0.004)] });
+  const selects: { select: { limits: unknown[] } }[] = [];
+  const evaluated: { select?: unknown; quants?: string[] | null }[] = [];
+  const surveyed_: { requirements: { select: { limits: unknown[] } } }[] = [];
+  const created: { requirements: { quant: string; revision: string; select: unknown } }[] = [];
+  const previous = globalThis.fetch;
+  vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+    const body = init?.body ? JSON.parse(String(init.body)) : null;
+    if (path === "/api/quants/select") {
+      selects.push(body);
+      const strict = body.select.limits.length > 0;
+      return new Response(JSON.stringify({
+        choices: strict ? [choice("4.0bpw", 0.004)] : [choice("4.0bpw", 0.004), choice("3.0bpw", 0.014)],
+        left: strict ? [{ label: "ref:org/m@3.0bpw", why: "kld" }] : [], why: null }));
+    }
+    if (path === "/api/surveys" && init?.method === "POST") surveyed_.push(body);
+    if (path === "/api/intents" && init?.method === "POST") created.push(body);
+    if (path === "/api/surveys/int_s/evaluate") {
+      evaluated.push(body);
+      const pts = [
+        { ...point("nvfp4", 32768, 0, true), quant: "EXL3@4.0bpw", quality: 0.004, kv_tokens: 34000, slowdown: null },
+        { ...point("fp8", 32768, 0, true), quant: "EXL3@3.0bpw", quality: 0.014, kv_tokens: 59000, slowdown: null },
+      ].filter((p) => !body.quants || body.quants.includes(p.quant));
+      return new Response(JSON.stringify({ points: pts, choice: pts[0], compromises: [] }));
+    }
+    return previous(path, init);
+  });
+  return { selects, evaluated, surveyed_, created };
+}
+
+describe("guide, choosing the quant by evals", () => {
+  it("draws the eval set, makes a clicked point a limit, and surveys the broadest rule", async () => {
+    const { selects, evaluated, surveyed_, created } = setupEvals();
+    render(<Guide />);
+    const el = (await screen.findByText(/^Model/)).closest("label")!.querySelector("select")!;
+    await waitFor(() => expect([...el.options].some((o) => o.value === "Org/M")).toBe(true));
+    fireEvent.change(el, { target: { value: "Org/M" } });
+    const evalsMode = await screen.findByText("by quality evals");
+    await waitFor(() => expect(evalsMode.querySelector("input")!.disabled).toBe(false));
+    fireEvent.click(evalsMode.querySelector("input")!);
+    expect(await screen.findByText(/2 EXL3 quants evaluated; they keep 89.0% to 95.0% of facts/)).toBeTruthy();
+    // The GGUF reference, clicked: KLD no worse than it.
+    const svg = document.querySelector("svg.qchart")!;
+    fireEvent.click(svg.querySelector("rect")!);
+    await waitFor(() => expect(selects.at(-1)!.select.limits).toEqual(
+      [{ metric: "kld", no_worse_than: "ref:other/M-GGUF@Q4_K_M" }]));
+    expect(await screen.findByText(/allow 1 of the EXL3 quants evaluated/)).toBeTruthy();
+    // A survey resolves the rule without its limits; each evaluation applies them.
+    fireEvent.click(screen.getByText("Survey this slot"));
+    await waitFor(() => expect(surveyed_.length).toBe(1));
+    expect(surveyed_[0].requirements.select.limits).toEqual([]);
+    act(() => FakeSource.last!.emit("survey.done", { id: "int_s", state: "done" }));
+    expect(await screen.findByText(/^Chosen:/)).toBeTruthy();
+    expect(evaluated.at(-1)!.select).toMatchObject({ by: "evals", limits: [{ no_worse_than: "ref:other/M-GGUF@Q4_K_M" }] });
+    // The quant table shows each quant; a cell of one chosen by hand names it exactly.
+    fireEvent.click(screen.getByText("EXL3@3.0bpw"));
+    fireEvent.click(await screen.findByText("58K tok"));
+    await waitFor(() => expect(evaluated.at(-1)!.quants).toEqual(["EXL3@3.0bpw"]));
+    fireEvent.change(screen.getByPlaceholderText("e.g. coder"), { target: { value: "coder" } });
+    fireEvent.click(screen.getByText("Create intent"));
+    await waitFor(() => expect(created.length).toBe(1));
+    expect(created[0].requirements).toMatchObject({ quant: "EXL3", revision: "3.0bpw", select: null });
+  });
+});

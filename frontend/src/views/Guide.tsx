@@ -7,16 +7,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   api, type BoxSlot, type Bounds, type CatalogueModel, type Compromise, type Evaluation,
-  type Box, type FactsSummary, type Features, type Point, type Revisions, type Survey,
+  type Box, type Evals, type FactsSummary, type Features, type Point, type Revisions,
+  type Select, type Selected, type Survey,
 } from "../api/client";
 import { useEvents } from "../api/events";
 import { PointGrid } from "../components/PointGrid";
+import { formatMetric, type Metric } from "../components/QualityChart";
 import { k, KV_DTYPES, kvLabel } from "../names";
+import { type QuantMode, QuantRule, type Rule } from "./QuantRule";
 
-const PRIORITIES = ["performance", "kv_precision", "context"] as const;
+const PRIORITIES = ["quality", "performance", "kv_precision", "context"] as const;
 const PRIORITY_LABELS: Record<string, string> = {
-  performance: "speed", kv_precision: "KV precision", context: "more context",
+  quality: "quality", performance: "speed", kv_precision: "KV precision", context: "more context",
 };
+const BITS = /(\d+(?:\.\d+)?)bpw/;
 const CONTEXTS = [8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576];
 const DRAFT = "untwisted.guide";
 
@@ -31,8 +35,15 @@ interface Draft {
   surveyId: string | null;
   handle: string;
   name: string;
-  pinned: { point: { kv_cache_dtype: string; context: number }; before: Bounds } | null;
+  pinned: { point: { kv_cache_dtype: string; context: number; quant?: string | null };
+            before: Bounds } | null;
   offloadVision: boolean;
+  quantMode: QuantMode;
+  minBits: number;
+  rule: Rule;
+  chart: Metric;
+  /** What the survey was of: a change to any of it needs another. */
+  surveyKey: string | null;
 }
 
 // Tools and reasoning on: they cost nothing, and most harnesses assume both (offered only
@@ -41,6 +52,8 @@ interface Draft {
 const FRESH: Draft = {
   model: "", quant: "", revision: "", features: { tools: true, reasoning: true, vision: false },
   offloadGib: 16, slot: "", surveyId: null, handle: "", name: "", pinned: null, offloadVision: true,
+  quantMode: "exact", minBits: 4, chart: "kld", surveyKey: null,
+  rule: { family: "", use: "agentic", rank_by: "kld", limits: [] },
   bounds: {
     at_least: { context: 32768, sequences: 4, kv_reserve: 1 },
     at_most: { slowdown: 0.1 }, exclude: {}, prefer: ["kv_precision"],
@@ -67,7 +80,8 @@ export function Guide() {
       /* private window: the draft lasts as long as the page */
     }
   }, [draft]);
-  const { model, quant, revision, features, offloadGib, slot, bounds, handle, name, pinned } = draft;
+  const { model, quant, revision, features, offloadGib, slot, bounds, handle, name, pinned,
+          quantMode, minBits, rule } = draft;
   const [error, setError] = useState<string | null>(null);
 
   // -- what ---------------------------------------------------------------------------
@@ -123,9 +137,50 @@ export function Guide() {
     loadRevisions();
   }, [loadRevisions]);
 
+  // -- a quant chosen by a rule ---------------------------------------------------------
+  const [evals, setEvals] = useState<Evals | null>(null);
+  const [selected, setSelected] = useState<Selected | null>(null);
   useEffect(() => {
-    setFacts(revision ? sizes[revision] ?? null : null);
-  }, [revision, sizes]);
+    setEvals(null);
+    if (!model) return;
+    api.evals(model).then((e) => {
+      setEvals(e);
+      const families = [...new Set((e.checkpoints ?? []).filter((m) => m.quant && m.family)
+                                                       .map((m) => m.family!))];
+      setDraft((d) => (families.includes(d.rule.family) ? d
+        : { ...d, rule: { ...d.rule, family: families[0] ?? "", limits: [] } }));
+    }).catch(() => setEvals({ available: false, model, why: "the eval set could not be read" }));
+  }, [model]);
+
+  const bitsOffered = useMemo(() => [...new Set((revisions?.revisions ?? [])
+    .map((r) => BITS.exec(r.revision)).filter((m) => m).map((m) => Number(m![1])))]
+    .sort((a, b) => a - b), [revisions]);
+  const select: Select | null = quantMode === "bits" ? { by: "bits", min_bits: minBits }
+    : quantMode === "evals" && rule.family ? { by: "evals", ...rule } : null;
+  const selectKey = JSON.stringify(select);
+  useEffect(() => {
+    setSelected(null);
+    if (!select || !model || (select.by === "bits" && !quant)) return;
+    const t = setTimeout(() => {
+      api.selectQuants({ model, quant: select.by === "bits" ? quant : null, select })
+        .then(setSelected).catch((e) => setSelected({ choices: [], left: [], why: e.message }));
+    }, 150);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectKey, model, quant]);
+  const top = selected?.choices[0];
+
+  // What the model is, from the quant chosen -- or with a rule, the best it allows.
+  useEffect(() => {
+    if (quantMode === "exact") {
+      setFacts(revision ? sizes[revision] ?? null : null);
+      return;
+    }
+    const repo = top && entry?.entries.quant.find((q) => q.id === top.quant_id)?.repo;
+    if (!top || !repo) return;
+    api.facts(repo, top.revision).then((f) => setFacts(f.summary)).catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [quantMode, revision, sizes, top?.quant_id, top?.revision]);
 
   // Parameters are counted from the base model's own checkpoint: a quant's are packed.
   useEffect(() => {
@@ -154,12 +209,29 @@ export function Guide() {
   const hostCap = box?.memory ? box.memory.limit_gib ?? box.memory.total_gib : null;
   const offloadTotal = moe ? offloadGib : families.includes("vision") ? visionGib : 0;
 
-  const requirements = () => ({
-    quant, revision, ...bounds,
-    features: { ...wanted, max_pixels: null },
-    offload: families.length && offloadTotal > 0 ? { gib: offloadTotal, families }
-                                                 : { gib: 0, families: [] },
-  });
+  /** The intent as drafted. `broad` is what a survey resolves: the rule without its limits,
+   * so every evaluation after can apply the limits as they move, without another start.
+   * A cell chosen by hand of one quant names that quant exactly. */
+  const requirements = (broad = false) => {
+    const pinnedQuant = !broad && pinned?.point.quant ? pinned.point.quant : null;
+    const exact = quantMode === "exact" || pinnedQuant;
+    const at = pinnedQuant ? pinnedQuant.split("@") : null;
+    const lowest = bitsOffered.find((b) => b > 0) ?? minBits;
+    const rule_ = select && broad
+      ? (select.by === "bits" ? { ...select, min_bits: Math.min(lowest, minBits) } : { ...select, limits: [] })
+      : select;
+    return {
+      quant: at ? at[0] : exact || select?.by === "bits" ? quant : top?.quant ?? quant,
+      revision: at ? at.slice(1).join("@") : exact ? revision : top?.revision ?? revision,
+      select: exact ? null : rule_,
+      ...bounds,
+      features: { ...wanted, max_pixels: null },
+      offload: families.length && offloadTotal > 0 ? { gib: offloadTotal, families }
+                                                   : { gib: 0, families: [] },
+    };
+  };
+  const surveyKey = JSON.stringify(quantMode === "exact" ? [model, "exact", quant, revision]
+    : quantMode === "bits" ? [model, "bits", quant] : [model, "evals", rule.family]);
 
   // -- download, then survey -----------------------------------------------------------
   const [download, setDownload] = useState<{ bytes: number; total: number | null } | null>(null);
@@ -179,9 +251,9 @@ export function Guide() {
     setProgress([]);
     setEvaluation(null);
     try {
-      const started = await api.startSurvey({ model, slot: slot || null, requirements: requirements() });
+      const started = await api.startSurvey({ model, slot: slot || null, requirements: requirements(true) });
       surveyId.current = started.id;
-      update({ surveyId: started.id });
+      update({ surveyId: started.id, surveyKey });
       setSurvey({ id: started.id, state: "running", model, slot: started.slot, error: null, attempts: [] });
     } catch (e) {
       setError((e as Error).message);
@@ -216,7 +288,8 @@ export function Guide() {
 
   useEvents("fit.attempt", ({ data }) => {
     if (data.intent !== surveyId.current) return;
-    const what = `${kvLabel(String(data.kv_cache_dtype))} at ${k(Number(data.context ?? bounds.at_least.context))}`;
+    const what = (data.quant ? `${data.quant}, ` : "")
+      + `${kvLabel(String(data.kv_cache_dtype))} at ${k(Number(data.context ?? bounds.at_least.context))}`;
     setProgress((p) => [...p, data.outcome === "starting" ? `${what}: starting`
                                                             : `${what}: ${data.outcome} -- ${data.detail}`]);
   });
@@ -228,13 +301,23 @@ export function Guide() {
   // -- evaluation, on every change once there is a survey ------------------------------
   const [evaluation, setEvaluation] = useState<Evaluation | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  const ruled = !!survey?.quants?.length;
+  const pinnedQuant = pinned?.point.quant ?? null;
   useEffect(() => {
     if (!survey || survey.state !== "done") return;
     const t = setTimeout(() => {
-      api.evaluate(survey.id, bounds).then(setEvaluation).catch((e) => setError(e.message));
+      api.evaluate(survey.id, { ...bounds, ...(ruled ? { select, quants: pinnedQuant ? [pinnedQuant] : null } : {}) })
+        .then(setEvaluation).catch((e) => setError(e.message));
     }, 120);
     return () => clearTimeout(t);
-  }, [bounds, survey]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bounds, survey, selectKey, pinnedQuant]);
+  const surveyStale = !!survey && !!draft.surveyKey && draft.surveyKey !== surveyKey;
+  const [shownQuant, setShownQuant] = useState<string | null>(null);
+  // The quant whose grid is shown: the one asked for while the rule still allows it, else
+  // the one chosen, else the best.
+  const gridQuant = evaluation?.points.some((p) => p.quant === shownQuant) ? shownQuant
+    : evaluation?.choice?.quant ?? evaluation?.points.find((p) => p.quant)?.quant ?? null;
 
   const set = (change: (b: Bounds) => Bounds) => {
     setNote(null);
@@ -260,13 +343,13 @@ export function Guide() {
   const pick = (p: Point) => {
     const blocking = p.why && p.why !== "excluded" && !p.why.startsWith("below the");
     if (blocking) {
-      setNote(`${kvLabel(p.kv_cache_dtype)} at ${k(p.context)} cannot be chosen: ${p.why}`);
+      setNote(`${p.quant ? `${p.quant}, ` : ""}${kvLabel(p.kv_cache_dtype)} at ${k(p.context)} cannot be chosen: ${p.why}`);
       return;
     }
     setNote(null);
     setDraft((d) => ({
       ...d,
-      pinned: { point: { kv_cache_dtype: p.kv_cache_dtype, context: p.context },
+      pinned: { point: { kv_cache_dtype: p.kv_cache_dtype, context: p.context, quant: p.quant ?? null },
                 before: d.pinned?.before ?? d.bounds },
       bounds: {
         ...structuredClone(d.bounds),
@@ -299,6 +382,12 @@ export function Guide() {
     [maxContext]);
   const excluded = bounds.exclude.kv_cache_dtype ?? [];
   const running = survey?.state === "running" || download !== null;
+  const changeMode = (m: QuantMode) => setDraft((d) => ({
+    ...d, quantMode: m, pinned: null,
+    bounds: { ...d.bounds, prefer: m === "exact" ? d.bounds.prefer.filter((p) => p !== "quality")
+      : d.bounds.prefer.includes("quality") ? d.bounds.prefer : ["quality", ...d.bounds.prefer] },
+  }));
+  const rankedBy = quantMode === "bits" ? "bits" : rule.rank_by;
   const reset = () => {
     setDraft({ ...FRESH, slot });
     setSurvey(null);
@@ -320,13 +409,13 @@ export function Guide() {
               {catalogue.map((m) => <option key={m.id}>{m.name}</option>)}
             </select>
           </label>
-          <label>Quant
+          {quantMode !== "evals" && <label>Quant
             <select value={quant} onChange={(e) => update({ quant: e.target.value, revision: "" })} disabled={!model}>
               <option value="">choose…</option>
               {quants.map((q) => <option key={q.id}>{q.name}</option>)}
             </select>
-          </label>
-          <label>Revision
+          </label>}
+          {quantMode === "exact" && <label>Revision
             <select value={revision} onChange={(e) => update({ revision: e.target.value })} disabled={!revisions}>
               {revisions?.revisions.map((r) => (
                 <option key={r.revision} value={r.revision}>
@@ -336,8 +425,14 @@ export function Guide() {
                 </option>
               ))}
             </select>
-          </label>
+          </label>}
         </div>
+        {model && (
+          <QuantRule mode={quantMode} onMode={changeMode} minBits={minBits}
+                     onMinBits={(b) => update({ minBits: b })} bits={bitsOffered}
+                     rule={rule} onRule={(r) => update({ rule: r })} chart={draft.chart}
+                     onChart={(c) => update({ chart: c })} evals={evals} selected={selected} />
+        )}
         {facts && (
           <p className="quiet">
             {params ? `${billions(params.total)} parameters` + (params.active < params.total * 0.9
@@ -401,9 +496,16 @@ export function Guide() {
               ))}
             </select>
           </label>
-          <button disabled={!revision || running} onClick={cached ? startSurvey : downloadThenSurvey}>
-            {cached ? "Survey this slot" : "Download and survey"}
-          </button>
+          {quantMode === "exact" ? (
+            <button disabled={!revision || running} onClick={cached ? startSurvey : downloadThenSurvey}>
+              {cached ? "Survey this slot" : "Download and survey"}
+            </button>
+          ) : (
+            <button disabled={!selected?.choices.length || running} onClick={startSurvey}
+                    title="one start, of a downloaded quant if the rule allows one; every other quant predicted from it">
+              Survey this slot
+            </button>
+          )}
           {survey?.state === "running" && <button onClick={() => api.cancelFit()}>cancel</button>}
         </div>
         {box && <BoxLine box={box} slot={slots.find((s) => (s.id ? s.name : "") === slot)} />}
@@ -420,6 +522,9 @@ export function Guide() {
           </div>
         )}
         {progress.length > 0 && <pre className="progress">{progress.join("\n")}</pre>}
+        {surveyStale && (
+          <p className="warn">The survey was of another quant choice; survey again for this one.</p>
+        )}
         {survey && survey.state !== "running" && survey.state !== "done" && (
           <p className="warn">Survey {survey.state}{survey.error ? `: ${survey.error}` : ""}</p>
         )}
@@ -471,21 +576,32 @@ export function Guide() {
           ))}
         </div>
         <Priorities prefer={bounds.prefer}
+                    offered={PRIORITIES.filter((p) => p !== "quality" || quantMode !== "exact")}
                     onChange={(prefer) => set((b) => { b.prefer = prefer; return b; })} />
         {pinned && (
           <p className="pinned note">
-            Chosen by hand: {kvLabel(pinned.point.kv_cache_dtype)} at {k(pinned.point.context)} --
-            the other KV types are ruled out and the context floor set to it.
+            Chosen by hand: {pinned.point.quant ? `${pinned.point.quant}, ` : ""}
+            {kvLabel(pinned.point.kv_cache_dtype)} at {k(pinned.point.context)} --
+            the other KV types are ruled out and the context floor set to it
+            {pinned.point.quant ? "; the intent will name that quant exactly" : ""}.
             <button onClick={unpin}>unpin</button>
           </p>
         )}
+        {evaluation?.why && <p className="warn">{evaluation.why}</p>}
         {evaluation && (
           <>
-            <PointGrid points={evaluation.points} choice={evaluation.choice} onPick={pick} />
+            {ruled && (
+              <QuantTable points={evaluation.points} choice={evaluation.choice} metric={rankedBy}
+                          shown={gridQuant} onShow={setShownQuant} />
+            )}
+            <PointGrid points={ruled ? evaluation.points.filter((p) => p.context > 0 && p.quant === gridQuant)
+                         : evaluation.points}
+                       choice={evaluation.choice} onPick={pick} />
             {note && <p className="warn">{note}</p>}
             {evaluation.choice ? (
               <p className="choice">
-                Chosen: <b>{kvLabel(evaluation.choice.kv_cache_dtype)}</b> KV at <b>{k(evaluation.choice.context)}</b>
+                Chosen: {evaluation.choice.quant && <><b>{evaluation.choice.quant}</b> with </>}
+                <b>{kvLabel(evaluation.choice.kv_cache_dtype)}</b> KV at <b>{k(evaluation.choice.context)}</b>
                 {evaluation.choice.slowdown != null &&
                   `, ~${Math.round(evaluation.choice.slowdown * 100)}% slower than resident`}
                 <span className="quiet"> -- or choose another cell</span>
@@ -582,8 +698,12 @@ function NumberField({ value, onChange, min, max, step = 1, disabled }: {
 }
 
 /** What to maximize above the bounds, in order: each on or off, and moved up or down. */
-function Priorities({ prefer, onChange }: { prefer: string[]; onChange: (p: string[]) => void }) {
-  const off = PRIORITIES.filter((p) => !prefer.includes(p));
+function Priorities({ prefer, offered, onChange }: {
+  prefer: string[];
+  offered: readonly string[];
+  onChange: (p: string[]) => void;
+}) {
+  const off = offered.filter((p) => !prefer.includes(p));
   const move = (i: number, by: number) => {
     const next = [...prefer];
     [next[i], next[i + by]] = [next[i + by], next[i]];
@@ -604,5 +724,40 @@ function Priorities({ prefer, onChange }: { prefer: string[]; onChange: (p: stri
         <button key={p} className="add" onClick={() => onChange([...prefer, p])}>+ {PRIORITY_LABELS[p] ?? p}</button>
       ))}
     </div>
+  );
+}
+
+/** Every quant a rule's survey predicted, best first: what each can do in the slot at best,
+ * or why nothing. A row shows that quant's grid. */
+function QuantTable({ points, choice, metric, shown, onShow }: {
+  points: Point[];
+  choice: Point | null;
+  metric: string;
+  shown: string | null;
+  onShow: (q: string) => void;
+}) {
+  const quants = [...new Map(points.filter((p) => p.quant).map((p) => [p.quant!, p])).values()];
+  const precision = (d: string) => KV_DTYPES.indexOf(d as (typeof KV_DTYPES)[number]);
+  return (
+    <table className="quants">
+      <thead><tr><th>quant</th><th>quality ({metric})</th><th>best it can do here</th></tr></thead>
+      <tbody>
+        {quants.map((q) => {
+          const ok = points.filter((p) => p.quant === q.quant && p.feasible)
+            .sort((a, b) => precision(a.kv_cache_dtype) - precision(b.kv_cache_dtype) || b.context - a.context);
+          const why = points.find((p) => p.quant === q.quant && !p.feasible)?.why;
+          return (
+            <tr key={q.quant} onClick={() => onShow(q.quant!)}
+                className={[q.quant === shown ? "shown" : "", q.quant === choice?.quant ? "chosen" : "",
+                            ok.length ? "ok" : "no"].join(" ").trim()}>
+              <td>{q.quant}</td>
+              <td>{formatMetric(metric, q.quality)}</td>
+              <td>{ok.length ? `${kvLabel(ok[0].kv_cache_dtype)} KV, up to ${k(Math.max(...ok.map((p) => p.context)))}`
+                : why ?? "nothing within the bounds"}{q.quant === choice?.quant ? " · chosen" : ""}</td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
   );
 }
