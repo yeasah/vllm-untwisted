@@ -332,8 +332,10 @@ SETTINGS_DEFAULTS: dict[str, object] = {
     "on_demand": True,
     "switch_idle_minutes": 5.0,
     "idle_release_minutes": 30.0,
-    # Where eval sets are read from: a directory holding one per base model, named for it
-    # with "/" as "__" (evals.py). Empty for none.
+    # Where quality eval sets come from (evals.py): a repo on the hub laid out as
+    # yeasah/exl3-evals is, or -- for developing one -- a local directory laid out the same,
+    # which is read instead when set. An empty repo for none.
+    "evals_repo": "yeasah/exl3-evals",
     "evals_dir": "",
 }
 

@@ -1,24 +1,26 @@
 """Quality evals of a base model's quants: what choosing one by quality is chosen from.
 
-An eval set is one base model's qbench results (the plugin's `quantization/`, published beside
-its model cards), kept apart from the catalogue: every checkpoint scored, each labelled for
-where it came from -- `ref:<repo>@<revision>` -- with a manifest of the exact commit each was
-scored at, so an eval of a revision since replaced reads as stale. One directory a base model:
+Eval sets are published apart from the application (`yeasah/exl3-evals`; the plugin's
+docs/evalset.md), so they can be kept current without a release: a directory per base model,
+`<org>/<model>/`, and an `index.json` of every set at the root. A set is one evaluation --
+qbench's own output, `qb_<slice>.json`, with every checkpoint scored labelled for where it
+came from, `ref:<repo>@<revision>`, and described in `members.json`: the commit it was scored
+at, the last commit that touched its weights, its sizes, the engine that scored it.
+`eval.json` says which version of the set's structure it is; a version this reader does not
+know is refused rather than misread.
 
-    qb_wild.json  qb_swe.json  qb_recall.json ...   qbench's own output, unchanged
-    manifest.json                                    {label: {repo, revision, commit}}
+What is read, per member:
 
-What is read from it, per checkpoint:
-
-- **KLD in excess of the noise floor**, per slice: each slice's floor (bf16 rounding noise) taken
-  off, so slices add up. Scored for a use case by weighting the slices: **chat** with the
-  qbench defaults (real user prompts 0.8, agent sessions 0.2), **agentic** as the cards weight
-  agent-first models (0.3, 0.7). The cards pick one mix per model; here the person says
-  what they use it for.
-- **Fact retention** (`recall_kept`: of the facts the unquantized model knows, the share the
-  quant keeps) and the **confident error rate** (`recall_confident_errors`: answers it gives
-  wrong with confidence), with the number of questions behind them, for an interval.
-- **Size as served** (qbench's measured VRAM), for plotting against.
+- **KLD in excess of the noise floor**, per slice: each slice's floor (bf16 rounding noise)
+  taken off, so slices add up. A set carries no weights for combining them -- that is the
+  reader's decision -- so it is scored for the use a person names: **chat** with qbench's
+  defaults (real user prompts 0.8, agent sessions 0.2), **agentic** as the cards weight an
+  agent-first model (0.3, 0.7).
+- **Fact retention** (`recall_kept`: of the facts the unquantized model knows, the share kept)
+  and the **confident error rate** (`recall_confident_errors`: wrong answers given with
+  confidence), with the questions behind them, for an interval.
+- **Size as served**, as the cards plot it: the language model's weights without the input
+  embedding, a vision encoder or the MTP head.
 
 Lower is better for KLD and confident errors, higher for retention (`BETTER`).
 """
@@ -31,8 +33,11 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+#: The structures of `eval.json` this reader understands (docs/evalset.md, "Fingerprint").
+VERSIONS = (1,)
+
 #: Slice weights for a use case. qbench's default mix leans to chat; the cards weight a model
-#: its publisher positions for agent work 0.3 / 0.7 (quantization/composite/*.json).
+#: its publisher positions for agent work 0.3 / 0.7 (the plugin's quantization/composite/).
 MIXES = {
     "chat": {"wild": 0.8, "swe": 0.2},
     "agentic": {"wild": 0.3, "swe": 0.7},
@@ -43,18 +48,27 @@ METRICS = ("kld", "retention", "confident_errors")
 BETTER = {"kld": "lower", "retention": "higher", "confident_errors": "lower"}
 
 LABEL = re.compile(r"^(?:ref:|thr:)?(?P<repo>[^@\s]+/[^@\s]+)(?:@(?P<revision>\S+))?$")
+GiB = 2**30
+
+
+class EvalSetError(ValueError):
+    """An eval set that cannot be read as what it says it is."""
 
 
 @dataclass(frozen=True, slots=True)
 class Scored:
     label: str
     repo: str
+    #: An EXL3 branch, a GGUF quant type, or a checkpoint's revision (`main`).
     revision: str | None
-    #: What it was scored at, from the manifest; None if the set does not say.
+    #: What was scored, and the last commit that touched its weights there.
     commit: str | None
-    #: qbench's group: EXL3, GGUF, ... -- the serving family, roughly.
-    group: str
+    weights_commit: str | None
+    #: exllamav3, llamacpp or transformers -- what scored it, and how it is served.
+    engine: str
     vram_gib: float | None
+    #: A GGUF member's own files: what its weights are, within a repo of many.
+    files: tuple[str, ...] = ()
     #: KLD over the noise floor, by slice.
     excess: dict[str, float] = field(default_factory=dict)
     retention: float | None = None
@@ -88,27 +102,38 @@ class Scored:
 @dataclass(frozen=True, slots=True)
 class EvalSet:
     base: str
+    version: int
+    base_revision: str | None
     scored: tuple[Scored, ...]
     slices: tuple[str, ...]
-
-    def of(self, repo: str, revision: str | None = None) -> list[Scored]:
-        return [s for s in self.scored
-                if s.repo == repo and (revision is None or s.revision == revision)]
 
     def find(self, label: str) -> Scored | None:
         return next((s for s in self.scored if s.label == label), None)
 
 
+def served_gib(sizes: dict | None) -> float | None:
+    """The cards' size axis: language-model weights, without the input embedding, a vision
+    encoder or the MTP head."""
+    if not sizes or not sizes.get("total"):
+        return None
+    return (sizes["total"] - sizes.get("embed", 0) - sizes.get("encoder", 0)
+            - sizes.get("mtp", 0)) / GiB
+
+
 def load(directory: Path | str, base: str = "") -> EvalSet:
-    """An eval set from its directory. Rows that are not a scored checkpoint -- the
-    unquantized reference, the noise floor, baselines -- are read for what they set (the
+    """An eval set from its directory. Rows that are not a member -- the unquantized
+    reference, the noise floor, uncalibrated baselines -- are read for what they set (the
     floors) and not listed."""
     d = Path(directory)
-    manifest = {}
-    if (d / "manifest.json").is_file():
-        manifest = json.loads((d / "manifest.json").read_text())
+    info = json.loads((d / "eval.json").read_text()) if (d / "eval.json").is_file() else {}
+    version = info.get("evalset_version")
+    if version not in VERSIONS:
+        raise EvalSetError(f"{d.name}: eval set version {version} is not one this reads "
+                           f"({', '.join(map(str, VERSIONS))})")
+    members = {}
+    if (d / "members.json").is_file():
+        members = json.loads((d / "members.json").read_text()).get("members", {})
     rows: dict[str, dict] = {}
-    floors: dict[str, float] = {}
     slices = []
     for path in sorted(d.glob("qb_*.json")):
         sl = path.stem.removeprefix("qb_")
@@ -116,43 +141,44 @@ def load(directory: Path | str, base: str = "") -> EvalSet:
         if sl == "recall" or sl.startswith("recall_"):
             for r in data:
                 if "recall_kept" in r:
-                    row = rows.setdefault(r["label"], {"group": r.get("group")})
-                    row.update(retention=r["recall_kept"],
-                               confident_errors=r.get("recall_confident_errors"),
-                               recall_n=r.get("recall_known_rows"),
-                               vram=row.get("vram") or r.get("vram_gb"))
+                    rows.setdefault(r["label"], {}).update(
+                        retention=r["recall_kept"],
+                        confident_errors=r.get("recall_confident_errors"),
+                        recall_n=r.get("recall_known_rows"))
             continue
         floor = next((r["kld"] for r in data if r.get("group") == "noise_floor"
                       or r["label"] == "Noise floor"), None)
         if floor is None:
             continue
         slices.append(sl)
-        floors[sl] = floor
         for r in data:
-            if "kld" not in r:
-                continue
-            row = rows.setdefault(r["label"], {"group": r.get("group")})
-            row.setdefault("excess", {})[sl] = r["kld"] - floor
-            row["vram"] = row.get("vram") or r.get("vram_gb")
+            if "kld" in r:
+                row = rows.setdefault(r["label"], {})
+                row.setdefault("excess", {})[sl] = r["kld"] - floor
+                row.setdefault("vram", r.get("vram_gb"))
     scored = []
-    for label, row in rows.items():
-        if row.get("group") in ("reference", "noise_floor") or label.startswith("baseline:"):
+    for label, member in members.items():
+        if label.startswith("baseline:"):
             continue
-        where = manifest.get(label) or {}
+        row = rows.get(label, {})
         m = LABEL.match(label)
-        repo = where.get("repo") or (m["repo"] if m else None)
+        repo = member.get("repo") or (m["repo"] if m else None)
         if repo is None:
-            continue   # a rung named only for a card's own ladder: nothing to find it by
+            continue
         scored.append(Scored(
             label=label, repo=repo,
-            revision=where.get("revision") or (m["revision"] if m else None),
-            commit=where.get("commit"), group=row.get("group") or "?",
-            vram_gib=row.get("vram"), excess=row.get("excess", {}),
+            revision=member.get("revision") or (m["revision"] if m else None),
+            commit=member.get("commit"), weights_commit=member.get("weights_commit"),
+            engine=member.get("engine") or "?",
+            vram_gib=served_gib(member.get("sizes")) or row.get("vram"),
+            files=tuple(member.get("files") or ()), excess=row.get("excess", {}),
             retention=row.get("retention"), confident_errors=row.get("confident_errors"),
             recall_n=row.get("recall_n")))
-    return EvalSet(base=base, scored=tuple(scored), slices=tuple(slices))
+    return EvalSet(base=base, version=version,
+                   base_revision=(info.get("base") or {}).get("revision"),
+                   scored=tuple(scored), slices=tuple(slices))
 
 
-def stale(s: Scored, commit: str | None) -> bool:
-    """Whether an eval was of an earlier commit of its revision than the one there now."""
-    return bool(s.commit and commit and s.commit != commit)
+def where(root: Path | str, base: str) -> Path:
+    """A base model's set within a tree laid out as the repo is: `<org>/<model>/`."""
+    return Path(root) / base

@@ -117,15 +117,40 @@ def size(request: dict) -> dict:
 
 
 def snapshot(request: dict) -> dict:
-    """Download a revision whole into the cache: what an engine serving it will read."""
+    """Download a revision into the cache -- whole, as an engine serving it will read it, or
+    only the files `allow` names (an eval set's one model, without its traces)."""
     from huggingface_hub import snapshot_download
 
     try:
-        local = Path(snapshot_download(request["repo"], revision=request.get("revision")))
+        local = Path(snapshot_download(request["repo"], revision=request.get("revision"),
+                                       repo_type=request.get("repo_type"),
+                                       allow_patterns=request.get("allow")))
     except Exception as exc:
         raise SystemExit(f"cannot download {request['repo']}@{request.get('revision')}: "
                          f"{exc}") from exc
     return {"path": str(local), "revision": _commit(local, request.get("revision"))}
+
+
+#: What a checkpoint's weights are, among its files.
+WEIGHT_FILES = (".safetensors", ".gguf", ".bin")
+
+
+def weights_commit(request: dict) -> dict:
+    """The last commit that touched a revision's weights -- its own `files`, for one GGUF
+    quant among many in a repo -- so a branch that only gained a README has not moved."""
+    from huggingface_hub import HfApi
+
+    api, revision = HfApi(), request.get("revision") or "main"
+    try:
+        files = request.get("files") or [
+            s.rfilename for s in api.model_info(request["repo"], revision=revision).siblings or []
+            if s.rfilename.endswith(WEIGHT_FILES)]
+        infos = api.get_paths_info(request["repo"], files, revision=revision, expand=True)
+    except Exception as exc:
+        raise SystemExit(f"cannot read {request['repo']}@{revision}: {exc}") from exc
+    last = [i.last_commit for i in infos if getattr(i, "last_commit", None)]
+    newest = max(last, key=lambda c: c.date, default=None)
+    return {"commit": newest.oid if newest else None}
 
 
 def main(argv: list[str]) -> None:
@@ -141,6 +166,8 @@ def main(argv: list[str]) -> None:
         out = size(request)
     elif op == "snapshot":
         out = snapshot(request)
+    elif op == "weights_commit":
+        out = weights_commit(request)
     else:
         raise SystemExit(f"no operation {op!r}")
     json.dump(out, sys.stdout)

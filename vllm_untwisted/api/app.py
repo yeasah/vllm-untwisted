@@ -20,6 +20,7 @@ import contextlib
 import json
 import logging
 import re
+import time
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -289,6 +290,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
     app.state.surveys = {}
     #: Downloads by repo@revision: in progress, and how each ended.
     app.state.downloads = {}
+    #: Eval sets fetched, by base model: when, and where.
+    app.state.evalsets = {}
     #: What a rendered configuration launches with. The same as any configuration's
     #: default; a seam for tests, which launch a stand-in.
     app.state.launcher = DEFAULT_LAUNCHER
@@ -885,27 +888,54 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
                         "compromises": f.doc.get("compromises", [])})
         return out
 
+    async def _evalset(base: str) -> tuple[evals.EvalSet | None, str | None]:
+        """A base model's eval set, and why not when there is none: from the local tree if
+        one is set, else from the repo -- its one model's files, not the traces -- fetched at
+        most every `EVALS_TTL` seconds."""
+        settings = app.state.store.settings()
+        if settings["evals_dir"]:
+            place = evals.where(str(settings["evals_dir"]), base)
+        elif settings["evals_repo"]:
+            cached = app.state.evalsets.get(base)
+            if cached and time.monotonic() - cached[0] < EVALS_TTL:
+                place = cached[1]
+            else:
+                try:
+                    got = await templates.run(
+                        {"op": "snapshot", "repo": settings["evals_repo"],
+                         "allow": ["index.json", f"{base}/*.json"]},
+                        DEFAULT_LAUNCHER, timeout=120.0)
+                except engine_env.EngineEnvError as exc:
+                    return None, str(exc)
+                place = evals.where(got["path"], base)
+                app.state.evalsets[base] = (time.monotonic(), place)
+        else:
+            return None, "no eval sets are configured"
+        if not (place / "eval.json").is_file():
+            return None, f"no eval set for {base} yet"
+        try:
+            return evals.load(place, base), None
+        except evals.EvalSetError as exc:
+            return None, str(exc)
+
     @api.get("/evals")
     async def model_evals(model: str) -> dict:
-        """What is known of a base model's quants' quality (`evals.py`): every checkpoint its
-        eval set scored, with the catalogue quant it belongs to and that quant's family --
-        a choice by quality stays within one, since families serve too differently to fit
-        together -- or none, for a reference the catalogue does not carry (GGUF); and
-        whether it was scored at the commit its revision is now."""
+        """What is known of a base model's quants' quality (`evals.py`): every member its
+        eval set scored, with the catalogue quant it is and that quant's family -- a choice
+        by quality stays within one, since families serve too differently to fit together
+        -- or none, for a reference the catalogue does not carry (GGUF); and whether the
+        weights scored are still what its revision holds."""
         store = app.state.store
         base = store.get_entry(model) or store.find_entry("model", model)
         if base is None or base.kind != "model":
             raise HTTPException(404, f"no base model {model!r} in the catalogue")
-        root = str(store.settings()["evals_dir"] or "")
-        where = Path(root) / base.name.replace("/", "__") if root else None
-        if where is None or not where.is_dir():
-            return {"available": False, "model": base.name,
-                    "why": "no eval set" + (f" in {root}" if root else " directory is set")}
-        found = evals.load(where, base.name)
+        found, why = await _evalset(base.name)
+        if found is None:
+            return {"available": False, "model": base.name, "why": why}
         quants = store.catalogue(kind="quant", parent=base.id)
 
         def quant_of(s: evals.Scored):
-            """The catalogue quant a checkpoint is: its repo -- names on the hub ignore case --
+            """The catalogue quant a member is: its repo -- names on the hub ignore case --
             and a revision its pattern matches. Several quants can share one repo."""
             for q in quants:
                 if (q.doc.get("repo") or "").lower() != s.repo.lower():
@@ -936,12 +966,29 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
             except engine_env.EngineEnvError:
                 families[q.id] = "unknown"
 
-        def out(s: evals.Scored) -> dict:
+        async def stale(s: evals.Scored) -> bool | None:
+            """Whether the weights scored have since been replaced: the revision's commit,
+            and if that moved, the last commit to touch its weights -- a branch that only
+            gained a README has not moved. A GGUF quant is its files on main."""
+            branch = "main" if s.engine == "llamacpp" else s.revision
+            now = commits.get(s.repo, {}).get(branch or "main")
+            if now is None or s.commit is None:
+                return None
+            if now == s.commit:
+                return False
+            try:
+                got = await templates.run({"op": "weights_commit", "repo": s.repo,
+                                           "revision": branch, "files": list(s.files)},
+                                          DEFAULT_LAUNCHER, timeout=60.0)
+            except engine_env.EngineEnvError:
+                return None
+            return None if got["commit"] is None else got["commit"] != s.weights_commit
+
+        async def out(s: evals.Scored) -> dict:
             q = quant_of(s)
-            now = commits.get(s.repo, {}).get(s.revision) if s.revision else None
             return {
                 "label": s.label, "repo": s.repo, "revision": s.revision, "commit": s.commit,
-                "group": s.group, "vram_gib": s.vram_gib,
+                "engine": s.engine, "vram_gib": s.vram_gib,
                 "kld": {use: s.kld(use) for use in evals.MIXES},
                 "retention": s.retention, "retention_interval": s.interval("retention"),
                 "confident_errors": s.confident_errors,
@@ -949,11 +996,12 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
                 "recall_n": s.recall_n,
                 "quant": {"id": q.id, "name": q.name} if q else None,
                 "family": families.get(q.id) if q else None,
-                "stale": None if now is None or s.commit is None else now != s.commit,
+                "stale": await stale(s),
             }
-        return {"available": True, "model": base.name, "slices": list(found.slices),
+        return {"available": True, "model": base.name, "version": found.version,
+                "base_revision": found.base_revision, "slices": list(found.slices),
                 "mixes": evals.MIXES, "better": evals.BETTER,
-                "checkpoints": [out(s) for s in found.scored]}
+                "checkpoints": [await out(s) for s in found.scored]}
 
     @api.get("/revisions")
     async def revisions(model: str, quant: str) -> dict:
@@ -1132,6 +1180,9 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
     ui_routes(app)
     return app
 
+
+#: How long a fetched eval set is used before the repo is asked again.
+EVALS_TTL = 600.0
 
 #: Where the UI is built to (`frontend/vite.config.ts`), inside the package so it ships in
 #: the wheel and is served by this process, on this port.

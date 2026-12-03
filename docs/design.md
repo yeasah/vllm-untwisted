@@ -1860,17 +1860,24 @@ model-card ladder of bare rungs, which only a card cares about -- and a manifest
 each was scored at, so an eval of a revision since replaced reads as stale. Reference arms are
 scored as untwisted serves them (with the plugin's serving-time embedding quantization).
 
-*Step 1 built 2026-12-03* (`evals.py`; `GET /api/evals?model=`; `scripts/evalset_from_work.py`;
-setting `evals_dir`). An eval set is read from a directory per base model; each checkpoint is
-tied to the catalogue quant it is -- its repo, ignoring case as the hub does, and a revision its
-pattern matches, since several quants share a repo -- with that quant's family from its own
-config, or to none, a reference the catalogue does not carry (GGUF). Staleness compares the
-commit scored with the one its branch points at now. The converter makes an eval set from the
-plugin's `work/<job>/main` until sets are published: the card's own rungs relabelled as
-references to the repo they went to, commits from the qbench arms' sources. On Qwen3.8-27B: 35
-checkpoints, all with commits -- yeasah's 6, turboderp's plain, SCP and SC ladders under their
-own quants, FP8 in its family, 5 GGUF references. Next: the rule in requirements and the fit
-across a family's candidates; then the guide's modes and charts.
+*Step 1 built 2026-12-03* (`evals.py`; `GET /api/evals?model=`; settings `evals_repo`,
+`evals_dir`). Eval sets are published as `yeasah/exl3-evals` (the plugin's docs/evalset.md): a
+directory per base model, `<org>/<model>/`, with `eval.json` (the set's structure version --
+one this does not know is refused, not misread -- and its base commit), `members.json` (each
+member's repo, revision, commit, the last commit touching its weights, engine, sizes) and
+qbench's rows; an `index.json` at the root. A set carries no slice weights: combining them for
+a use is the reader's decision. The manager fetches a model's JSON files, never its traces,
+and uses them for ten minutes; a local tree laid out the same stands in for one being
+developed. Each member is tied to the catalogue quant it is -- its repo, ignoring case as the
+hub does, and a revision its pattern matches, since several quants share a repo -- with that
+quant's family from its own config, or to none, a reference the catalogue does not carry
+(GGUF). **Stale means the weights moved**: a revision whose commit has moved is checked for the
+last commit touching its weights (a GGUF quant's own files on main), so a branch that only
+gained a README is not. Size is the cards' axis, the language model without embedding, encoder
+or MTP head -- for yeasah's 4.00bpw Qwen3.8-27B, 12.28 GiB, as the facts make it from headers.
+First read, Qwen3.8-27B: 35 members (43 less 8 uncalibrated baselines), every one tied, none
+stale, in about two seconds. Next: the rule in requirements and the fit across a family's
+candidates; then the guide's modes and charts.
 
 ## Most of tier 0 already exists
 
