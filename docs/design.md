@@ -651,6 +651,20 @@ separate node server in the container -- and the dev loop is HMR against a runni
 manager. Neither is a large decision, but both are the difference between UI work being
 pleasant and being miserable, and the first one shapes the container.
 
+*Built 2026-12-02* (`frontend/`; `api/app.py`, `ui_routes`): React + TypeScript + Vite,
+built into the package (`vllm_untwisted/ui/`, ignored by git, declared a wheel artifact) and
+served by the manager: files as they are, hashed assets cached for good, `index.html` for
+the UI's own routes -- registered last, and never for `/api` or `/v1`, which stay JSON 404s
+(the latter naming the router's port, for a client that has the wrong one). Unbuilt, `/`
+says how to build it. The UI's types are generated from the manager's OpenAPI schema
+(`scripts/openapi.py`, `npm run api`), so it is held to the CLI's contract -- which at once
+found two places the contract said less than it did (an engine's id optional, its trial
+flag missing). Views fetch once and keep up from one shared event-stream connection that
+reconnects with backoff. `npm run dev` is Vite with hot reload, `/api` and the stream passed
+through to a running manager; `npm test` renders views under jsdom with fetch and the
+stream stubbed. First views: engines, live; intents with their bounds, and each fit's
+grid, staleness and compromises. Node.js is a build-time dependency only.
+
 ## The container is not the boundary, and in development it is not there at all
 
 The manager will not be containerized during development -- doing so for every edit is

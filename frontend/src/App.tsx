@@ -1,0 +1,48 @@
+// The shell: a view per hash route, and the stream's state, since every view depends on it.
+import { useEffect, useState } from "react";
+import { useConnected } from "./api/events";
+import { Engines } from "./views/Engines";
+import { Intents } from "./views/Intents";
+
+const VIEWS = {
+  engines: { title: "Engines", view: Engines },
+  intents: { title: "Intents", view: Intents },
+} as const;
+type ViewName = keyof typeof VIEWS;
+
+function current(): ViewName {
+  const name = window.location.hash.replace(/^#\/?/, "").split("/")[0];
+  return name in VIEWS ? (name as ViewName) : "engines";
+}
+
+export function App() {
+  const [view, setView] = useState<ViewName>(current);
+  const connected = useConnected();
+  useEffect(() => {
+    const onHash = () => setView(current());
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+  const View = VIEWS[view].view;
+  return (
+    <div className="shell">
+      <header>
+        <span className="brand">untwisted</span>
+        <nav>
+          {(Object.keys(VIEWS) as ViewName[]).map((name) => (
+            <a key={name} href={`#/${name}`} className={name === view ? "active" : ""}>
+              {VIEWS[name].title}
+            </a>
+          ))}
+        </nav>
+        <span className={connected ? "live up" : "live down"}
+              title={connected ? "following the manager's events" : "reconnecting"}>
+          {connected ? "live" : "offline"}
+        </span>
+      </header>
+      <main>
+        <View />
+      </main>
+    </div>
+  );
+}

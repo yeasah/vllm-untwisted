@@ -2,3 +2,6 @@ __pycache__/
 *.pyc
 .venv/
 .pytest_cache/
+frontend/node_modules/
+# The built UI: made by `npm run build` in frontend/, shipped in the wheel (pyproject.toml).
+vllm_untwisted/ui/

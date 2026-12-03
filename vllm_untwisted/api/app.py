@@ -25,7 +25,7 @@ from pathlib import Path
 
 import yaml
 from fastapi import APIRouter, FastAPI, HTTPException
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 
 from vllm_untwisted.api.events import CLOSED, EventBus
 from vllm_untwisted import engine_env, facts, fit, render, templates
@@ -861,7 +861,44 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
         return {"status": "ok"}
 
     app.include_router(api)
+    ui_routes(app)
     return app
+
+
+#: Where the UI is built to (`frontend/vite.config.ts`), inside the package so it ships in
+#: the wheel and is served by this process, on this port.
+UI = Path(__file__).resolve().parent.parent / "ui"
+
+NOT_BUILT = """<!doctype html><meta charset="utf-8"><title>untwisted</title>
+<p>The UI is not built. In <code>frontend/</code>: <code>npm install && npm run build</code>,
+or <code>npm run dev</code> for a development server against this manager.
+The API is at <a href="/docs">/docs</a>.</p>"""
+
+
+def ui_routes(app: FastAPI, root: Path | None = None) -> None:
+    """The UI: its files as they are, and `index.html` for any other path, since its
+    routes are its own. Registered last, so nothing it answers can shadow the API -- and
+    an unknown path under `/api` is still the API's 404, not a page."""
+    root = (root or UI).resolve()
+
+    @app.get("/{path:path}", include_in_schema=False)
+    def ui(path: str):
+        if path == "api" or path.startswith("api/"):
+            raise HTTPException(404, f"no endpoint /{path}")
+        if path == "v1" or path.startswith("v1/"):
+            # A client pointed at the management port: say where inference is.
+            raise HTTPException(404, "inference is served by the router, on its own port "
+                                "(untwisted serve --router-port)")
+        index = root / "index.html"
+        if not index.is_file():
+            return HTMLResponse(NOT_BUILT)
+        wanted = (root / path).resolve()
+        if path and wanted.is_file() and root in wanted.parents:
+            # Hashed bundle names change with their content: those can be kept for ever.
+            cache = ("public, max-age=31536000, immutable" if "assets" in wanted.parts
+                     else "no-cache")
+            return FileResponse(wanted, headers={"Cache-Control": cache})
+        return FileResponse(index, headers={"Cache-Control": "no-cache"})
 
 
 def _require(app: FastAPI, ref: str) -> ConfigEntry:
@@ -881,6 +918,7 @@ def _engine_out(engine: Engine) -> EngineOut:
         failure_kind=event["failure_kind"], failure_summary=event["failure_summary"],
         facts=event["facts"], reclaimed_shm=event["reclaimed_shm"],
         in_flight=engine.in_flight, idle_seconds=round(engine.idle_for(), 1),
+        trial=engine.trial,
     )
 
 

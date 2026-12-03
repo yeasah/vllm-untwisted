@@ -23,6 +23,8 @@ dev = ["pytest>=8", "pytest-asyncio>=0.23"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["vllm_untwisted"]
+# Built, so ignored by git, and shipped all the same.
+artifacts = ["vllm_untwisted/ui/**"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

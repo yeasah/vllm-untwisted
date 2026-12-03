@@ -138,6 +138,10 @@ Slot it early. A CLI can carry the load for a while, but the point at which it s
 being worth expressing that way arrives sooner than the frontend can be stood up from
 nothing. See [docs/design.md](docs/design.md).
 
+Exists (2026-12-02): React + TS + Vite in `frontend/`, served by the manager, types from
+the OpenAPI schema, a shared event-stream client, the dev loop, jsdom render tests, and
+engine and intent views. What remains: the image's Node build stage, and the guider.
+
 ## `auto-context` -- make concurrency an input to sizing, not an afterthought
 
 `--max-model-len auto:N` -- the largest context that leaves room for `N` concurrent

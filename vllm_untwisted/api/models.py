@@ -98,10 +98,8 @@ class StartIn(BaseModel):
 
 
 class EngineOut(BaseModel):
-    #: This engine's id. Present with one engine so that clients are written against a
-    #: keyed thing from the start -- the point of foreclosing nothing about multi-engine
-    #: is lost if the identifier stops at the boundary.
-    id: str | None = None
+    #: This engine's id, which is its run's.
+    id: str
     state: str
     config: str | None = None
     config_id: str | None = None
@@ -117,6 +115,8 @@ class EngineOut(BaseModel):
     intent: str | None = None
     in_flight: int = 0
     idle_seconds: float = 0.0
+    #: Started by a fit to be measured: no request reaches it.
+    trial: bool = False
 
 
 class SlotIn(BaseModel):
