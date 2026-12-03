@@ -1,0 +1,40 @@
+# vllm-untwisted on one box: every GPU, the host's Hugging Face cache, a volume for the store
+# and one for the compile caches.
+#
+#   docker compose -f docker/compose.yml up
+#
+# The management port has no authentication yet, so it is published on loopback only; the
+# router's port is the one clients use. Router API keys are not built yet either
+# (TODO: media-fetch, and the router's keys) -- publish it beyond the box with that in mind.
+services:
+  untwisted:
+    image: vllm-untwisted:latest
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    ports:
+      - "127.0.0.1:${MANAGER_PORT:-8080}:8080"
+      - "${ROUTER_PORT:-8020}:8020"
+    environment:
+      - HF_TOKEN=${HF_TOKEN:-}
+    volumes:
+      - untwisted-data:/data
+      - ${HF_HOME:-~/.cache/huggingface}:/root/.cache/huggingface
+      - untwisted-cache:/root/.cache
+    # vLLM's workers share memory beyond Docker's 64 MiB default /dev/shm.
+    ipc: host
+    # Engines run in sessions of their own; an init reaps what they leave as PID 1 would not.
+    init: true
+    # A stop stops every engine politely first (untwisted's own grace, then theirs).
+    stop_grace_period: 60s
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+volumes:
+  untwisted-data:
+  untwisted-cache:

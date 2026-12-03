@@ -140,7 +140,8 @@ nothing. See [docs/design.md](docs/design.md).
 
 Exists (2026-12-02): React + TS + Vite in `frontend/`, served by the manager, types from
 the OpenAPI schema, a shared event-stream client, the dev loop, jsdom render tests, and
-engine and intent views. What remains: the image's Node build stage, and the guider.
+engine and intent views. The image builds the UI in a Node stage (`docker/`). What
+remains: the guider.
 
 ## `auto-context` -- make concurrency an input to sizing, not an afterthought
 
@@ -523,5 +524,11 @@ build's lock.
 
 The base image records the commits it was built from in
 `/usr/local/share/vllm-exl3-serve/manifest.json`, which the run fingerprint reads. Podman
-and CDI are the tested path; there is no docker on the development box. See
-[docs/design.md](docs/design.md).
+and CDI are the tested path. See [docs/design.md](docs/design.md).
+
+Exists (2026-12-02, `docker/`): built on the plugin's serve image by tag (`BASE`), the UI
+in a Node stage, the manager in `/opt/untwisted`, the sweep at container start, a compose
+file; run with podman on the plugin's 0.12 image, a request through the router answered.
+Every compiler cache moved onto the cache volume -- the CUDA driver's JIT cache above all --
+took a warm start from 191 s to 17 s. What remains: pinning the base by digest, and a base
+that carries the plugin's screening tools (0.12 predates them, so it cannot fit).

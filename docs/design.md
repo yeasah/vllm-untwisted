@@ -665,6 +665,20 @@ through to a running manager; `npm test` renders views under jsdom with fetch an
 stream stubbed. First views: engines, live; intents with their bounds, and each fit's
 grid, staleness and compromises. Node.js is a build-time dependency only.
 
+**The image** (`docker/`, 2026-12-02) puts the manager, router and UI on the plugin's serve
+image, the manager in its own venv beside the engine's. Run with podman, it showed a cost no
+development run could: **every cache an engine fills has to be on the cache volume, and
+three are not by default** -- Triton's (`~/.triton`), torch inductor's
+(`/tmp/torchinductor_*`), and the CUDA driver's JIT cache (`~/.nv/ComputeCache`), which turns
+kernels shipped only as PTX into this card's code at load. Without the last, FlashInfer's
+autotuning and the FULL CUDA graph capture took a minute on every container start of a 1B
+model, where the host -- whose driver cache had filled its 1 GiB default over months --
+took a second. Moved: 143 s cold, 17 s warm. The plugin's own serve image has the same gap.
+And setting those locations meant saying which of an environment's variables it intends
+engines to have, since untwisted drops ambient tuning variables (`engine/runtime.py`) --
+which had also been dropping the plugin image's `VLLM_WSL2_ENABLE_PIN_MEMORY`.
+`UNTWISTED_ENGINE_ENV` names them: declared, not ambient.
+
 ## The container is not the boundary, and in development it is not there at all
 
 The manager will not be containerized during development -- doing so for every edit is

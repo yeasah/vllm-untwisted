@@ -168,11 +168,18 @@ class SubprocessHandle:
 #: `VLLM_DISABLE_COMPILE_CACHE=1` from the developer's shell and paid 50 s of
 #: compilation that the config it was reproducing does not pay -- the shell script being
 #: replaced starts with `unset VLLM_DISABLE_COMPILE_CACHE` for exactly this reason.
-#: In the shipped image the base set is controlled and this filter should find nothing;
-#: on a development box it is the difference between a measurement and a coincidence.
+#: On a development box it is the difference between a measurement and a coincidence.
+#:
+#: An environment that means its settings -- the image, which sets `VLLM_WSL2_ENABLE_PIN_
+#: MEMORY` for WSL2 and puts the compilers' caches on the cache volume -- names them in
+#: `UNTWISTED_ENGINE_ENV`, and those pass: declared, not ambient.
 TUNING_PREFIXES = (
     "VLLM_", "EXL3_", "PYTORCH_", "TORCH_", "TRITON_", "CUDA_", "NCCL_", "TORCHINDUCTOR_",
 )
+
+
+#: Names, space- or comma-separated, that the environment means engines to have.
+DECLARED_ENV = "UNTWISTED_ENGINE_ENV"
 
 
 def declared_env(ambient: dict[str, str] | None = None) -> tuple[dict[str, str], list[str]]:
@@ -182,7 +189,8 @@ def declared_env(ambient: dict[str, str] | None = None) -> tuple[dict[str, str],
     its own kind of surprise -- the supervisor reports what it took away.
     """
     ambient = dict(ambient if ambient is not None else os.environ)
-    dropped = [k for k in ambient if k.startswith(TUNING_PREFIXES)]
+    declared = set((ambient.get(DECLARED_ENV) or "").replace(",", " ").split())
+    dropped = [k for k in ambient if k.startswith(TUNING_PREFIXES) and k not in declared]
     for k in dropped:
         del ambient[k]
     return ambient, sorted(dropped)

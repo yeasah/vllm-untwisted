@@ -1,0 +1,8 @@
+.git
+**/__pycache__
+**/*.pyc
+.venv
+.pytest_cache
+frontend/node_modules
+vllm_untwisted/ui
+tests
