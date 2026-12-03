@@ -35,11 +35,14 @@ interface Draft {
   offloadVision: boolean;
 }
 
+// Tools and reasoning on: they cost nothing, and most harnesses assume both (offered only
+// where the model has the parser). Four requests at once: next to nothing on its own, and
+// concurrency is half of what an appliance is for, whether or not someone thinks to ask.
 const FRESH: Draft = {
-  model: "", quant: "", revision: "", features: { tools: false, reasoning: false, vision: false },
+  model: "", quant: "", revision: "", features: { tools: true, reasoning: true, vision: false },
   offloadGib: 16, slot: "", surveyId: null, handle: "", name: "", pinned: null, offloadVision: true,
   bounds: {
-    at_least: { context: 32768, sequences: 1, kv_reserve: 1 },
+    at_least: { context: 32768, sequences: 4, kv_reserve: 1 },
     at_most: { slowdown: 0.1 }, exclude: {}, prefer: ["kv_precision"],
   },
 };

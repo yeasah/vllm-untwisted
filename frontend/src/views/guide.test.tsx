@@ -113,9 +113,9 @@ describe("guide", () => {
     const seqs = screen.getByText(/^Most requests at once/).closest("label")!.querySelector("input")!;
     fireEvent.change(seqs, { target: { value: "" } });
     expect(seqs.value).toBe("");                              // not snapped back mid-edit
-    fireEvent.change(seqs, { target: { value: "4" } });
+    fireEvent.change(seqs, { target: { value: "1" } });
     const reserve = screen.getByText(/^Of those, at full context/).closest("label")!.querySelector("input")!;
-    expect(reserve.disabled).toBe(false);                     // more than one sequence now
+    expect(reserve.disabled).toBe(true);                      // one request: one session
   });
 });
 
@@ -142,5 +142,23 @@ describe("guide, before and around a survey", () => {
     await waitFor(() => expect([...q.options].some((o) => o.value === "EXL3")).toBe(true));
     fireEvent.change(q, { target: { value: "EXL3" } });
     expect(await screen.findByText("tools")).toBeTruthy();   // a tool parser catalogued
+  });
+});
+
+describe("guide defaults", () => {
+  it("starts with tools, reasoning and four requests at once", async () => {
+    const { created } = setup({ toolParser: true });
+    await surveyed();
+    expect((screen.getByText("tools").querySelector("input") as HTMLInputElement).checked).toBe(true);
+    const seqs = screen.getByText(/^Most requests at once/).closest("label")!.querySelector("input")!;
+    expect(seqs.value).toBe("4");
+    fireEvent.change(screen.getByPlaceholderText("e.g. coder"), { target: { value: "coder" } });
+    fireEvent.click(screen.getByText("Create intent"));
+    await waitFor(() => expect(created.length).toBe(1));
+    const req = created[0].requirements as { features: { tools: boolean; reasoning: boolean };
+                                             at_least: { sequences: number } };
+    expect(req.features.tools).toBe(true);
+    expect(req.features.reasoning).toBe(false);               // no reasoning parser catalogued
+    expect(req.at_least.sequences).toBe(4);
   });
 });
