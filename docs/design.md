@@ -1879,6 +1879,58 @@ First read, Qwen3.8-27B: 35 members (43 less 8 uncalibrated baselines), every on
 stale, in about two seconds. Next: the rule in requirements and the fit across a family's
 candidates; then the guide's modes and charts.
 
+## The guider as panes
+
+Recorded 2026-12-03, from the user: the guide's one page becomes **tabbed panes**, each on one
+topic with its defaults and an explanation, navigated in order (next / previous) or directly.
+What each pane is, and what it needs underneath:
+
+- **Model.** A list on the left -- eventually searchable and filterable -- with modality icons
+  and an estimated minimum VRAM; the selected model's details on the right: parameters (total,
+  active), modalities, the minimum VRAM estimate, and its model card. *Needs*: a minimum VRAM
+  per catalogue model -- its smallest quant's weights on the GPU plus a modest KV, from eval-set
+  sizes where a set exists and header facts otherwise, computed lazily and kept; and the card
+  shown as its README rendered here, since the hub's pages refuse to be framed -- with a link
+  out.
+- **Use.** What a person knows first: agentic or conversational (the KLD mix, and perhaps
+  other weightings later), the modalities and features they need from those the model has
+  (reasoning, tools, vision), the context they need at least. Defaults: everything the model
+  supports, 32K, and agentic if the model's publisher positions it so. *Needs*: that
+  positioning recorded somewhere. It is a fact about the model, published but not parseable --
+  what the catalogue is for -- so a catalogue field is a natural home; the eval set is another.
+- **Modes**, if the model has any: a checkable list with descriptions; a LoRA mode shows its
+  rank, and if any are chosen, a summary of the largest rank and what it costs. *Needs*: ranks
+  read ahead (adapter configs, a small fetch), and an estimate of LoRA memory -- max LoRAs times
+  rank times the targeted projections -- to show before a fit measures it.
+- **Quality.** What is known, simply put -- "the available quants keep 81-97% of facts" with
+  evals, "1.5 to 6.0 bpw" without -- with a way into the full picture: explorable charts and the
+  technical account, as the model cards present them. Then the preference: which metric matters
+  most (KLD, retention, confident errors, or bits), what choosing it means, and a threshold --
+  "about as good as or better than" a non-EXL3 reference (FP8, a GGUF), or "around this value or
+  better" from a bucketed list. Defaults: no threshold; KLD to rank by if there are evals, bits
+  if not. *Needs*: the quant rule (`TODO: fit-priorities`, step 5) and the fit across a family's
+  candidates.
+- **Concurrency.** Two or three items, each with what it is, what it costs, and what happens
+  past it (requests wait, the first token comes later, throughput falls): requests at once
+  (default 4), the KV reserve (default 1), and -- only when a LoRA mode is chosen, naming those
+  modes -- LoRAs in one batch (default 1). *Needs*: `max_loras` as the intent's floor (step 4),
+  with LoRA staleness at rank x `max_loras`.
+- **Performance.** With an MoE: host RAM for the expert cache, and how much slower than resident
+  decode may be. Perhaps prefill chunking, and draft models where the catalogue names one --
+  neither rendered yet.
+- **Advanced.** KV types ruled out, what may or must not be offloaded (the vision tower, the
+  token embedding), and the like.
+- **Explore.** The survey, and the priorities as a short reorderable list -- quality,
+  performance, context, KV precision, concurrency -- each saying what it means as set: quality
+  names its metric, a dimension with a threshold says it ("more than 32K"). The survey runs
+  here, so priorities can be changed with results in hand; a fit's suggestion takes the person to
+  the pane holding the bound it would change, or makes the change itself. *Needs*: concurrency
+  as a priority means predicting what more sequences cost, which nothing does yet.
+
+The draft the guide keeps is already the whole intent, so panes change how it is edited, not what
+is kept. Built in the order the backend allows: the quant rule and fit across candidates first
+(the Quality pane binds to them), then the panes over what exists, then each pane's new needs.
+
 ## Most of tier 0 already exists
 
 `vllm-exl3-plugin/tools/` holds four tools written to one philosophy -- screen

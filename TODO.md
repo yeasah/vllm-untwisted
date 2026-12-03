@@ -446,6 +446,18 @@ figure, measured per cache mount, is the evidence for the mount decision; extern
 sampled over time is the evidence for a desktop box's slot budgets. See
 [docs/design.md](docs/design.md) ("The guider, begun").
 
+## `guider-panes` -- The guide as a sequence of topic panes
+
+The one-page guide becomes tabbed panes -- model, use, modes, quality, concurrency,
+performance, advanced, explore -- each with defaults and an explanation, navigable in order or
+directly. Unblocks a guide a person new to all this can follow.
+
+**Candidate approach:** as "The guider as panes" in [docs/design.md](docs/design.md), built in
+the order the backend allows: the quant rule and fit across candidates (`fit-priorities`, step
+5) first, then the panes over what exists, then each pane's needs -- minimum VRAM per model,
+the model card's README, the publisher's positioning, LoRA ranks and their cost, `max_loras`
+as a floor, concurrency as a priority.
+
 ## `fit-certify` -- Prove a config survives a full-context session
 
 A config that starts is not a config that serves. Certification means a run at
