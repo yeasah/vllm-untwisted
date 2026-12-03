@@ -404,7 +404,8 @@ stale versus improvable judged against what a fit kept. Step 2 exists (same day)
 predicted from one measured start, chosen by priority with bands, confirmed by starting,
 and a survey mode that returns it. Step 3 exists (same day): each bound's least compromise
 when nothing fits. What remains: the three concurrency floors (with what sequences cost,
-so they can be compromised on too), and scored quant lists.
+so they can be compromised on too), and choosing a quant by rule -- bit rate, or evals
+(docs/design.md, "Choosing a quant by quality"; step 1, reading eval sets, exists).
 
 
 **Candidate approach:** explicit only, in the background with progress on the event stream

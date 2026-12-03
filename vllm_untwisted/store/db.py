@@ -332,6 +332,9 @@ SETTINGS_DEFAULTS: dict[str, object] = {
     "on_demand": True,
     "switch_idle_minutes": 5.0,
     "idle_release_minutes": 30.0,
+    # Where eval sets are read from: a directory holding one per base model, named for it
+    # with "/" as "__" (evals.py). Empty for none.
+    "evals_dir": "",
 }
 
 

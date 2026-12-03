@@ -1826,6 +1826,52 @@ savvy one may notice an input that reads wrong. Host RAM itself stays unbudgeted
 host-resources`. Gemma's recommendations are known to need its system knowledge (`TODO:
 system-knowledge`) and mostly will not run without it.
 
+## Choosing a quant by quality
+
+Recorded 2026-12-03. The guide's "what" starts with a base model, always; past that, a quant
+can be chosen three ways, and the last two make the quant a **rule** the fit resolves rather
+than a fixed choice:
+
+- **exactly**: a quant and a revision, as now;
+- **by bit rate**: a quant and a floor -- "4bpw or better" is a meaningful enough intent when
+  nothing better is known;
+- **by evals**: a use case, limits on the metrics that matter -- an absolute threshold, picked
+  off a chart of what exists, or "no worse than" a reference (FP8, Q4_K_M) -- and which metric
+  is "quality" in the priority order.
+
+**Within one family.** Candidates of one rule share a family -- EXL3, FP8, ... -- not because
+comparing families is wrong but because they serve too differently to fit together: one has
+an expert cache and a disk tier, the other neither, and one measured start cannot predict the
+other.
+
+**The metrics**, as the model cards compute them: **scored KLD** -- KLD in excess of each
+slice's noise floor, weighted across slices -- **fact retention** and the **confident error
+rate**. The cards weight KLD one way per model, by whether its publisher positions it for agent
+work; here the person says what they use it for, **chat** (real user prompts 0.8, agent
+sessions 0.2: qbench's defaults) or **agentic** (0.3, 0.7). Bands for ties, to start: KLD
+within 10% relative, retention and confident errors within their 95% interval. The numbers do
+not always rise with bits -- turboderp's 3.50bpw Qwen3.8-27B keeps fewer facts than its
+3.00bpw (0.852 against 0.899) -- which is the case for a rule by evals beside one by bits.
+
+**Eval sets**, kept apart from the catalogue and published apart from the application, so they
+can be kept current without a release: one per base model, qbench's own output (`qb_<slice>.json`),
+every checkpoint scored and labelled for where it came from, `ref:<repo>@<revision>` -- no
+model-card ladder of bare rungs, which only a card cares about -- and a manifest of the commit
+each was scored at, so an eval of a revision since replaced reads as stale. Reference arms are
+scored as untwisted serves them (with the plugin's serving-time embedding quantization).
+
+*Step 1 built 2026-12-03* (`evals.py`; `GET /api/evals?model=`; `scripts/evalset_from_work.py`;
+setting `evals_dir`). An eval set is read from a directory per base model; each checkpoint is
+tied to the catalogue quant it is -- its repo, ignoring case as the hub does, and a revision its
+pattern matches, since several quants share a repo -- with that quant's family from its own
+config, or to none, a reference the catalogue does not carry (GGUF). Staleness compares the
+commit scored with the one its branch points at now. The converter makes an eval set from the
+plugin's `work/<job>/main` until sets are published: the card's own rungs relabelled as
+references to the repo they went to, commits from the qbench arms' sources. On Qwen3.8-27B: 35
+checkpoints, all with commits -- yeasah's 6, turboderp's plain, SCP and SC ladders under their
+own quants, FP8 in its family, 5 GGUF references. Next: the rule in requirements and the fit
+across a family's candidates; then the guide's modes and charts.
+
 ## Most of tier 0 already exists
 
 `vllm-exl3-plugin/tools/` holds four tools written to one philosophy -- screen

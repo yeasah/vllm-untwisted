@@ -99,7 +99,9 @@ def branches(request: dict) -> dict:
         refs = list_repo_refs(request["repo"])
     except Exception as exc:
         raise SystemExit(f"cannot list {request['repo']}'s branches: {exc}") from exc
-    return {"branches": sorted(b.name for b in refs.branches)}
+    return {"branches": sorted(b.name for b in refs.branches),
+            # What each branch is now: an eval of an earlier commit reads as stale.
+            "commits": {b.name: b.target_commit for b in refs.branches}}
 
 
 def size(request: dict) -> dict:

@@ -28,7 +28,7 @@ from fastapi import APIRouter, FastAPI, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 
 from vllm_untwisted.api.events import CLOSED, EventBus
-from vllm_untwisted import choose, engine_env, facts, fit, render, templates
+from vllm_untwisted import choose, engine_env, evals, facts, fit, render, templates
 from vllm_untwisted.store import Intent, ids
 from vllm_untwisted.adapters import hub_cache, snapshot
 from vllm_untwisted import fingerprint as fp
@@ -884,6 +884,76 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
                         "points": f.doc.get("points", []),
                         "compromises": f.doc.get("compromises", [])})
         return out
+
+    @api.get("/evals")
+    async def model_evals(model: str) -> dict:
+        """What is known of a base model's quants' quality (`evals.py`): every checkpoint its
+        eval set scored, with the catalogue quant it belongs to and that quant's family --
+        a choice by quality stays within one, since families serve too differently to fit
+        together -- or none, for a reference the catalogue does not carry (GGUF); and
+        whether it was scored at the commit its revision is now."""
+        store = app.state.store
+        base = store.get_entry(model) or store.find_entry("model", model)
+        if base is None or base.kind != "model":
+            raise HTTPException(404, f"no base model {model!r} in the catalogue")
+        root = str(store.settings()["evals_dir"] or "")
+        where = Path(root) / base.name.replace("/", "__") if root else None
+        if where is None or not where.is_dir():
+            return {"available": False, "model": base.name,
+                    "why": "no eval set" + (f" in {root}" if root else " directory is set")}
+        found = evals.load(where, base.name)
+        quants = store.catalogue(kind="quant", parent=base.id)
+
+        def quant_of(s: evals.Scored):
+            """The catalogue quant a checkpoint is: its repo -- names on the hub ignore case --
+            and a revision its pattern matches. Several quants can share one repo."""
+            for q in quants:
+                if (q.doc.get("repo") or "").lower() != s.repo.lower():
+                    continue
+                pattern = q.doc.get("revisions")
+                if (pattern is None and s.revision in (None, "main")) or (
+                        pattern is not None and s.revision and re.fullmatch(pattern, s.revision)):
+                    return q
+            return None
+
+        families, commits = {}, {}
+        for repo in {s.repo for s in found.scored}:
+            try:
+                listed = await templates.run({"op": "branches", "repo": repo}, DEFAULT_LAUNCHER,
+                                             timeout=60.0)
+                commits[repo] = listed.get("commits", {})
+            except engine_env.EngineEnvError:
+                commits[repo] = {}
+        for q in quants:
+            first = next((s for s in found.scored if quant_of(s) is q), None)
+            if first is None:
+                continue
+            try:
+                f = await facts.gather(store, first.repo, first.revision or "main",
+                                       DEFAULT_LAUNCHER, (1,))
+                families[q.id] = ((f["config"].get("quantization_config") or {})
+                                  .get("quant_method") or "unknown")
+            except engine_env.EngineEnvError:
+                families[q.id] = "unknown"
+
+        def out(s: evals.Scored) -> dict:
+            q = quant_of(s)
+            now = commits.get(s.repo, {}).get(s.revision) if s.revision else None
+            return {
+                "label": s.label, "repo": s.repo, "revision": s.revision, "commit": s.commit,
+                "group": s.group, "vram_gib": s.vram_gib,
+                "kld": {use: s.kld(use) for use in evals.MIXES},
+                "retention": s.retention, "retention_interval": s.interval("retention"),
+                "confident_errors": s.confident_errors,
+                "confident_errors_interval": s.interval("confident_errors"),
+                "recall_n": s.recall_n,
+                "quant": {"id": q.id, "name": q.name} if q else None,
+                "family": families.get(q.id) if q else None,
+                "stale": None if now is None or s.commit is None else now != s.commit,
+            }
+        return {"available": True, "model": base.name, "slices": list(found.slices),
+                "mixes": evals.MIXES, "better": evals.BETTER,
+                "checkpoints": [out(s) for s in found.scored]}
 
     @api.get("/revisions")
     async def revisions(model: str, quant: str) -> dict:
