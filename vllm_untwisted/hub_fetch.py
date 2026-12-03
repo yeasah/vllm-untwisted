@@ -10,6 +10,8 @@ where the thing is and the revision it was read at, which is what callers pin.
 
     python -I hub_fetch.py '{"op": "template", "type": "hf_repo", "repo": ..., ...}'
     python -I hub_fetch.py '{"op": "adapter", "repo": ..., "path": ..., "revision": ...}'
+    python -I hub_fetch.py '{"op": "size", "repo": ..., "revision": ...}'
+    python -I hub_fetch.py '{"op": "snapshot", "repo": ..., "revision": ...}'
 """
 
 from __future__ import annotations
@@ -100,6 +102,30 @@ def branches(request: dict) -> dict:
     return {"branches": sorted(b.name for b in refs.branches)}
 
 
+def size(request: dict) -> dict:
+    """What a revision's files come to, as the hub lists them: what a download is out of."""
+    from huggingface_hub import HfApi
+
+    try:
+        info = HfApi().model_info(request["repo"], revision=request.get("revision"),
+                                  files_metadata=True)
+    except Exception as exc:
+        raise SystemExit(f"cannot read {request['repo']}@{request.get('revision')}: {exc}") from exc
+    return {"bytes": sum(s.size or 0 for s in info.siblings or []), "commit": info.sha}
+
+
+def snapshot(request: dict) -> dict:
+    """Download a revision whole into the cache: what an engine serving it will read."""
+    from huggingface_hub import snapshot_download
+
+    try:
+        local = Path(snapshot_download(request["repo"], revision=request.get("revision")))
+    except Exception as exc:
+        raise SystemExit(f"cannot download {request['repo']}@{request.get('revision')}: "
+                         f"{exc}") from exc
+    return {"path": str(local), "revision": _commit(local, request.get("revision"))}
+
+
 def main(argv: list[str]) -> None:
     request = json.loads(argv[1])
     op = request.pop("op")
@@ -109,6 +135,10 @@ def main(argv: list[str]) -> None:
         out = adapter(request)
     elif op == "branches":
         out = branches(request)
+    elif op == "size":
+        out = size(request)
+    elif op == "snapshot":
+        out = snapshot(request)
     else:
         raise SystemExit(f"no operation {op!r}")
     json.dump(out, sys.stdout)

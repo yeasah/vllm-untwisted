@@ -227,6 +227,21 @@ def _at_reserve(base: Base, reserve: float) -> Base:
                    experts=replace(e, placement=placement, estimate=est, kv_gib=kv))
 
 
+#: Contexts a grid shows: enough to see the shape, few enough to read.
+COLUMNS = 10
+
+
+def columns(low: int, high: int, floor: int, n: int = COLUMNS) -> list[int]:
+    """`n` contexts from `low` to `high`, evenly spaced on a log scale and rounded to a KiB,
+    with the floor among them -- not the fixed steps a fit predicts at, which over a wide
+    range make a grid of near-identical columns."""
+    if high <= low:
+        return sorted({low, floor})
+    ratio = (high / low) ** (1 / (n - 1))
+    steps = {max(int(round(low * ratio**i / 1024)) * 1024, 1024) for i in range(n - 1)}
+    return sorted(steps | {high, floor})
+
+
 def evaluate(base: Base, *, floor: int, display_floor: int, max_context: int | None,
              max_slowdown: float, reserve: float, dtypes: Sequence[str],
              excluded: Sequence[str], failed: dict[str, str], prefer: Sequence[str]) -> dict:
@@ -236,7 +251,7 @@ def evaluate(base: Base, *, floor: int, display_floor: int, max_context: int | N
     measured base, so it can be asked again for every change a person makes."""
     at = _at_reserve(base, reserve)
     top = max(max_context or floor, floor)
-    steps = sorted(set(contexts(min(display_floor, floor), top)) | {floor})
+    steps = columns(min(display_floor, floor), top, floor)
     points = []
     for d in [*dtypes, *excluded, *failed]:
         for ctx in steps:

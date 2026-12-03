@@ -71,6 +71,8 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 export interface CatalogueModel {
   id: string;
   name: string;
+  tool_parser?: string;
+  reasoning_parser?: string;
   entries: { quant: { id: string; name: string; repo: string; revisions?: string }[] };
 }
 
@@ -151,6 +153,9 @@ export const api = {
   survey: (id: string) => call<Survey>("GET", `/api/surveys/${encodeURIComponent(id)}`),
   evaluate: (id: string, bounds: Bounds) =>
     call<Evaluation>("POST", `/api/surveys/${encodeURIComponent(id)}/evaluate`, bounds),
+  download: (repo: string, revision: string) =>
+    call<{ key: string; state: string; bytes: number; total: number | null }>(
+      "POST", "/api/downloads", { repo, revision }),
   cancelFit: () => call<{ cancelled: boolean }>("POST", "/api/fit/cancel"),
   createIntent: (body: { name: string; handle: string; model: string; requirements: Requirements }) =>
     call<Intent>("POST", "/api/intents", body),

@@ -298,3 +298,21 @@ async def test_settings_over_http(client):
     r = await client.patch("/api/settings", json={"idle_release_minutes": 10})
     assert r.json()["idle_release_minutes"] == 10
     assert (await client.patch("/api/settings", json={"on_demand": "x"})).status_code == 422
+
+
+async def test_a_stop_is_said_at_once_and_again_when_done(app):
+    """An engine takes seconds to go; `stopping` is published as it is asked, so a client
+    has something to show in the meantime."""
+    from vllm_untwisted.api.serve import running_server
+
+    async with running_server(app) as url, httpx.AsyncClient(base_url=url) as client:
+        await client.post("/api/configs", json=fake_config())
+        data = await start_and_settle(client)
+        async with app.state.events.subscribe() as queue:
+            await client.post(f"/api/engines/{data['id']}/stop")
+            states = []
+            while not queue.empty():
+                e = queue.get_nowait()
+                if e.type == "engine.state":
+                    states.append(e.data["state"])
+    assert states == ["stopping", "stopped"]

@@ -30,7 +30,7 @@ from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from vllm_untwisted.api.events import CLOSED, EventBus
 from vllm_untwisted import choose, engine_env, facts, fit, render, templates
 from vllm_untwisted.store import Intent, ids
-from vllm_untwisted.adapters import snapshot
+from vllm_untwisted.adapters import hub_cache, snapshot
 from vllm_untwisted import fingerprint as fp
 from vllm_untwisted.catalogue import load_shipped
 from vllm_untwisted.engine.config import DEFAULT_LAUNCHER
@@ -48,6 +48,7 @@ from vllm_untwisted.api.models import (
     SlotIn,
     SlotOut,
     RenameIn,
+    DownloadIn,
     EvaluateIn,
     FitIn,
     SurveyIn,
@@ -174,6 +175,9 @@ async def begin_shutdown(app: FastAPI) -> None:
     app.state.shutting_down = True
     # A fit first: it would otherwise start its next candidate as the last one stops.
     await cancel_fit(app)
+    for job in app.state.downloads.values():
+        if job.get("task") is not None and not job["task"].done():
+            job["task"].cancel()
     await stop_engines(app)
     app.state.events.close()
 
@@ -253,6 +257,10 @@ async def stop_engines(app: FastAPI, engine_id: str | None = None, *,
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
     stopping = [e for e in manager.engines.values() if engine_id in (None, e.id)]
+    for engine in stopping:
+        # At once: an engine takes seconds to go, and a client should not be left guessing
+        # whether it was asked.
+        app.state.events.publish("engine.state", **engine_event(engine, state="stopping"))
     with contextlib.suppress(Exception):
         await manager.stop(engine_id)
     for engine in stopping:
@@ -279,6 +287,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
     app.state.fitting = None
     #: Surveys by id, with the base each measured: kept for the manager's life.
     app.state.surveys = {}
+    #: Downloads by repo@revision: in progress, and how each ended.
+    app.state.downloads = {}
     #: What a rendered configuration launches with. The same as any configuration's
     #: default; a seam for tests, which launch a stand-in.
     app.state.launcher = DEFAULT_LAUNCHER
@@ -748,6 +758,57 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
             bus.publish("survey.done", id=stand_in.id, state=survey["state"],
                         error=survey["error"])
 
+    # -- downloads: a revision fetched with its progress said ------------------------------
+
+    @api.post("/downloads", status_code=202)
+    async def start_download(body: DownloadIn) -> dict:
+        """Download a revision whole, publishing `download.progress` as it goes and
+        `download.done` at the end -- rather than leaving it to an engine's start, which says
+        nothing for minutes. Asking again while it runs is answered with the same one."""
+        key = f"{body.repo}@{body.revision}"
+        job = app.state.downloads.get(key)
+        if job is not None and job["state"] == "running":
+            return _download_out(job)
+        job = {"key": key, "repo": body.repo, "revision": body.revision, "state": "running",
+               "bytes": 0, "total": None, "error": None}
+        app.state.downloads[key] = job
+        job["task"] = asyncio.create_task(_download(job), name=f"download {key}")
+        return _download_out(job)
+
+    @api.get("/downloads")
+    def list_downloads() -> list[dict]:
+        return [_download_out(j) for j in app.state.downloads.values()]
+
+    async def _download(job: dict) -> None:
+        bus: EventBus = app.state.events
+        request = {"repo": job["repo"], "revision": job["revision"]}
+        blobs = hub_cache() / f"models--{job['repo'].replace('/', '--')}" / "blobs"
+        try:
+            size = await templates.run({"op": "size", **request}, DEFAULT_LAUNCHER,
+                                       timeout=120.0)
+            job["total"] = size["bytes"]
+            start = _tree_bytes(blobs)
+            fetching = asyncio.ensure_future(templates.run(
+                {"op": "snapshot", **request}, DEFAULT_LAUNCHER, timeout=24 * 3600.0))
+            while not fetching.done():
+                await asyncio.wait({fetching}, timeout=1.0)
+                # The blobs this download writes, as they grow -- of the whole revision,
+                # some of whose files may have been there already. Never backwards: a file
+                # renamed from .incomplete between listing and measuring is missed by
+                # that sample (seen on a real download).
+                job["bytes"] = max(job["bytes"],
+                                   min(_tree_bytes(blobs) - start, job["total"]))
+                bus.publish("download.progress", **_download_out(job))
+            await fetching
+            job.update(state="done", bytes=job["total"])
+        except asyncio.CancelledError:
+            job.update(state="cancelled")
+            raise
+        except Exception as exc:
+            job.update(state="failed", error=str(exc))
+        finally:
+            bus.publish("download.done", **_download_out(job))
+
     @api.get("/surveys/{sid}")
     def get_survey(sid: str) -> dict:
         survey = _survey_or_404(sid)
@@ -1024,6 +1085,21 @@ def ui_routes(app: FastAPI, root: Path | None = None) -> None:
                      else "no-cache")
             return FileResponse(wanted, headers={"Cache-Control": cache})
         return FileResponse(index, headers={"Cache-Control": "no-cache"})
+
+
+def _download_out(job: dict) -> dict:
+    return {k: job[k] for k in ("key", "repo", "revision", "state", "bytes", "total", "error")}
+
+
+def _tree_bytes(root: Path) -> int:
+    """Bytes under a directory, partly written files included."""
+    total = 0
+    with contextlib.suppress(OSError):
+        for p in root.rglob("*"):
+            with contextlib.suppress(OSError):
+                if p.is_file() and not p.is_symlink():
+                    total += p.stat().st_size
+    return total
 
 
 def _require(app: FastAPI, ref: str) -> ConfigEntry:

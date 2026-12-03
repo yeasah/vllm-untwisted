@@ -35,6 +35,11 @@ async def run(script: str, request: dict, launcher: Sequence[str],
         proc.kill()
         await proc.wait()
         raise EngineEnvError(f"no answer within {timeout:g}s") from None
+    except asyncio.CancelledError:
+        # A download someone gave up on, or a manager going: nothing outlives the asking.
+        proc.kill()
+        await asyncio.shield(proc.wait())
+        raise
     if proc.returncode != 0:
         lines = err.decode(errors="replace").strip().splitlines()
         raise EngineEnvError(lines[-1] if lines else f"exited {proc.returncode}")

@@ -238,6 +238,11 @@ class IntentOut(BaseModel):
     runs: list[dict] = Field(default_factory=list)
 
 
+class DownloadIn(BaseModel):
+    repo: str
+    revision: str = "main"
+
+
 class SurveyIn(BaseModel):
     """What a guider asks of a slot before there is an intent: a model, what it needs to
     start at all, and where."""

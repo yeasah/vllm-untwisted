@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, type Fit, type Intent } from "../api/client";
 import { useEvents } from "../api/events";
 import { PointGrid } from "../components/PointGrid";
+import { kvLabel } from "../names";
 
 interface Requirements {
   quant: string;
@@ -45,7 +46,7 @@ export function Intents() {
                 ×{req.at_least.sequences} (KV {req.at_least.kv_reserve}×) · at most{" "}
                 {pct(req.at_most.slowdown)} slower · prefer {req.prefer.join(" › ") || "nothing"}
                 {Object.values(req.exclude).flat().length > 0 &&
-                  ` · never ${Object.values(req.exclude).flat().join(", ")}`}
+                  ` · never ${Object.values(req.exclude).flat().map(kvLabel).join(", ")}`}
               </p>
             )}
             <p className="quiet">

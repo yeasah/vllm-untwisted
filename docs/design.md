@@ -1788,6 +1788,29 @@ with turboquant_4bit_nc KV" or "at least 100,352 context, with turboquant_4bit_n
 Surveys live as long as the manager. Not yet: modes (their LoRAs take memory) in a survey,
 editing an existing intent through the guider, and survey results kept beyond a restart.
 
+**After a first look** (same day), from the user's use of it:
+
+- **Revisions show their size** downloaded or not -- read from header metadata, a couple at a
+  time -- and one not downloaded is **downloaded with its progress shown** before the survey
+  (`POST /api/downloads`, `download.*` events), rather than left to an engine's start to fetch
+  in silence. Progress is the cache's blob directory growing, never backwards: a real
+  download showed a file renamed from `.incomplete` between listing and measuring, missed by
+  that sample.
+- **Only what the model can do is offered**: tools and reasoning when the catalogue names a
+  parser, vision when the checkpoint has a tower. Host RAM is for offloaded weights, the
+  vision tower first -- the plugin offloads it before experts, from the same budget.
+- **A cell of the grid can be chosen directly**, and becomes bounds that choose it: its
+  context as the floor, every other KV type ruled out, the bounds before kept to unpin to. So
+  an intent stays bounds and priorities, while saying exactly what someone picked.
+- **The guide keeps its draft** -- views stay mounted, and the draft survives a reload -- so a
+  survey started there is still the guide's after a look at the engines.
+- **The grid shows at most about ten contexts**, log-spaced across the range, where fixed
+  steps had made a wide one dozens of near-identical columns.
+- KV types are named for people (16-bit, 8-bit fp8, 4-bit nvfp4, 4-bit turboquant), "KV
+  reserve" is asked as "of those sequences, at full context together", numbers can be
+  cleared while typed, the handle comes first and the name is optional, and a stop is shown at
+  once (an `engine.state` of `stopping`, published as it is asked).
+
 ## Most of tier 0 already exists
 
 `vllm-exl3-plugin/tools/` holds four tools written to one philosophy -- screen

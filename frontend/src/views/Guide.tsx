@@ -2,103 +2,203 @@
 // priorities"). One survey -- a single measured start -- predicts everything the slot can do
 // with the model; every change to the bounds after that is arithmetic on the manager, so
 // the feasible zone and the choice follow the controls as they move. When nothing is
-// feasible, the compromises are offered as buttons that make them.
+// feasible, the compromises are offered as buttons that make them; a cell of the grid can
+// be chosen directly, and becomes bounds that choose it.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   api, type BoxSlot, type Bounds, type CatalogueModel, type Compromise, type Evaluation,
-  type FactsSummary, type Features, type Revisions, type Survey,
+  type FactsSummary, type Features, type Point, type Revisions, type Survey,
 } from "../api/client";
 import { useEvents } from "../api/events";
 import { PointGrid } from "../components/PointGrid";
+import { k, KV_DTYPES, kvLabel } from "../names";
 
-const KV_DTYPES = ["auto", "fp8", "nvfp4", "turboquant_4bit_nc"];
 const PRIORITIES = ["performance", "kv_precision", "context"] as const;
+const PRIORITY_LABELS: Record<string, string> = {
+  performance: "speed", kv_precision: "KV precision", context: "more context",
+};
 const CONTEXTS = [8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576];
+const DRAFT = "untwisted.guide";
 
-const k = (n: number) => (n >= 1024 * 1024 ? `${n / 1024 / 1024}M` : `${Math.round(n / 1024)}K`);
+interface Draft {
+  model: string;
+  quant: string;
+  revision: string;
+  features: Features;
+  offloadGib: number;
+  slot: string;
+  bounds: Bounds;
+  surveyId: string | null;
+  handle: string;
+  name: string;
+  pinned: { point: { kv_cache_dtype: string; context: number }; before: Bounds } | null;
+}
+
+const FRESH: Draft = {
+  model: "", quant: "", revision: "", features: { tools: false, reasoning: false, vision: false },
+  offloadGib: 16, slot: "", surveyId: null, handle: "", name: "", pinned: null,
+  bounds: {
+    at_least: { context: 32768, sequences: 1, kv_reserve: 1 },
+    at_most: { slowdown: 0.1 }, exclude: {}, prefer: ["kv_precision"],
+  },
+};
+
+/** The guide's draft, kept for the browser tab: a reload resumes it, survey and all. */
+function loadDraft(): Draft {
+  try {
+    const raw = sessionStorage.getItem(DRAFT);
+    return raw ? { ...FRESH, ...JSON.parse(raw) } : FRESH;
+  } catch {
+    return FRESH;
+  }
+}
 
 export function Guide() {
+  const [draft, setDraft] = useState<Draft>(loadDraft);
+  const update = (change: Partial<Draft>) => setDraft((d) => ({ ...d, ...change }));
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(DRAFT, JSON.stringify(draft));
+    } catch {
+      /* private window: the draft lasts as long as the page */
+    }
+  }, [draft]);
+  const { model, quant, revision, features, offloadGib, slot, bounds, handle, name, pinned } = draft;
+  const [error, setError] = useState<string | null>(null);
+
   // -- what ---------------------------------------------------------------------------
   const [catalogue, setCatalogue] = useState<CatalogueModel[]>([]);
-  const [model, setModel] = useState("");
-  const [quant, setQuant] = useState("");
-  const [revisions, setRevisions] = useState<Revisions | null>(null);
-  const [revision, setRevision] = useState("");
-  const [facts, setFacts] = useState<FactsSummary | null>(null);
-  const [features, setFeatures] = useState<Features>({ tools: false, reasoning: false, vision: false });
-  const [offloadGib, setOffloadGib] = useState(16);
-  // -- where --------------------------------------------------------------------------
   const [slots, setSlots] = useState<BoxSlot[]>([]);
-  const [slot, setSlot] = useState<string>("");
-  const [error, setError] = useState<string | null>(null);
+  const [revisions, setRevisions] = useState<Revisions | null>(null);
+  const [sizes, setSizes] = useState<Record<string, FactsSummary>>({});
+  const [facts, setFacts] = useState<FactsSummary | null>(null);
 
   useEffect(() => {
     api.catalogue().then(setCatalogue).catch((e) => setError(e.message));
     api.box().then((b) => {
       setSlots(b.slots);
-      setSlot((s) => s || b.slots[0]?.name || "");
+      setDraft((d) => ({ ...d, slot: d.slot || (b.slots[0]?.id ? b.slots[0].name : "") }));
     }).catch((e) => setError(e.message));
   }, []);
 
-  const quants = catalogue.find((m) => m.name === model)?.entries.quant ?? [];
-  useEffect(() => {
-    setRevisions(null);
-    setRevision("");
+  const entry = catalogue.find((m) => m.name === model);
+  const quants = entry?.entries.quant ?? [];
+
+  const loadRevisions = useCallback(() => {
     if (!model || !quant) return;
     api.revisions(model, quant).then((r) => {
       setRevisions(r);
-      setRevision(r.revisions.find((x) => x.cached)?.revision ?? r.revisions[0]?.revision ?? "");
+      setDraft((d) => ({
+        ...d,
+        revision: r.revisions.some((x) => x.revision === d.revision) ? d.revision
+          : r.revisions.find((x) => x.cached)?.revision ?? r.revisions[0]?.revision ?? "",
+      }));
+      // Every revision's size, from header metadata -- downloaded or not -- a couple at a
+      // time; the manager keeps what it reads.
+      setSizes({});
+      const queue = [...r.revisions];
+      const next = async (): Promise<void> => {
+        const item = queue.shift();
+        if (!item) return;
+        try {
+          const f = await api.facts(r.repo, item.revision);
+          setSizes((s) => ({ ...s, [item.revision]: f.summary }));
+        } catch {
+          /* a revision the hub will not describe: no size shown */
+        }
+        return next();
+      };
+      next();
+      next();
     }).catch((e) => setError(e.message));
   }, [model, quant]);
+  useEffect(() => {
+    setRevisions(null);
+    loadRevisions();
+  }, [loadRevisions]);
 
   useEffect(() => {
-    setFacts(null);
-    if (!revisions || !revision) return;
-    api.facts(revisions.repo, revision).then((f) => setFacts(f.summary))
-      .catch((e) => setError(e.message));
-  }, [revisions, revision]);
+    setFacts(revision ? sizes[revision] ?? null : null);
+  }, [revision, sizes]);
 
   const moe = !!facts?.experts;
+  const multimodal = (facts?.vision_gib ?? 0) > 0;
   const maxContext = facts?.max_position_embeddings ?? 131072;
-
-  // -- the bounds being explored --------------------------------------------------------
-  const [bounds, setBounds] = useState<Bounds>({
-    at_least: { context: 32768, sequences: 1, kv_reserve: 1 },
-    at_most: { slowdown: 0.1 },
-    exclude: {},
-    prefer: ["kv_precision"],
-  });
+  const cached = revisions?.revisions.find((r) => r.revision === revision)?.cached ?? false;
+  // What a model can do: parsers from the catalogue, a vision tower from the checkpoint.
+  const offered = {
+    tools: !!entry?.tool_parser, reasoning: !!entry?.reasoning_parser, vision: multimodal,
+  };
+  const wanted: Features = {
+    tools: features.tools && offered.tools, reasoning: features.reasoning && offered.reasoning,
+    vision: features.vision && offered.vision,
+  };
+  // The vision tower first -- the plugin offloads it before experts, from the same budget.
+  const families = [...(wanted.vision ? ["vision"] : []), ...(moe ? ["experts"] : [])];
 
   const requirements = () => ({
     quant, revision, ...bounds,
-    features: { ...features, max_pixels: null },
-    offload: moe && offloadGib > 0 ? { gib: offloadGib, families: ["experts"] }
-                                    : { gib: 0, families: [] },
+    features: { ...wanted, max_pixels: null },
+    offload: families.length && offloadGib > 0 ? { gib: offloadGib, families }
+                                               : { gib: 0, families: [] },
   });
 
-  // -- the survey -----------------------------------------------------------------------
+  // -- download, then survey -----------------------------------------------------------
+  const [download, setDownload] = useState<{ bytes: number; total: number | null } | null>(null);
+  const downloadKey = useRef<string | null>(null);
   const [survey, setSurvey] = useState<Survey | null>(null);
   const [progress, setProgress] = useState<string[]>([]);
-  const surveyId = useRef<string | null>(null);
+  const surveyId = useRef<string | null>(draft.surveyId);
+
+  useEffect(() => {
+    // A survey this tab started before a reload: still the manager's, so pick it up.
+    if (draft.surveyId) api.survey(draft.surveyId).then(setSurvey).catch(() => update({ surveyId: null }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const startSurvey = async () => {
     setError(null);
     setProgress([]);
-    setSurvey(null);
     setEvaluation(null);
     try {
-      const started = await api.startSurvey({ model, slot, requirements: requirements() });
+      const started = await api.startSurvey({ model, slot: slot || null, requirements: requirements() });
       surveyId.current = started.id;
-      setSurvey({ id: started.id, state: "running", model, slot: started.slot, error: null,
-                  attempts: [] });
+      update({ surveyId: started.id });
+      setSurvey({ id: started.id, state: "running", model, slot: started.slot, error: null, attempts: [] });
     } catch (e) {
       setError((e as Error).message);
     }
   };
 
+  const downloadThenSurvey = async () => {
+    if (!revisions) return;
+    setError(null);
+    try {
+      const job = await api.download(revisions.repo, revision);
+      downloadKey.current = job.key;
+      setDownload({ bytes: job.bytes, total: job.total });
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+  useEvents("download.", ({ type, data }) => {
+    if (data.key !== downloadKey.current) return;
+    setDownload({ bytes: Number(data.bytes), total: data.total == null ? null : Number(data.total) });
+    if (type === "download.done") {
+      downloadKey.current = null;
+      setDownload(null);
+      if (data.state === "done") {
+        loadRevisions();
+        startSurvey();
+      } else {
+        setError(`download ${data.state}${data.error ? `: ${data.error}` : ""}`);
+      }
+    }
+  });
+
   useEvents("fit.attempt", ({ data }) => {
     if (data.intent !== surveyId.current) return;
-    const what = `${data.kv_cache_dtype} at ${k(Number(data.context ?? bounds.at_least.context))}`;
+    const what = `${kvLabel(String(data.kv_cache_dtype))} at ${k(Number(data.context ?? bounds.at_least.context))}`;
     setProgress((p) => [...p, data.outcome === "starting" ? `${what}: starting`
                                                             : `${what}: ${data.outcome} -- ${data.detail}`]);
   });
@@ -109,20 +209,23 @@ export function Guide() {
 
   // -- evaluation, on every change once there is a survey ------------------------------
   const [evaluation, setEvaluation] = useState<Evaluation | null>(null);
-  const evaluate = useCallback((b: Bounds) => {
-    if (!survey || survey.state !== "done") return;
-    api.evaluate(survey.id, b).then(setEvaluation).catch((e) => setError(e.message));
-  }, [survey]);
+  const [note, setNote] = useState<string | null>(null);
   useEffect(() => {
-    const t = setTimeout(() => evaluate(bounds), 120);
+    if (!survey || survey.state !== "done") return;
+    const t = setTimeout(() => {
+      api.evaluate(survey.id, bounds).then(setEvaluation).catch((e) => setError(e.message));
+    }, 120);
     return () => clearTimeout(t);
-  }, [bounds, evaluate]);
+  }, [bounds, survey]);
 
-  const set = (change: (b: Bounds) => Bounds) => setBounds((b) => {
-    const next = change(structuredClone(b));
-    next.at_least.kv_reserve = Math.min(Math.max(next.at_least.kv_reserve, 1), next.at_least.sequences);
-    return next;
-  });
+  const set = (change: (b: Bounds) => Bounds) => {
+    setNote(null);
+    setDraft((d) => {
+      const next = change(structuredClone(d.bounds));
+      next.at_least.kv_reserve = Math.min(Math.max(next.at_least.kv_reserve, 1), next.at_least.sequences);
+      return { ...d, bounds: next };
+    });
+  };
 
   const apply = (c: Compromise) => set((b) => {
     if (c.bound === "slowdown") b.at_most.slowdown = Number(c.to);
@@ -134,15 +237,37 @@ export function Guide() {
     return b;
   });
 
+  /** Choose a cell directly: bounds that choose exactly it -- its context as the floor,
+   * every other KV type ruled out -- remembering the bounds before, to go back to. */
+  const pick = (p: Point) => {
+    const blocking = p.why && p.why !== "excluded" && !p.why.startsWith("below the");
+    if (blocking) {
+      setNote(`${kvLabel(p.kv_cache_dtype)} at ${k(p.context)} cannot be chosen: ${p.why}`);
+      return;
+    }
+    setNote(null);
+    setDraft((d) => ({
+      ...d,
+      pinned: { point: { kv_cache_dtype: p.kv_cache_dtype, context: p.context },
+                before: d.pinned?.before ?? d.bounds },
+      bounds: {
+        ...structuredClone(d.bounds),
+        at_least: { ...d.bounds.at_least, context: p.context },
+        exclude: { ...d.bounds.exclude,
+                   kv_cache_dtype: KV_DTYPES.filter((x) => x !== p.kv_cache_dtype) },
+      },
+    }));
+  };
+  const unpin = () => setDraft((d) => (d.pinned ? { ...d, bounds: d.pinned.before, pinned: null } : d));
+
   // -- keeping it as an intent -----------------------------------------------------------
-  const [name, setName] = useState("");
-  const [handle, setHandle] = useState("");
   const [saved, setSaved] = useState<string | null>(null);
   const save = async (andFit: boolean) => {
     setError(null);
     try {
-      const intent = await api.createIntent({ name, handle, model, requirements: requirements() });
-      setSaved(intent.name);
+      const intent = await api.createIntent({ name: name.trim() || handle, handle, model,
+                                             requirements: requirements() });
+      setSaved(intent.handle);
       if (andFit) await api.fit(intent.id, slot || null);
     } catch (e) {
       setError((e as Error).message);
@@ -150,35 +275,44 @@ export function Guide() {
   };
 
   const contextChoices = useMemo(
-    () => CONTEXTS.filter((c) => c <= maxContext).concat(
-      CONTEXTS.includes(maxContext) ? [] : [maxContext]),
+    () => CONTEXTS.filter((c) => c <= maxContext).concat(CONTEXTS.includes(maxContext) ? [] : [maxContext]),
     [maxContext]);
   const excluded = bounds.exclude.kv_cache_dtype ?? [];
+  const running = survey?.state === "running" || download !== null;
+  const reset = () => {
+    setDraft({ ...FRESH, slot });
+    setSurvey(null);
+    setEvaluation(null);
+    setProgress([]);
+    surveyId.current = null;
+  };
 
   return (
     <div className="guide">
       {error && <p className="error">{error}</p>}
 
       <section className="card">
-        <h2>1 · What</h2>
+        <h2>1 · What <button className="add" onClick={reset} title="start again">start again</button></h2>
         <div className="row">
           <label>Model
-            <select value={model} onChange={(e) => { setModel(e.target.value); setQuant(""); }}>
+            <select value={model} onChange={(e) => update({ model: e.target.value, quant: "", revision: "" })}>
               <option value="">choose…</option>
               {catalogue.map((m) => <option key={m.id}>{m.name}</option>)}
             </select>
           </label>
           <label>Quant
-            <select value={quant} onChange={(e) => setQuant(e.target.value)} disabled={!model}>
+            <select value={quant} onChange={(e) => update({ quant: e.target.value, revision: "" })} disabled={!model}>
               <option value="">choose…</option>
               {quants.map((q) => <option key={q.id}>{q.name}</option>)}
             </select>
           </label>
           <label>Revision
-            <select value={revision} onChange={(e) => setRevision(e.target.value)} disabled={!revisions}>
+            <select value={revision} onChange={(e) => update({ revision: e.target.value })} disabled={!revisions}>
               {revisions?.revisions.map((r) => (
                 <option key={r.revision} value={r.revision}>
-                  {r.revision}{r.cached ? "" : " (not downloaded)"}
+                  {r.revision}
+                  {sizes[r.revision] ? ` · ${sizes[r.revision].weights_gib} GiB` : ""}
+                  {r.cached ? "" : " · not downloaded"}
                 </option>
               ))}
             </select>
@@ -188,20 +322,26 @@ export function Guide() {
           <p className="quiet">
             {facts.architecture} · {facts.weights_gib} GiB of weights
             {facts.experts ? ` · MoE, ${facts.experts_per_token} of ${facts.experts} experts a token` : " · dense"}
+            {multimodal ? ` · vision tower ${facts.vision_gib} GiB` : ""}
             {facts.max_position_embeddings ? ` · up to ${k(facts.max_position_embeddings)} context` : ""}
           </p>
         )}
         <div className="row">
-          {(["tools", "reasoning", "vision"] as const).map((f) => (
+          {(["tools", "reasoning", "vision"] as const).filter((f) => offered[f]).map((f) => (
             <label key={f} className="check">
               <input type="checkbox" checked={features[f]}
-                     onChange={(e) => setFeatures({ ...features, [f]: e.target.checked })} /> {f}
+                     onChange={(e) => update({ features: { ...features, [f]: e.target.checked } })} /> {f}
             </label>
           ))}
-          {moe && (
-            <label>Host RAM for experts (GiB)
-              <input type="number" min={0} value={offloadGib}
-                     onChange={(e) => setOffloadGib(Number(e.target.value))} />
+          {families.length > 0 && (
+            <label>Host RAM for offloaded weights (GiB)
+              <NumberField value={offloadGib} min={0} onChange={(v) => update({ offloadGib: v })} />
+              <span className="hint">
+                {[families.includes("vision") ? "the vision tower first" : null,
+                  moe ? `${families.includes("vision") ? "then " : ""}experts the VRAM slots do not hold` : null]
+                  .filter(Boolean).join(", ")}
+                {moe ? "; a fit gives back what goes unused" : ""}
+              </span>
             </label>
           )}
         </div>
@@ -211,7 +351,7 @@ export function Guide() {
         <h2>2 · Where</h2>
         <div className="row">
           <label>Slot
-            <select value={slot} onChange={(e) => setSlot(e.target.value)}>
+            <select value={slot} onChange={(e) => update({ slot: e.target.value })}>
               {slots.map((s) => (
                 <option key={s.name} value={s.id ? s.name : ""}>
                   {s.name} ({s.gpus.length} GPU{s.gpus.length > 1 ? "s" : ""}, {s.vram_gib.toFixed(1)} GiB each)
@@ -219,15 +359,23 @@ export function Guide() {
               ))}
             </select>
           </label>
-          <button disabled={!revision || survey?.state === "running"} onClick={startSurvey}>
-            Survey this slot
+          <button disabled={!revision || running} onClick={cached ? startSurvey : downloadThenSurvey}>
+            {cached ? "Survey this slot" : "Download and survey"}
           </button>
-          {survey?.state === "running" &&
-            <button onClick={() => api.cancelFit()}>cancel</button>}
+          {survey?.state === "running" && <button onClick={() => api.cancelFit()}>cancel</button>}
         </div>
         <p className="quiet">
           One engine start at the context floor below, measured; everything else is predicted from it.
         </p>
+        {download && (
+          <div className="row">
+            <div className="bar"><div style={{ width: `${download.total ? 100 * download.bytes / download.total : 0}%` }} /></div>
+            <span className="quiet">
+              downloading {(download.bytes / 2 ** 30).toFixed(1)}
+              {download.total ? ` of ${(download.total / 2 ** 30).toFixed(1)}` : ""} GiB
+            </span>
+          </div>
+        )}
         {progress.length > 0 && <pre className="progress">{progress.join("\n")}</pre>}
         {survey && survey.state !== "running" && survey.state !== "done" && (
           <p className="warn">Survey {survey.state}{survey.error ? `: ${survey.error}` : ""}</p>
@@ -242,17 +390,22 @@ export function Guide() {
                     onChange={(e) => set((b) => { b.at_least.context = Number(e.target.value); return b; })}>
               {contextChoices.map((c) => <option key={c} value={c}>{k(c)}</option>)}
               {!contextChoices.includes(bounds.at_least.context) &&
-                <option value={bounds.at_least.context}>{bounds.at_least.context.toLocaleString()}</option>}
+                <option value={bounds.at_least.context}>{k(bounds.at_least.context)}</option>}
             </select>
           </label>
           <label>Sequences at once
-            <input type="number" min={1} value={bounds.at_least.sequences}
-                   onChange={(e) => set((b) => { b.at_least.sequences = Math.max(1, Number(e.target.value)); return b; })} />
+            <NumberField value={bounds.at_least.sequences} min={1}
+                         onChange={(v) => set((b) => { b.at_least.sequences = v; return b; })} />
           </label>
-          <label>KV reserve (contexts)
-            <input type="number" min={1} step={0.5} max={bounds.at_least.sequences}
-                   value={bounds.at_least.kv_reserve}
-                   onChange={(e) => set((b) => { b.at_least.kv_reserve = Number(e.target.value); return b; })} />
+          <label>Of those, at full context together
+            <NumberField value={bounds.at_least.kv_reserve} min={1} max={bounds.at_least.sequences} step={0.5}
+                         disabled={bounds.at_least.sequences === 1}
+                         onChange={(v) => set((b) => { b.at_least.kv_reserve = v; return b; })} />
+            <span className="hint">
+              {bounds.at_least.sequences === 1
+                ? "one sequence: one session at full length"
+                : `room in the KV cache for this many full-length sessions; the rest share what is left (1 to ${bounds.at_least.sequences})`}
+            </span>
           </label>
           {moe && (
             <label>At most {Math.round(bounds.at_most.slowdown * 100)}% slower than resident
@@ -262,28 +415,37 @@ export function Guide() {
           )}
         </div>
         <div className="row">
-          <span className="quiet">Never use:</span>
+          <span className="quiet">Never use KV:</span>
           {KV_DTYPES.map((d) => (
-            <label key={d} className="check">
+            <label key={d} className="check" title={d}>
               <input type="checkbox" checked={excluded.includes(d)}
                      onChange={(e) => set((b) => {
                        const now = b.exclude.kv_cache_dtype ?? [];
                        b.exclude.kv_cache_dtype = e.target.checked ? [...now, d] : now.filter((x) => x !== d);
                        return b;
-                     })} /> {d}
+                     })} /> {kvLabel(d)}
             </label>
           ))}
         </div>
         <Priorities prefer={bounds.prefer}
                     onChange={(prefer) => set((b) => { b.prefer = prefer; return b; })} />
+        {pinned && (
+          <p className="pinned note">
+            Chosen by hand: {kvLabel(pinned.point.kv_cache_dtype)} at {k(pinned.point.context)} --
+            the other KV types are ruled out and the context floor set to it.
+            <button onClick={unpin}>unpin</button>
+          </p>
+        )}
         {evaluation && (
           <>
-            <PointGrid points={evaluation.points} choice={evaluation.choice} />
+            <PointGrid points={evaluation.points} choice={evaluation.choice} onPick={pick} />
+            {note && <p className="warn">{note}</p>}
             {evaluation.choice ? (
               <p className="choice">
-                Chosen: <b>{evaluation.choice.kv_cache_dtype}</b> KV at <b>{k(evaluation.choice.context)}</b>
+                Chosen: <b>{kvLabel(evaluation.choice.kv_cache_dtype)}</b> KV at <b>{k(evaluation.choice.context)}</b>
                 {evaluation.choice.slowdown != null &&
                   `, ~${Math.round(evaluation.choice.slowdown * 100)}% slower than resident`}
+                <span className="quiet"> -- or choose another cell</span>
               </p>
             ) : (
               <div className="compromises">
@@ -301,16 +463,45 @@ export function Guide() {
       <section className={`card ${evaluation?.choice ? "" : "inert"}`}>
         <h2>4 · Keep</h2>
         <div className="row">
-          <label>Name <input value={name} onChange={(e) => setName(e.target.value)} /></label>
           <label>Handle clients send
-            <input value={handle} onChange={(e) => setHandle(e.target.value)} placeholder="e.g. coder" />
+            <input value={handle} onChange={(e) => update({ handle: e.target.value })} placeholder="e.g. coder" />
           </label>
-          <button disabled={!name || !handle} onClick={() => save(false)}>Create intent</button>
-          <button disabled={!name || !handle} onClick={() => save(true)}>Create and fit</button>
+          <label>Name (optional)
+            <input value={name} onChange={(e) => update({ name: e.target.value })} placeholder={handle || "the handle"} />
+          </label>
+          <button disabled={!handle} onClick={() => save(false)}>Create intent</button>
+          <button disabled={!handle} onClick={() => save(true)}>Create and fit</button>
         </div>
         {saved && <p className="note">Created {saved}. <a href="#/intents">See intents</a></p>}
       </section>
     </div>
+  );
+}
+
+/** A number typed as people type them: it may be empty, or half-written, while they do;
+ * the value moves only when it reads as a number in range, and snaps back if left otherwise. */
+function NumberField({ value, onChange, min, max, step = 1, disabled }: {
+  value: number;
+  onChange: (v: number) => void;
+  min?: number;
+  max?: number;
+  step?: number;
+  disabled?: boolean;
+}) {
+  const [text, setText] = useState(String(value));
+  useEffect(() => setText(String(value)), [value]);
+  const valid = (t: string) => {
+    const n = Number(t);
+    return t.trim() !== "" && Number.isFinite(n) && (min == null || n >= min) && (max == null || n <= max);
+  };
+  return (
+    <input type="number" inputMode="decimal" value={text} min={min} max={max} step={step}
+           disabled={disabled}
+           onChange={(e) => {
+             setText(e.target.value);
+             if (valid(e.target.value)) onChange(Number(e.target.value));
+           }}
+           onBlur={() => setText(String(value))} />
   );
 }
 
@@ -327,14 +518,14 @@ function Priorities({ prefer, onChange }: { prefer: string[]; onChange: (p: stri
       <span className="quiet">Then prefer, in order:</span>
       {prefer.map((p, i) => (
         <span key={p} className="pill">
-          {i + 1}. {p.replace("_", " ")}
+          {i + 1}. {PRIORITY_LABELS[p] ?? p}
           <button disabled={i === 0} onClick={() => move(i, -1)} title="higher">↑</button>
           <button disabled={i === prefer.length - 1} onClick={() => move(i, 1)} title="lower">↓</button>
           <button onClick={() => onChange(prefer.filter((x) => x !== p))} title="drop">×</button>
         </span>
       ))}
       {off.map((p) => (
-        <button key={p} className="add" onClick={() => onChange([...prefer, p])}>+ {p.replace("_", " ")}</button>
+        <button key={p} className="add" onClick={() => onChange([...prefer, p])}>+ {PRIORITY_LABELS[p] ?? p}</button>
       ))}
     </div>
   );

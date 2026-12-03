@@ -295,6 +295,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/downloads": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Downloads */
+        get: operations["list_downloads_api_downloads_get"];
+        put?: never;
+        /**
+         * Start Download
+         * @description Download a revision whole, publishing `download.progress` as it goes and
+         *     `download.done` at the end -- rather than leaving it to an engine's start, which says
+         *     nothing for minutes. Asking again while it runs is answered with the same one.
+         */
+        post: operations["start_download_api_downloads_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/surveys/{sid}": {
         parameters: {
             query?: never;
@@ -653,6 +676,16 @@ export interface components {
             /** Rendered */
             rendered: string;
             doc: components["schemas"]["ConfigDoc"];
+        };
+        /** DownloadIn */
+        DownloadIn: {
+            /** Repo */
+            repo: string;
+            /**
+             * Revision
+             * @default main
+             */
+            revision: string;
         };
         /** EngineOut */
         EngineOut: {
@@ -1733,6 +1766,63 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["SurveyIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_downloads_api_downloads_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    }[];
+                };
+            };
+        };
+    };
+    start_download_api_downloads_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DownloadIn"];
             };
         };
         responses: {

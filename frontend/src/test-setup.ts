@@ -1,6 +1,10 @@
 // What the views reach for in a browser: fetch, answered from a table of paths, and an
 // EventSource the test drives.
-import { vi } from "vitest";
+import { cleanup } from "@testing-library/react";
+import { afterEach, vi } from "vitest";
+
+// Unmount what each test rendered: Testing Library does this by itself only with globals on.
+afterEach(cleanup);
 
 export const responses: Record<string, unknown> = {};
 

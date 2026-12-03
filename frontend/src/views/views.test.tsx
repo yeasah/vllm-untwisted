@@ -52,7 +52,7 @@ describe("intents", () => {
     }]);
     render(<Intents />);
     expect(await screen.findByText(/at most 3% slower/)).toBeTruthy();
-    expect(screen.getByText(/never nvfp4/)).toBeTruthy();
+    expect(screen.getByText(/never 4-bit nvfp4/)).toBeTruthy();
     act(() => screen.getByText("coder").click());
     expect(await screen.findByText("card0: nothing fits")).toBeTruthy();
     expect(screen.getByText(/would fit with at most 5% slower/)).toBeTruthy();

@@ -25,7 +25,7 @@ export function App() {
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
-  const View = VIEWS[view].view;
+
   return (
     <div className="shell">
       <header>
@@ -43,7 +43,12 @@ export function App() {
         </span>
       </header>
       <main>
-        <View />
+        {/* Every view stays mounted, hidden when not shown: a survey started in the guide
+            is still the guide's when someone looks at the engines and comes back. */}
+        {(Object.keys(VIEWS) as ViewName[]).map((name) => {
+          const View = VIEWS[name].view;
+          return <div key={name} hidden={name !== view}><View /></div>;
+        })}
       </main>
     </div>
   );

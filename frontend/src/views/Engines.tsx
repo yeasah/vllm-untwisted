@@ -24,6 +24,12 @@ export function Engines() {
     });
   });
 
+  const stop = (id: string) => {
+    // Said at once, before the manager's own `stopping` event arrives.
+    setEngines((prev) => new Map(prev).set(id, { ...prev.get(id)!, state: "stopping" }));
+    api.stopEngine(id).catch((x) => setError(x.message));
+  };
+
   if (error) return <p className="error">{error}</p>;
   if (!engines.size) return <p className="quiet">Nothing is running.</p>;
   return (
@@ -42,8 +48,8 @@ export function Engines() {
             <td className="mono">{e.port ?? "–"}</td>
             <td>{e.startup_seconds ? `${e.startup_seconds.toFixed(0)}s` : "–"}</td>
             <td>{e.in_flight ?? 0}</td>
-            <td><button onClick={() => api.stopEngine(e.id).catch((x) => setError(x.message))}>
-              stop</button></td>
+            <td><button disabled={e.state === "stopping"} onClick={() => stop(e.id)}>
+              {e.state === "stopping" ? "stopping…" : "stop"}</button></td>
           </tr>
         ))}
       </tbody>
