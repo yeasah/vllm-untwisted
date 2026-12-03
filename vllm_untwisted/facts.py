@@ -188,6 +188,14 @@ def summary(facts: dict, context: int = 32768) -> dict:
         "quant": facts["config"].get("quantization_config", {}).get("bits"),
         "weights_gib": round((facts["bytes"]["total"] - facts["bytes"].get("engram", 0))
                              / 2**30, 2),
+        # What serving text puts on the GPU: no vision tower, no MTP head, no engram table,
+        # and -- for an EXL3 checkpoint -- no token embedding, which the plugin keeps in host
+        # RAM however it is stored: bf16 (re-quantized to blockq as it loads), blockq or
+        # trellis. The same bit rate stored two ways comes to the same figure here.
+        "vram_gib": round(weight_bytes(facts, vision=False, embedding=not exl3(facts))
+                          / 2**30, 2),
+        "embedding_gib": round(facts["bytes"].get("embedding", 0) / 2**30, 2),
+        "embedding_on_host": exl3(facts),
         "engram_gib": round(facts["bytes"].get("engram", 0) / 2**30, 2),
         "params": _params(facts, c),
         "vision_gib": round(facts["bytes"]["vision"] / 2**30, 2),

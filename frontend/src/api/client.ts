@@ -85,6 +85,9 @@ export interface Revisions {
 export interface FactsSummary {
   architecture: string;
   engram_gib?: number;
+  vram_gib?: number;
+  embedding_gib?: number;
+  embedding_on_host?: boolean;
   params?: { total: number; active: number; vision: number; engram: number } | null;
   experts: number | null;
   experts_per_token: number | null;

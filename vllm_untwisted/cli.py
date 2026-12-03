@@ -413,9 +413,13 @@ async def cmd_facts(client: httpx.AsyncClient, args) -> int:
     print(f"  layers     {layers}"
           + (f"; {s['experts']} experts, {s['experts_per_token']} per token"
              if s["experts"] else ""))
-    print(f"  weights    {s['weights_gib']} GiB"
-          + (f" ({s['vision_gib']} vision)" if s["vision_gib"] else "")
-          + (f" at {s['quant']} bpw" if s["quant"] else ""))
+    print(f"  weights    {s['vram_gib']} GiB on the GPU serving text, {s['weights_gib']} GiB "
+          f"in the files" + (f" at {s['quant']} bpw" if s["quant"] else ""))
+    beside = [f"vision tower {s['vision_gib']} GiB" if s["vision_gib"] else None,
+              f"token embedding {s['embedding_gib']} GiB, kept in host RAM"
+              if s.get("embedding_on_host") and s.get("embedding_gib") else None]
+    if any(beside):
+        print(f"  beside     {'; '.join(b for b in beside if b)}")
     if s.get("engram_gib"):
         print(f"  engram     {s['engram_gib']} GiB, read from disk a step at a time")
     if p := s.get("params"):

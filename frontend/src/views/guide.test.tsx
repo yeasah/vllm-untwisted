@@ -25,7 +25,7 @@ function setup({ toolParser = false } = {}) {
     revisions: [{ revision: "4.0bpw", cached: true }] });
   serve("/api/facts?repo=org%2Fm&revision=4.0bpw", { summary: {
     architecture: "M", experts: 256, experts_per_token: 8, max_position_embeddings: 262144,
-    weights_gib: 18.7, vision_gib: 0 } });
+    weights_gib: 20.1, vram_gib: 18.7, vision_gib: 0 } });
   serve("/api/surveys", { id: "int_s", slot: "card0", model: "Org/M" });
   serve("/api/surveys/int_s", { id: "int_s", state: "done", model: "Org/M", slot: "card0",
                                 error: null, attempts: [] });

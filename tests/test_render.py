@@ -275,3 +275,18 @@ def test_parameters_are_total_and_active_with_the_tower_and_table_apart():
     assert p["active"] == pytest.approx(35.5e9 - 33.3e9 * (1 - 8 / 256))
     f["params"] = {"total": 27.8e9, "vision": 0.5e9, "experts": 0, "engram": 0}
     assert F.summary(f)["params"]["active"] == F.summary(f)["params"]["total"]   # dense
+
+
+def test_a_bit_rate_comes_to_the_same_on_the_gpu_however_its_embedding_is_stored():
+    """Qwen3.8-27B at 4.00bpw: turboderp's stores the embedding as bf16 (2.37 GiB), yeasah's
+    quantized (0.60) -- 15.70 and 13.94 GiB of files, 12.27 and 12.28 on the GPU, since the
+    plugin keeps either in host RAM. And 1.06 GiB of vision tower and MTP head beside."""
+    def ckpt(embedding):
+        f = facts(weights=12.27 - 0.2 + embedding, vision=0.86, mtp=0.2, embedding=embedding)
+        return F.summary(f)
+    bf16, quantized = ckpt(2.37), ckpt(0.60)
+    assert bf16["weights_gib"] - quantized["weights_gib"] == pytest.approx(1.77, abs=0.02)
+    assert bf16["vram_gib"] == pytest.approx(quantized["vram_gib"], abs=0.02)
+    assert bf16["embedding_on_host"] and bf16["embedding_gib"] == 2.37
+    stock = F.summary(facts(weights=12.0, embedding=1.0, exl3=False))
+    assert not stock["embedding_on_host"] and stock["vram_gib"] == pytest.approx(12.0, abs=0.01)

@@ -331,7 +331,7 @@ export function Guide() {
               {revisions?.revisions.map((r) => (
                 <option key={r.revision} value={r.revision}>
                   {r.revision}
-                  {sizes[r.revision] ? ` · ${sizes[r.revision].weights_gib} GiB` : ""}
+                  {sizes[r.revision] ? ` · ${sizes[r.revision].vram_gib ?? sizes[r.revision].weights_gib} GiB` : ""}
                   {r.cached ? "" : " · not downloaded"}
                 </option>
               ))}
@@ -342,9 +342,12 @@ export function Guide() {
           <p className="quiet">
             {params ? `${billions(params.total)} parameters` + (params.active < params.total * 0.9
               ? `, ${billions(params.active)} active` : "") + " · " : ""}
-            {facts.weights_gib} GiB of weights
+            <span title={`${facts.weights_gib} GiB in its files`}>
+              {facts.vram_gib ?? facts.weights_gib} GiB of weights on the GPU</span>
+            {facts.embedding_on_host && facts.embedding_gib
+              ? ` · token embedding (${facts.embedding_gib} GiB stored) kept in host RAM` : ""}
             {facts.engram_gib ? ` · ${facts.engram_gib} GiB engram table, read from disk as it runs` : ""}
-            {multimodal ? ` · vision tower ${facts.vision_gib} GiB` : ""}
+            {multimodal ? ` · vision tower ${facts.vision_gib} GiB, when wanted` : ""}
             {facts.max_position_embeddings ? ` · up to ${k(facts.max_position_embeddings)} context` : ""}
             <span title="the checkpoint's architecture"> · {facts.architecture}</span>
           </p>
