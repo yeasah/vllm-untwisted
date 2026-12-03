@@ -486,7 +486,14 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
 
     @api.delete("/intents/{ref}", status_code=204)
     def delete_intent(ref: str) -> None:
+        """An intent, its fits and what they found. Not while its engine runs: a client is
+        using it, and stopping that is a separate decision."""
         intent = _or_404(app.state.store.get_intent(ref), "intent", ref)
+        running = [e for e in app.state.manager.live()
+                   if e.intent is not None and e.intent.id == intent.id]
+        if running:
+            raise HTTPException(409, f"{intent.handle!r} is running ({running[0].id}); "
+                                f"stop it first")
         app.state.store.delete_intent(intent.id)
 
     @api.delete("/handles/{handle}", status_code=204)

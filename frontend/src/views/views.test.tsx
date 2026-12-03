@@ -1,5 +1,5 @@
-import { act, render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
 import { FakeSource, serve } from "../test-setup";
 import { Engines } from "./Engines";
 import { Intents } from "./Intents";
@@ -58,5 +58,34 @@ describe("intents", () => {
     expect(screen.getByText(/would fit with at most 5% slower/)).toBeTruthy();
     expect(screen.getByText("11%").className).toContain("measured");
     expect(screen.getByText("256K")).toBeTruthy();
+  });
+});
+
+describe("intents, deleted", () => {
+  it("asks first, then deletes, and says why when it cannot", async () => {
+    const intent = { id: "int_9", name: "Gone", handle: "gone", configuration_id: null,
+      configuration: null, description: null, idle_release_minutes: null, origin: "authored",
+      former_handles: [], model: null, modes: [], runs: [], requirements: null };
+    serve("/api/intents", [intent]);
+    let deleted = 0;
+    const original = globalThis.fetch;
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (init?.method === "DELETE") {
+        deleted += 1;
+        if (deleted === 1) return new Response(JSON.stringify({ detail: "'gone' is running; stop it first" }), { status: 409 });
+        serve("/api/intents", []);
+        return new Response(null, { status: 204 });
+      }
+      return original(path, init);
+    });
+    render(<Intents />);
+    fireEvent.click(await screen.findByText("delete"));
+    expect(screen.getByText(/delete gone and its fits\?/)).toBeTruthy();
+    fireEvent.click(screen.getAllByText("delete").at(-1)!);
+    expect(await screen.findByText(/stop it first/)).toBeTruthy();
+    fireEvent.click(screen.getByText("ok"));
+    fireEvent.click(await screen.findByText("delete"));
+    fireEvent.click(screen.getAllByText("delete").at(-1)!);
+    expect(await screen.findByText("No intents yet.")).toBeTruthy();
   });
 });

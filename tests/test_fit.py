@@ -713,3 +713,36 @@ async def test_an_unknown_survey_or_model_says_so(box):
     assert (await c.post("/api/surveys/int_nope/evaluate", json={})).status_code == 404
     r = await c.post("/api/surveys", json={"model": "Nope/M", "requirements": {"quant": "x"}})
     assert r.status_code == 404
+
+
+async def test_deleting_an_intent_takes_what_its_fits_found_with_it(box):
+    from vllm_untwisted.engine import EngineConfig
+    c, store, app = box
+    await run_fit(c, app, slot="card0")
+    found = store.get("Coder @ card0").id
+    req = store.get_intent("Coder").requirements
+    # Another intent, linked to it by hand, keeps it.
+    store.add_intent("Other", "other", found)
+    assert (await c.delete("/api/intents/Coder")).status_code == 204
+    assert store.get(found) is not None and store.fits() == []
+    # Alone, it goes with its intent.
+    store.delete_intent("Other")
+    store.add_intent("Again", "again", model="Org/M", requirements=req)
+    await c.post("/api/intents/Again/fit", json={"slot": "card0"})
+    await app.state.fitting
+    again = store.get("Again @ card0").id
+    assert (await c.delete("/api/intents/Again")).status_code == 204
+    assert store.get(again) is None
+
+
+async def test_an_intent_whose_engine_runs_is_not_deleted(box):
+    from vllm_untwisted.engine import EngineConfig
+    c, store, app = box
+    store.update_intent("Coder", configuration=store.add(EngineConfig(
+        name="c", options={"model": "x"}, launcher=(sys.executable, FAKE))))
+    engine = app.state.manager.reserve_intent(store.get_intent("Coder"))
+    try:
+        r = await c.delete("/api/intents/Coder")
+        assert r.status_code == 409 and "stop it first" in r.json()["detail"]
+    finally:
+        app.state.manager.engines.pop(engine.id, None)

@@ -50,6 +50,11 @@ export class ApiError extends Error {
 }
 
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const r = await send(method, path, body);
+  return (r.status === 204 ? undefined : await r.json()) as T;
+}
+
+async function send(method: string, path: string, body?: unknown): Promise<Response> {
   const r = await fetch(path, {
     method,
     headers: body === undefined ? undefined : { "Content-Type": "application/json" },
@@ -65,7 +70,7 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
     }
     throw new ApiError(r.status, detail);
   }
-  return (await r.json()) as T;
+  return r;
 }
 
 export interface CatalogueModel {
@@ -152,6 +157,7 @@ export const api = {
   slots: () => call<Slot[]>("GET", "/api/slots"),
   fits: (intent: string) =>
     call<Fit[]>("GET", `/api/intents/${encodeURIComponent(intent)}/fits`),
+  deleteIntent: (id: string) => call<void>("DELETE", `/api/intents/${encodeURIComponent(id)}`),
   stopEngine: (id: string) =>
     call<Engine>("POST", `/api/engines/${encodeURIComponent(id)}/stop`),
   catalogue: () => call<CatalogueModel[]>("GET", "/api/catalogue"),

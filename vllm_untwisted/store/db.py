@@ -789,8 +789,17 @@ class Store:
 
     @_locked
     def delete_intent(self, ref: str) -> None:
+        """An intent, its fits, and the configurations they found -- which were its own --
+        unless another intent was linked to one by hand."""
         intent = self._require_intent(ref)
+        found = [r["config_id"] for r in self.db.execute(
+            "SELECT config_id FROM fits WHERE intent_id = ? AND config_id IS NOT NULL",
+            (intent.id,)).fetchall()]
         self.db.execute("DELETE FROM intents WHERE id = ?", (intent.id,))
+        linked = {i.configuration_id for i in self.intents()}
+        for cid in found:
+            if cid not in linked:
+                self.db.execute("DELETE FROM configs WHERE id = ?", (cid,))
         self.db.commit()
 
     def _claim_handle(self, handle: str, for_intent: str | None = None) -> None:

@@ -81,3 +81,5 @@ table.grid td.pickable:hover { background: var(--line); border-radius: 4px; }
 .bar { height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; width: 320px; }
 .bar > div { height: 100%; background: var(--accent); }
 .pinned { display: flex; gap: 10px; align-items: center; }
+.cardhead { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.confirm { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; }

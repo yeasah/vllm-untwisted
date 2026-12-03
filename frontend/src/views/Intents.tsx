@@ -37,9 +37,13 @@ export function Intents() {
         const req = i.requirements as Requirements | null;
         return (
           <section key={i.id} className="card">
-            <h2 onClick={() => setOpen(open === i.id ? null : i.id)}>
-              <span className="mono">{i.handle}</span> <span className="quiet">{i.name}</span>
-            </h2>
+            <div className="cardhead">
+              <h2 onClick={() => setOpen(open === i.id ? null : i.id)}>
+                <span className="mono">{i.handle}</span>
+                {i.name !== i.handle && <span className="quiet"> {i.name}</span>}
+              </h2>
+              <Delete intent={i} onDeleted={load} />
+            </div>
             {req && (
               <p>
                 {req.quant}@{req.revision} · at least {req.at_least.context.toLocaleString()} context
@@ -59,6 +63,24 @@ export function Intents() {
         );
       })}
     </div>
+  );
+}
+
+/** Delete, asked twice: once to offer, once to confirm -- an intent's fits go with it. */
+function Delete({ intent, onDeleted }: { intent: Intent; onDeleted: () => void }) {
+  const [asking, setAsking] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  if (!asking) return <button className="add" onClick={() => setAsking(true)}>delete</button>;
+  return (
+    <span className="confirm">
+      {error ? <span className="error">{error} </span>
+             : <span>delete {intent.handle} and its fits? </span>}
+      {!error && (
+        <button onClick={() => api.deleteIntent(intent.id).then(onDeleted)
+                                 .catch((e) => setError(e.message))}>delete</button>
+      )}
+      <button onClick={() => { setAsking(false); setError(null); }}>{error ? "ok" : "cancel"}</button>
+    </span>
   );
 }
 
