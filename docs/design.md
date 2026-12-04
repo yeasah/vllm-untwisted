@@ -1936,6 +1936,24 @@ chosen by hand makes the intent name that quant exactly. Seen on the first real 
 unscored for the use slipped past quality and won on KV precision -- unscored now ranks behind
 every scored quant.
 
+*Revised the same day, from the user's first use.* **Nobody knows what an SC is**: a rule is
+upfront and across the whole family -- by evals where there is an eval set, else by bit rate,
+which no longer needs a quant line chosen ("4bpw or better" of every EXL3 quant; `GET
+/api/quants` lists each line's revisions, rates, downloads and family). Narrowing either rule
+to some quant lines (`select.quants`), and one quant exactly, are under "advanced". The KLD
+chart joins each line's points into a trace -- KLD falls smoothly with size -- and the recall
+views stay points, too noisy for lines; a dragged box zooms. **A survey measures at a modest
+context** (8K, or the floor if less), whatever the floor: a floor left at 128K from an earlier
+draft had a survey find nothing to measure, when any start that holds predicts the rest and the
+floor is a bound each evaluation applies. **A start short of memory rules out every later one
+needing as much** -- a KV dtype as wide or wider, offloading no more -- where one that failed
+otherwise rules out nothing: the fit had tried 4-bit KV, short, then 8 and 16-bit. **One fit at
+a time, really**: two survey requests at once (a double click) both passed the check, since
+reading the checkpoint lies between it and the task; the check and the start now hold a lock,
+the button disables before anything awaits, and a trial whose name is taken gets its own. The
+quant table says which quants are downloaded -- a download is part of what one costs -- and a
+fit's or survey's first start prefers a downloaded quant.
+
 ## The guider as panes
 
 Recorded 2026-12-03, from the user: the guide's one page becomes **tabbed panes**, each on one

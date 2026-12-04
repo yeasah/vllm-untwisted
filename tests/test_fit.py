@@ -121,6 +121,8 @@ async def box(tmp_path, monkeypatch):
                                     fingerprint={"vllm": "0.34"}, reap_orphans=False,
                                     gpus=TWO))
     app.state.launcher = (sys.executable, FAKE)
+    # After the app, whose start reloads the shipped catalogue and withdraws what it lacks.
+    load_shipped(store, path)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
                                  base_url="http://t") as c:
         try:
@@ -875,3 +877,70 @@ async def test_a_rule_is_resolved_without_an_intent(choosing):
     bad = await c.post("/api/quants/select", json={"model": "Org/M", "quant": "EXL3",
                                                    "select": {"by": "vibes"}})
     assert bad.status_code == 422
+
+
+async def test_a_survey_asked_for_twice_at_once_starts_once(box, monkeypatch):
+    """A double click: the second request arrives while the first reads the checkpoint."""
+    c, store, app = box
+    fast = F.gather
+
+    async def slow(*a, **kw):
+        await asyncio.sleep(0.05)
+        return await fast(*a, **kw)
+    monkeypatch.setattr(F, "gather", slow)
+    body = {"model": "Org/M", "slot": "card0", "requirements": {
+        "quant": "EXL3", "revision": "4.0bpw", "at_least": {"context": 200_000}}}
+    first, second = await asyncio.gather(c.post("/api/surveys", json=body),
+                                         c.post("/api/surveys", json=body))
+    assert sorted([first.status_code, second.status_code]) == [202, 409]
+    await app.state.fitting
+
+
+async def test_a_survey_measures_whatever_the_floor_says(box):
+    """A floor no configuration holds is a bound to evaluate against, not one to measure
+    at: the survey measures at a modest context, and the evaluation says what to give."""
+    c, store, app = box
+    sid = await survey(c, app, at_least={"context": 262144, "sequences": 4, "kv_reserve": 4.0})
+    assert (await c.get(f"/api/surveys/{sid}")).json()["state"] == "done"
+    r = await c.post(f"/api/surveys/{sid}/evaluate",
+                     json={"at_least": {"context": 262144, "sequences": 4, "kv_reserve": 4.0}})
+    assert r.json()["choice"] is None and r.json()["compromises"]
+
+
+async def test_short_of_memory_rules_out_wider_kv_but_a_refusal_does_not(box, monkeypatch):
+    """The narrowest KV first, as the estimate orders candidates when only it fits: short
+    there, a wider one is short too -- refused there, a wider one may start."""
+    c, store, app = box
+    from vllm_untwisted import render
+    real = render.render
+    monkeypatch.setattr(render, "render", lambda *a, **kw: real(*a, **kw)[::-1])
+    monkeypatch.setenv("FAKE_KV_TOKENS", "50000")
+    await run_fit(c, app, slot="card0")
+    tried = [a["kv_cache_dtype"] for a in (await c.get("/api/intents/Coder/fits")).json()[0]["attempts"]]
+    assert tried == ["turboquant_4bit_nc"]
+    monkeypatch.setenv("FAKE_REFUSE_DTYPE", "turboquant_4bit_nc")
+    await run_fit(c, app, slot="card0")
+    tried = [a["kv_cache_dtype"] for a in (await c.get("/api/intents/Coder/fits")).json()[0]["attempts"]]
+    assert tried == ["turboquant_4bit_nc", "nvfp4"]
+
+
+async def test_a_rule_by_bits_takes_a_whole_family_and_can_be_narrowed(choosing):
+    c, store, app = choosing
+
+    async def select(**rule):
+        r = await c.post("/api/quants/select", json={"model": "Org/M", "select": {
+            "by": "bits", "min_bits": 4.0, **rule}})
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    every = await select(family="exl3")
+    assert [q["revision"] for q in every["choices"]] == ["6.0bpw", "4.0bpw"]
+    assert every["choices"][0]["cached"] is False
+    assert [x["label"] for x in every["left"]] == ["EXL3@3.0bpw"]
+    assert len((await select(family="exl3", quants=["EXL3"]))["choices"]) == 2
+    none = await select(family="exl3", quants=["Other"])
+    assert none["choices"] == [] and "no exl3 quant" in none["why"]
+    [ladder] = (await c.get("/api/quants", params={"model": "Org/M"})).json()
+    assert ladder["family"] == "exl3"
+    assert {r["revision"]: r["bits"] for r in ladder["revisions"]} == \
+        {"3.0bpw": 3.0, "4.0bpw": 4.0, "6.0bpw": 6.0}

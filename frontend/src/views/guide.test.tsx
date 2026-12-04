@@ -21,6 +21,8 @@ function setup({ toolParser = false } = {}) {
     memory: { total_gib: 40.9, available_gib: 36.3, limit_gib: null },
     observations: { "link:gpu0": { uva_gbps: 23.7, observed_at: "now" } },
   });
+  serve("/api/quants?model=Org%2FM", [{ id: "cat_q", name: "EXL3", repo: "org/m", family: "exl3",
+    revisions: [{ revision: "4.0bpw", bits: 4, cached: true }, { revision: "3.0bpw", bits: 3, cached: false }] }]);
   serve("/api/revisions?model=Org%2FM&quant=EXL3", { quant: "EXL3", repo: "org/m",
     revisions: [{ revision: "4.0bpw", cached: true }] });
   serve("/api/facts?repo=org%2Fm&revision=4.0bpw", { summary: {
@@ -62,6 +64,7 @@ async function surveyed() {
     fireEvent.change(el, { target: { value } });
   };
   await select(/^Model/, "Org/M");
+  fireEvent.click(await screen.findByText("choose one quant exactly instead"));
   await select(/^Quant/, "EXL3");
   expect(await screen.findByText(/18.7 GiB of weights/)).toBeTruthy();
   fireEvent.click(await screen.findByText("Survey this slot"));
@@ -137,6 +140,7 @@ describe("guide, before and around a survey", () => {
     const el = (await screen.findByText(/^Model/)).closest("label")!.querySelector("select")!;
     await waitFor(() => expect([...el.options].some((o) => o.value === "Org/M")).toBe(true));
     fireEvent.change(el, { target: { value: "Org/M" } });
+    fireEvent.click(await screen.findByText("choose one quant exactly instead"));
     expect(screen.queryByText("tools")).toBeNull();          // no quant yet: nothing known
     const q = (await screen.findByText(/^Quant/)).closest("label")!.querySelector("select")!;
     await waitFor(() => expect([...q.options].some((o) => o.value === "EXL3")).toBe(true));
@@ -229,7 +233,7 @@ describe("guide, choosing the quant by evals", () => {
     expect(await screen.findByText(/2 EXL3 quants evaluated; they keep 89.0% to 95.0% of facts/)).toBeTruthy();
     // The GGUF reference, clicked: KLD no worse than it.
     const svg = document.querySelector("svg.qchart")!;
-    fireEvent.click(svg.querySelector("rect")!);
+    fireEvent.click(svg.querySelector("rect.other")!);
     await waitFor(() => expect(selects.at(-1)!.select.limits).toEqual(
       [{ metric: "kld", no_worse_than: "ref:other/M-GGUF@Q4_K_M" }]));
     expect(await screen.findByText(/allow 1 of the EXL3 quants evaluated/)).toBeTruthy();
@@ -248,5 +252,44 @@ describe("guide, choosing the quant by evals", () => {
     fireEvent.click(screen.getByText("Create intent"));
     await waitFor(() => expect(created.length).toBe(1));
     expect(created[0].requirements).toMatchObject({ quant: "EXL3", revision: "3.0bpw", select: null });
+  });
+});
+
+describe("guide, a rule across the family", () => {
+  async function opened() {
+    render(<Guide />);
+    const el = (await screen.findByText(/^Model/)).closest("label")!.querySelector("select")!;
+    await waitFor(() => expect([...el.options].some((o) => o.value === "Org/M")).toBe(true));
+    fireEvent.change(el, { target: { value: "Org/M" } });
+  }
+
+  it("chooses by bit rate among every quant of the family, unless narrowed", async () => {
+    const { selects } = setupEvals();
+    serve("/api/quants?model=Org%2FM", [
+      { id: "cat_q", name: "EXL3", repo: "org/m", family: "exl3",
+        revisions: [{ revision: "4.0bpw", bits: 4, cached: true }] },
+      { id: "cat_sc", name: "EXL3-SC", repo: "org/m", family: "exl3",
+        revisions: [{ revision: "SC_3.0bpw_H4", bits: 3, cached: false }] },
+    ]);
+    await opened();
+    fireEvent.click((await screen.findByText("by bit rate")).querySelector("input")!);
+    await waitFor(() => expect(selects.at(-1)!.select).toEqual({ by: "bits", family: "exl3", min_bits: 4 }));
+    const bits = screen.getByText(/^At least$/).closest("label")!.querySelector("select")!;
+    expect([...bits.options].map((o) => o.value)).toEqual(["3", "4"]);
+    // Advanced: one quant line only.
+    fireEvent.click(screen.getByText(/^EXL3-SC/).closest("label")!.querySelector("input")!);
+    await waitFor(() => expect(selects.at(-1)!.select).toMatchObject({ quants: ["cat_q"] }));
+  });
+
+  it("starts one survey however fast the button is pressed", async () => {
+    const { surveyed_ } = setupEvals();
+    await opened();
+    const button = await screen.findByText("Survey this slot");
+    await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(button);
+    fireEvent.click(button);
+    await waitFor(() => expect(surveyed_.length).toBe(1));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(surveyed_.length).toBe(1);
   });
 });

@@ -103,3 +103,14 @@ table.quants tr { cursor: pointer; }
 table.quants tr.no td { color: var(--muted); }
 table.quants tr.shown td { background: var(--line); }
 table.quants tr.chosen td:first-child { font-weight: 700; color: var(--accent); }
+svg.qchart .plot { fill: transparent; cursor: crosshair; }
+svg.qchart .trace { fill: none; stroke-width: 1.5; opacity: 0.7; }
+svg.qchart .zoombox { fill: var(--accent); fill-opacity: 0.08; stroke: var(--accent); stroke-dasharray: 3 3; }
+svg.qchart .allowed, svg.qchart .left { stroke-width: 1.5; }
+.legend { font-size: 12px; gap: 12px; }
+.legend .key { display: inline-flex; align-items: center; gap: 4px; }
+.legend .key i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; }
+.legend .key i.other { border-radius: 2px; background: var(--muted); opacity: 0.6; }
+details.advanced { margin-top: 4px; }
+details.advanced summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+details.advanced > * + * { margin-top: 6px; }

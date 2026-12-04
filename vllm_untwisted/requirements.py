@@ -199,6 +199,11 @@ def _check_select(req: Requirements) -> None:
     by = sel.get("by")
     if by not in SELECT_BY:
         raise ValueError(f"a quant is chosen by {', '.join(SELECT_BY)}, not {by!r}")
+    narrowed = sel.get("quants")
+    if narrowed is not None and (not isinstance(narrowed, list) or not narrowed
+                                 or not all(isinstance(q, str) for q in narrowed)):
+        raise ValueError("quants narrows a rule to some of the family's quants: a list of "
+                         "them, by name or id")
     if by == "bits":
         if not isinstance(sel.get("min_bits"), (int, float)) or sel["min_bits"] <= 0:
             raise ValueError("choosing by bits needs a min_bits above zero")

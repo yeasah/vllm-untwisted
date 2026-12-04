@@ -140,8 +140,9 @@ export interface Limit {
 }
 
 export type Select =
-  | { by: "bits"; min_bits: number }
-  | { by: "evals"; family: string; use: "agentic" | "chat"; rank_by: string; limits: Limit[] };
+  | { by: "bits"; min_bits: number; family?: string; quants?: string[] }
+  | { by: "evals"; family: string; use: "agentic" | "chat"; rank_by: string; limits: Limit[];
+      quants?: string[] };
 
 export interface Requirements extends Bounds {
   quant: string;
@@ -173,6 +174,7 @@ export interface Choice {
   scores: { label?: string; kld?: number | null; retention?: number | null;
             confident_errors?: number | null; bits?: number | null };
   stale: boolean | null;
+  cached?: boolean;
 }
 
 export interface EvalMember {
@@ -196,6 +198,15 @@ export interface Evals {
   why?: string;
   model: string;
   checkpoints?: EvalMember[];
+}
+
+/** One of a base model's catalogue quants: a ladder of revisions, and its family. */
+export interface Ladder {
+  id: string;
+  name: string;
+  repo: string;
+  family: string | null;
+  revisions: { revision: string; bits: number | null; cached: boolean }[];
 }
 
 export interface Selected {
@@ -232,6 +243,7 @@ export const api = {
   evaluate: (id: string, body: Bounds & { select?: Select | null; quants?: string[] | null }) =>
     call<Evaluation>("POST", `/api/surveys/${encodeURIComponent(id)}/evaluate`, body),
   evals: (model: string) => call<Evals>("GET", `/api/evals?model=${encodeURIComponent(model)}`),
+  quants: (model: string) => call<Ladder[]>("GET", `/api/quants?model=${encodeURIComponent(model)}`),
   selectQuants: (body: { model: string; quant?: string | null; select: Select }) =>
     call<Selected>("POST", "/api/quants/select", body),
   download: (repo: string, revision: string) =>

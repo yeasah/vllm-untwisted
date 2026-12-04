@@ -1,9 +1,12 @@
-// How the guide chooses a quant (docs/design.md, "Choosing a quant by quality"): exactly, by
-// a bit-rate floor within one quant, or by evals within one family -- limits picked off a chart
-// of what exists, and the metric "quality" means when it is a priority. A rule is resolved by
-// the manager as it changes, so the chart shows what it allows.
+// How the guide chooses a quant (docs/design.md, "Choosing a quant by quality"). Upfront, by
+// a rule within a family: by quality evals -- limits picked off a chart of what exists, and the
+// metric "quality" means when it is a priority -- or by a bit-rate floor. Which quant lines
+// (SC, SCP, a publisher's) and one quant exactly are there for whoever knows what they mean,
+// under "advanced". A rule is resolved by the manager as it changes, so what is shown is what
+// it allows.
+import type { ReactNode } from "react";
 import { useState } from "react";
-import type { EvalMember, Evals, Limit, Selected } from "../api/client";
+import type { EvalMember, Evals, Ladder, Limit, Selected } from "../api/client";
 import {
   formatMetric, LOWER_IS_BETTER, METRIC_LABELS, type Metric, QualityChart, shortLabel, valueOf,
 } from "../components/QualityChart";
@@ -25,13 +28,19 @@ const MEANING: Record<string, string> = {
   bits: "the bit rate, where nothing better is known",
 };
 
-export function QuantRule({ mode, onMode, minBits, onMinBits, bits, rule, onRule, chart, onChart,
-                            evals, selected }: {
+export function QuantRule({ mode, onMode, families, ladders, lines, onLines, minBits, onMinBits,
+                            bits, rule, onRule, chart, onChart, evals, selected, exact }: {
   mode: QuantMode;
   onMode: (m: QuantMode) => void;
+  /** The families the model's quants are in, and the family's quant lines. */
+  families: string[];
+  ladders: Ladder[];
+  /** The quant lines a rule keeps to (ids), or null for all of the family's. */
+  lines: string[] | null;
+  onLines: (l: string[] | null) => void;
   minBits: number;
   onMinBits: (b: number) => void;
-  /** The bit rates the chosen quant's revisions have. */
+  /** The bit rates the family's quants come in. */
   bits: number[];
   rule: Rule;
   onRule: (r: Rule) => void;
@@ -39,11 +48,14 @@ export function QuantRule({ mode, onMode, minBits, onMinBits, bits, rule, onRule
   onChart: (m: Metric) => void;
   evals: Evals | null;
   selected: Selected | null;
+  /** The pickers for one quant exactly. */
+  exact: ReactNode;
 }) {
-  const members = evals?.checkpoints ?? [];
-  const families = [...new Set(members.filter((m) => m.quant && m.family).map((m) => m.family!))];
-  const allowed = new Set((selected?.choices ?? []).map((c) => c.scores.label ?? ""));
+  const members = (evals?.checkpoints ?? []).filter(
+    (m) => !lines || !m.quant || m.family !== rule.family || lines.includes(m.quant.id));
+  const allowed = selected ? new Set(selected.choices.map((c) => c.scores.label ?? "")) : null;
   const set = (change: Partial<Rule>) => onRule({ ...rule, ...change });
+  const family = rule.family.toUpperCase();
 
   /** A point clicked on the chart: a limit on the metric shown, replacing any on it. */
   const pick = (m: EvalMember) => {
@@ -54,20 +66,34 @@ export function QuantRule({ mode, onMode, minBits, onMinBits, bits, rule, onRule
       : { metric: chart, no_worse_than: m.label };
     set({ limits: [...rule.limits.filter((l) => l.metric !== chart), limit] });
   };
+  const toggle = (id: string, on: boolean) => {
+    const now = lines ?? ladders.map((l) => l.id);
+    const next = on ? [...now, id] : now.filter((x) => x !== id);
+    onLines(next.length === ladders.length ? null : next.length ? next : now);
+  };
 
   return (
     <div className="quantrule">
-      <div className="row">
-        <span className="quiet">Choose the quant:</span>
-        {(["exact", "bits", "evals"] as const).map((m) => (
-          <label key={m} className="check"
-                 title={m === "evals" && !evals?.available ? evals?.why ?? "no eval set for this model" : undefined}>
-            <input type="radio" name="quantmode" checked={mode === m}
-                   disabled={m === "evals" && !evals?.available} onChange={() => onMode(m)} />
-            {{ exact: "exactly", bits: "by bit rate", evals: "by quality evals" }[m]}
-          </label>
-        ))}
-      </div>
+      {mode !== "exact" && (
+        <div className="row">
+          <span className="quiet">Choose the quant:</span>
+          {(["evals", "bits"] as const).map((m) => (
+            <label key={m} className="check"
+                   title={m === "evals" && !evals?.available ? evals?.why ?? "no eval set for this model" : undefined}>
+              <input type="radio" name="quantmode" checked={mode === m}
+                     disabled={m === "evals" && !evals?.available} onChange={() => onMode(m)} />
+              {{ evals: "by quality evals", bits: "by bit rate" }[m]}
+            </label>
+          ))}
+          {families.length > 1 ? (
+            <label>Family
+              <select value={rule.family} onChange={(e) => { set({ family: e.target.value, limits: [] }); onLines(null); }}>
+                {families.map((f) => <option key={f} value={f}>{f.toUpperCase()}</option>)}
+              </select>
+            </label>
+          ) : <span className="quiet">among {lines ? "some" : "all"} {family} quants</span>}
+        </div>
+      )}
 
       {mode === "bits" && (
         <div className="row">
@@ -76,9 +102,11 @@ export function QuantRule({ mode, onMode, minBits, onMinBits, bits, rule, onRule
               {bits.map((b) => <option key={b} value={b}>{b.toFixed(2)} bpw</option>)}
             </select>
           </label>
-          <span className="hint">
+          <span className="quiet">
             {selected?.choices.length
-              ? `allows ${selected.choices.map((c) => c.revision).join(", ")}; the survey predicts each`
+              ? `allows ${selected.choices.length} ${family} quant${selected.choices.length > 1 ? "s" : ""}, `
+                + `${bits.length ? `${selected.choices.at(-1)!.quality?.toFixed(2)} to ${selected.choices[0].quality?.toFixed(2)} bpw` : ""}`
+                + "; a survey predicts each from one start"
               : selected?.why ?? ""}
           </span>
         </div>
@@ -88,11 +116,6 @@ export function QuantRule({ mode, onMode, minBits, onMinBits, bits, rule, onRule
         <>
           <p className="quiet">{summary(members, rule)}</p>
           <div className="row">
-            <label>Family
-              <select value={rule.family} onChange={(e) => set({ family: e.target.value, limits: [] })}>
-                {families.map((f) => <option key={f} value={f}>{f.toUpperCase()}</option>)}
-              </select>
-            </label>
             <label>Used for
               <select value={rule.use} onChange={(e) => set({ use: e.target.value as Rule["use"] })}>
                 <option value="agentic">agent work (tools, code)</option>
@@ -119,14 +142,40 @@ export function QuantRule({ mode, onMode, minBits, onMinBits, bits, rule, onRule
           <Limits limits={rule.limits} members={members} onChange={(limits) => set({ limits })} />
           <p className="quiet">
             {selected?.choices.length
-              ? `The limits allow ${selected.choices.length} of the ${rule.family.toUpperCase()} quants evaluated, `
+              ? `The limits allow ${selected.choices.length} of the ${family} quants evaluated, `
                 + `best ${shortLabel(selected.choices[0].scores.label ?? "")}`
                 + (selected.choices.some((c) => c.stale)
                   ? "; some were evaluated on weights since replaced, and are kept" : "")
-              : selected?.why ?? ""}
+              : selected?.why ?? "Working out what the limits allow…"}
           </p>
         </>
       )}
+
+      <details className="advanced" open={mode === "exact" || lines !== null}>
+        <summary>Advanced: particular quant lines, or one quant exactly</summary>
+        {mode !== "exact" ? (
+          <>
+            <div className="row">
+              <span className="quiet">Only these {family} quant lines:</span>
+              {ladders.map((l) => (
+                <label key={l.id} className="check" title={l.repo}>
+                  <input type="checkbox" checked={!lines || lines.includes(l.id)}
+                         onChange={(e) => toggle(l.id, e.target.checked)} />
+                  {l.name} <span className="quiet">({l.revisions.length})</span>
+                </label>
+              ))}
+            </div>
+            <button className="add" onClick={() => onMode("exact")}>choose one quant exactly instead</button>
+          </>
+        ) : (
+          <>
+            {exact}
+            <button className="add" onClick={() => onMode(evals?.available ? "evals" : "bits")}>
+              choose by a rule instead
+            </button>
+          </>
+        )}
+      </details>
     </div>
   );
 }

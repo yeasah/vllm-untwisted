@@ -308,7 +308,11 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         env = dict(config.env)
         if "experts" in (config.option("cpu_offload_params") or []):
             env[STATS_ENV] = STATS_EVERY
-        cid = store.add(EngineConfig(name=f"{name} (fit trial {attempt.n})",
+        trial_name = f"{name} (fit trial {attempt.n})"
+        if store.get(trial_name) is not None:
+            # Another's, left behind or still running: this one's own name.
+            trial_name = f"{name} (fit trial {attempt.n}, {intent.id[-6:]})"
+        cid = store.add(EngineConfig(name=trial_name,
                                      options=config.options, env=env,
                                      launcher=tuple(launcher)),
                         origin="derived", derived_by="fit",
@@ -407,11 +411,20 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         _publish_attempt(publish, intent, slot, trimmed, of)
 
     try:
-        # 1. A base: the first candidate that holds at the floor.
+        # 1. A base: the first candidate that holds at the floor. One short of memory
+        # rules out every later one that needs at least as much -- a KV dtype as wide or
+        # wider, offloading no more; one that failed otherwise rules out nothing.
         base = None
-        for n, cand in enumerate(tried, 1):
-            attempt = Attempt(n, cand.config.option("kv_cache_dtype") or "auto",
-                              round(cand.estimate.offloaded / GiB, 2), context=req.context,
+        short: list[tuple[float, float]] = []
+        n = 0
+        for cand in tried:
+            dtype = cand.config.option("kv_cache_dtype") or "auto"
+            offloaded = cand.estimate.offloaded
+            if any(F.KV_DTYPE_BYTES[dtype] >= width and offloaded <= off
+                   for width, off in short):
+                continue
+            n += 1
+            attempt = Attempt(n, dtype, round(offloaded / GiB, 2), context=req.context,
                               quant=rep_key)
             cid = await trial(attempt, cand.config.name, cand.config, req)
             if cid is None:
@@ -419,6 +432,8 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
             if attempt.outcome == FITS:
                 base = (attempt, cand, cid, await estimate(attempt))
                 break
+            if attempt.outcome == SHORT:
+                short.append((F.KV_DTYPE_BYTES[dtype], offloaded))
             _publish_attempt(publish, intent, slot, attempt, of)
         if base is None:
             result.compromises = C.compromises_unstarted(

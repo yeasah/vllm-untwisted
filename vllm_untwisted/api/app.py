@@ -270,6 +270,10 @@ async def stop_engines(app: FastAPI, engine_id: str | None = None, *,
         app.state.events.publish("engine.state", **engine_event(engine, state="stopped"))
 
 
+#: The context a survey measures at, at most (`start_survey`).
+SURVEY_CONTEXT = 8192
+
+
 def create_app(store: Store | None = None, manager: Manager | None = None) -> FastAPI:
     app = FastAPI(title="vllm-untwisted", version="0.0.1", lifespan=_lifespan)
     app.state.store = store or Store(_default_store())
@@ -286,8 +290,13 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
                                  cmdline=orphan.cmdline[:200])
     #: Starts in progress, by engine id.
     app.state.starting = {}
-    #: The fit in progress: one at a time, since each takes a slot for minutes.
+    #: The fit in progress: one at a time, since each takes a slot for minutes. Taken under
+    #: the lock, which is held from the check until the task exists -- what lies between
+    #: awaits, and a second request (a double click) would otherwise pass the check too.
     app.state.fitting = None
+    app.state.fit_lock = asyncio.Lock()
+    #: Each catalogue quant's family, from its config: a quant does not change family.
+    app.state.quant_families = {}
     #: Surveys by id, with the base each measured: kept for the manager's life.
     app.state.surveys = {}
     #: Downloads by repo@revision: in progress, and how each ended.
@@ -569,7 +578,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
         intent = _or_404(app.state.store.get_intent(ref), "intent", ref)
         if intent.requirements is None or intent.requirements.select is None:
             raise HTTPException(409, f"{intent.name!r} names its quant exactly")
-        return [c.to_doc() for c in await _choices(intent)]
+        return [_choice_out(c) for c in await _choices(intent)]
 
     @api.post("/intents/{ref}/render", status_code=201)
     async def save_render(ref: str, body: RenderSaveIn) -> dict:
@@ -603,20 +612,28 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
         and keep it (`fit.py`). Takes minutes, so it returns at once; progress and the
         outcome are `fit.*` events. One fit at a time."""
         store = app.state.store
+        async with app.state.fit_lock:
+            _one_at_a_time()
+            intent = _or_404(store.get_intent(ref), "intent", ref)
+            plan = await _plan(intent, body.slot)
+            _clear_trials()
+            task = asyncio.create_task(_fit(intent, plan, body), name=f"fit {intent.name}")
+            app.state.fitting = task
+        return {"intent": intent.id, "name": intent.name,
+                "slots": [s.name for s, _, _ in plan]}
+
+    def _one_at_a_time() -> None:
         if app.state.shutting_down:
             raise HTTPException(503, "the manager is shutting down")
         if app.state.fitting is not None and not app.state.fitting.done():
             raise HTTPException(409, f"a fit is already running "
                                 f"({app.state.fitting.get_name()}); one at a time")
-        intent = _or_404(store.get_intent(ref), "intent", ref)
-        plan = await _plan(intent, body.slot)
-        for leftover in store.unfitted_trials():
+
+    def _clear_trials() -> None:
+        """Trials a fit or survey left behind -- a manager stopped mid-fit."""
+        for leftover in app.state.store.unfitted_trials():
             with contextlib.suppress(Exception):
-                store.delete(leftover)
-        task = asyncio.create_task(_fit(intent, plan, body), name=f"fit {intent.name}")
-        app.state.fitting = task
-        return {"intent": intent.id, "name": intent.name,
-                "slots": [s.name for s, _, _ in plan]}
+                app.state.store.delete(leftover)
 
     async def _fit(intent, plan, body: FitIn) -> None:
         bus: EventBus = app.state.events
@@ -734,13 +751,13 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
         options as someone adjusts what they want, without a start for each change. No
         intent is made: the survey runs as a stand-in for one, which is not stored. Shares
         the fit's one-at-a-time; cancelled as a fit is."""
+        async with app.state.fit_lock:
+            _one_at_a_time()
+            return await _start_survey(body)
+
+    async def _start_survey(body: SurveyIn) -> dict:
         from vllm_untwisted.requirements import check
         store, manager = app.state.store, app.state.manager
-        if app.state.shutting_down:
-            raise HTTPException(503, "the manager is shutting down")
-        if app.state.fitting is not None and not app.state.fitting.done():
-            raise HTTPException(409, f"a fit is already running "
-                                f"({app.state.fitting.get_name()}); one at a time")
         model = store.get_entry(body.model) or store.find_entry("model", body.model)
         if model is None or model.kind != "model":
             raise HTTPException(404, f"no base model {body.model!r} in the catalogue")
@@ -749,13 +766,19 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
         except (KeyError, ValueError) as exc:
             raise HTTPException(422, str(exc).strip("'\"")) from exc
         sid = ids.mint(ids.INTENT)
+        # Measured at a modest context, whatever the floor: any start that holds predicts
+        # the rest, and the floor is a bound each evaluation applies -- a survey at one no
+        # configuration holds would measure nothing.
         stand_in = Intent(id=sid, name=f"survey of {model.name}", handle="survey",
                           configuration_id=None, description=None,
                           idle_release_minutes=None, origin="survey", model_id=model.id,
-                          modes=(), requirements=req)
+                          modes=(), requirements=dataclasses.replace(
+                              req, context=min(req.context, SURVEY_CONTEXT),
+                              kv_reserve=1.0))
         slot_ref = body.slot or manager.slots()[0].id or None
         [plan] = await _plan(stand_in, slot_ref)
         slot = plan[0]
+        _clear_trials()
         app.state.surveys[sid] = {"id": sid, "state": "running", "model": model.name,
                                   "slot": slot.name, "requirements": req.to_doc(),
                                   "attempts": [], "error": None}
@@ -1094,34 +1117,101 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
                                             if left else ""))
         return found
 
+    async def _ladders(base) -> list[dict]:
+        """Each of a base model's catalogue quants -- a ladder of revisions, for one with a
+        pattern -- with its revisions as the hub lists them now, each downloaded or not,
+        and its family from its own config (the first revision's, cached for the manager's
+        life: a quant does not change family)."""
+        store = app.state.store
+        families = app.state.quant_families
+        listed: dict[str, list[str]] = {}
+        out = []
+        for q in store.catalogue(kind="quant", parent=base.id):
+            repo, pattern = q.doc["repo"], q.doc.get("revisions")
+            if pattern is None:
+                revisions = ["main"]
+            else:
+                if repo not in listed:
+                    try:
+                        listed[repo] = (await templates.run(
+                            {"op": "branches", "repo": repo}, DEFAULT_LAUNCHER,
+                            timeout=60.0))["branches"]
+                    except engine_env.EngineEnvError:
+                        listed[repo] = []
+                revisions = [b for b in listed[repo] if re.fullmatch(pattern, b)]
+            if q.id not in families and revisions:
+                try:
+                    f = await facts.gather(store, repo, revisions[0], DEFAULT_LAUNCHER, (1,))
+                    families[q.id] = ((f["config"].get("quantization_config") or {})
+                                      .get("quant_method") or "unknown")
+                except engine_env.EngineEnvError:
+                    pass
+            out.append({"id": q.id, "name": q.name, "repo": repo, "family": families.get(q.id),
+                        "revisions": [{"revision": r, "bits": selection.bits_of(r),
+                                       "cached": _cached(repo, r)} for r in revisions]})
+        return out
+
+    def _cached(repo: str, revision: str) -> bool:
+        """Whether a revision's weights are downloaded -- not just a ref, which reading one
+        file for the facts leaves."""
+        snap = snapshot(repo, revision)
+        return snap is not None and any(snap.glob("*.safetensors"))
+
+    def _choice_out(c: selection.Choice) -> dict:
+        repo = app.state.store.get_entry(c.quant_id).doc["repo"]
+        return {**c.to_doc(), "cached": _cached(repo, c.revision)}
+
+    @api.get("/quants")
+    async def model_quants(model: str) -> list[dict]:
+        """A base model's quants: each one's revisions, bit rate and download, and family --
+        what a rule chooses among, and what narrowing it can name."""
+        store = app.state.store
+        base = store.get_entry(model) or store.find_entry("model", model)
+        if base is None or base.kind != "model":
+            raise HTTPException(404, f"no base model {model!r} in the catalogue")
+        return await _ladders(base)
+
     async def _resolve(base, quant_id: str | None, sel: dict
                        ) -> tuple[list[selection.Choice], list[tuple[str, str]], str | None]:
-        """What a rule allows of a base model's quants, best first; the eval members it left
-        out and why; and, if it allows none, why."""
+        """What a rule allows of a base model's quants, best first; what it left out and
+        why; and, if it allows none, why. A rule by bits takes the family's quants, or
+        without a family the intent's own; either kind can be narrowed to some of them."""
         store = app.state.store
+        narrowed = sel.get("quants")
+
+        def keeps(qid: str | None, name: str | None) -> bool:
+            return narrowed is None or qid in narrowed or name in narrowed
+
         if sel["by"] == "bits":
-            quant = store.get_entry(quant_id) if quant_id else None
-            if quant is None:
-                raise HTTPException(422, "choosing by bits needs a quant")
-            pattern = quant.doc.get("revisions")
-            if pattern is None:
-                raise HTTPException(422, f"{quant.name} has one revision: nothing to choose "
-                                    f"by bits")
-            try:
-                listed = await templates.run({"op": "branches", "repo": quant.doc["repo"]},
-                                             DEFAULT_LAUNCHER, timeout=60.0)
-            except engine_env.EngineEnvError as exc:
-                raise HTTPException(502, str(exc)) from exc
-            found = selection.by_bits(
-                quant.id, quant.name,
-                [b for b in listed["branches"] if re.fullmatch(pattern, b)], sel["min_bits"])
-            return found, [], None if found else (
-                f"no revision of {quant.name} has {sel['min_bits']:g} bits or more")
+            ladders = await _ladders(base)
+            if sel.get("family"):
+                ladders = [lad for lad in ladders if lad["family"] == sel["family"]]
+                what = f"{sel['family']} quant of {base.name}"
+            else:
+                quant = store.get_entry(quant_id) if quant_id else None
+                if quant is None:
+                    raise HTTPException(422, "choosing by bits needs a family, or a quant")
+                ladders = [lad for lad in ladders if lad["id"] == quant.id]
+                what = f"revision of {quant.name}"
+            found, left = [], []
+            for lad in ladders:
+                if not keeps(lad["id"], lad["name"]):
+                    continue
+                revisions = [r["revision"] for r in lad["revisions"]]
+                chosen = selection.by_bits(lad["id"], lad["name"], revisions, sel["min_bits"])
+                found += chosen
+                left += [(f"{lad['name']}@{r}", f"{selection.bits_of(r):g} bits")
+                         for r in revisions if selection.bits_of(r) is not None
+                         and r not in {c.revision for c in chosen}]
+            found.sort(key=lambda c: -c.quality)
+            return found, left, None if found else (
+                f"no {what} has {sel['min_bits']:g} bits or more")
         evalset, why, members = await _eval_members(base)
         if evalset is None:
             raise HTTPException(422, f"choosing by evals needs an eval set: {why}")
         found, left = selection.by_evals(
-            members, family=sel["family"], use=sel.get("use", "agentic"),
+            [m for m in members if keeps(m.quant_id, m.quant_name)],
+            family=sel["family"], use=sel.get("use", "agentic"),
             limits=sel.get("limits") or [], rank_by=sel.get("rank_by", "kld"),
             references={m.scored.label: m.scored for m in members})
         return found, left, None if found else (
@@ -1147,7 +1237,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
         found, left, why = await _resolve(base, quant.id if quant else None, body.select)
-        return {"choices": [c.to_doc() for c in found],
+        return {"choices": [_choice_out(c) for c in found],
                 "left": [{"label": label, "why": w} for label, w in left], "why": why}
 
     async def _quant_plan(intent, slot_ref: str | None):
@@ -1192,8 +1282,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
             # predicts the rest, and a survey should not wait on a download -- else the
             # best that fits, else the best.
             def cached(c) -> bool:
-                snap = snapshot(store.get_entry(c.quant_id).doc["repo"], c.revision)
-                return snap is not None and any(snap.glob("*.safetensors"))
+                return _cached(store.get_entry(c.quant_id).doc["repo"], c.revision)
             first = next((r for r in rendered if r[1][0].fits and cached(r[0])),
                          next((r for r in rendered if r[1][0].fits), rendered[0]))
             rendered.remove(first)
@@ -1214,7 +1303,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
                                    weights_gib=(dense + experts - dense0 - experts0) / 2**30,
                                    dense_gib=(dense - dense0) / 2**30,
                                    expert_ratio=experts / experts0 if experts0 else 1.0),
-                    cands, c.to_doc()))
+                    cands, _choice_out(c)))
             out.append((slot, options, None))
         return out
 

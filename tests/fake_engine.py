@@ -59,7 +59,8 @@ DECODE: dict | None = None
 KV_SHARE = {"auto": 1.0, "fp8": 0.5, "nvfp4": 0.4, "turboquant_4bit_nc": 0.3}
 
 
-def expert_cache(allowed: float, tokens: int, dtype: str = "auto") -> int:
+def expert_cache(allowed: float, tokens: int, dtype: str = "auto",
+                 context: int | None = None) -> int:
     """The plugin's expert cache, when FAKE_EXPERTS_GIB says there are experts: VRAM slots
     hold FAKE_EXPERTS_VRAM_GIB of them whatever is allowed; host rows hold what the
     allowance lets them, less a spare GiB; the rest is on disk. FAKE_NO_SPILL=N stands for
@@ -69,10 +70,12 @@ def expert_cache(allowed: float, tokens: int, dtype: str = "auto") -> int:
     total = float(os.environ.get("FAKE_EXPERTS_GIB", 0))
     if not total or not allowed:
         return tokens
-    # FAKE_KV_GIB: the KV cache `auto` plans at its reserve. A smaller dtype plans less,
-    # and the slots take the difference -- the trade a fit weighs.
+    # FAKE_KV_GIB: the KV cache `auto` plans at its reserve for FAKE_KV_CONTEXT tokens
+    # (200K); planned for more or fewer as the plugin plans it, in proportion. A smaller
+    # dtype plans less, and the slots take the difference -- the trade a fit weighs.
     kv_auto = float(os.environ.get("FAKE_KV_GIB", 0))
-    kv = kv_auto * KV_SHARE.get(dtype, 1.0)
+    per = (context or 200_000) / float(os.environ.get("FAKE_KV_CONTEXT", 200_000))
+    kv = kv_auto * KV_SHARE.get(dtype, 1.0) * per
     vram = min(float(os.environ.get("FAKE_EXPERTS_VRAM_GIB", 0)) + kv_auto - kv, total)
     spare = 1.0
     pinned = min(allowed, total)
@@ -292,7 +295,8 @@ def main() -> int:
               f"available memory, the estimated maximum model length is {tokens}.",
               flush=True)
         return 1
-    tokens = expert_cache(args.cpu_offload_gb, tokens, args.kv_cache_dtype)
+    tokens = expert_cache(args.cpu_offload_gb, tokens, args.kv_cache_dtype,
+                          None if wanted in (None, "auto") else int(wanted))
     if 0 < args.cpu_offload_gb < float(os.environ.get("FAKE_SLOW_BELOW_GB", 0)):
         time.sleep(30)  # a slow start, for only some configurations
     print(f"(EngineCore pid=1) INFO [kv_cache_utils.py:1883] GPU KV cache size: "
