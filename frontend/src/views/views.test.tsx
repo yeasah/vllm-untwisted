@@ -367,3 +367,46 @@ describe("a fit, told what to leave out", () => {
     window.location.hash = "";
   });
 });
+
+describe("things started say so at once", () => {
+  it("shows a fit as starting from the click until the stream says it began", async () => {
+    const { FitView } = await import("./FitView");
+    window.location.hash = "#/fit/int_1";
+    serve("/api/intents", [{ id: "int_1", name: "Coder", handle: "coder", model: "Org/M", modes: [], runs: [],
+      former_handles: [], requirements: { quant: "EXL3", revision: "4.0bpw", at_least: { context: 32768, sequences: 1 } } }]);
+    serve("/api/slots", []);
+    serve("/api/intents/int_1/fits", []);
+    serve("/api/fit", null);
+    const previous = globalThis.fetch;
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) =>
+      (init?.method === "POST" ? new Response("{}") : previous(path, init)));
+    render(<FitView />);
+    fireEvent.click(await screen.findByRole("button", { name: "Fit" }));
+    const starting = await screen.findByRole("button", { name: /Starting/ });
+    expect(starting.getAttribute("aria-busy")).toBe("true");
+    act(() => FakeSource.last!.emit("fit.started", { intent: "int_1", name: "Coder", slots: ["card0"] }));
+    expect(await screen.findByRole("button", { name: /Cancel the fit/ })).toBeTruthy();
+    window.location.hash = "";
+  });
+});
+
+describe("an intent's handles, and one made by hand", () => {
+  it("lists an alias as answering and a retired handle as retired, and offers no fit for a hand-made one", async () => {
+    serve("/api/intents", [
+      { id: "int_1", name: "Coder", handle: "coder2", model: "Org/M", modes: [], runs: [], configuration: null,
+        former_handles: [{ handle: "coder", kind: "alias" }, { handle: "old", kind: "retired" }],
+        requirements: { quant: "EXL3", revision: "4.0bpw", at_least: { context: 32768, sequences: 1, kv_reserve: 1 },
+          at_most: { slowdown: 0.1 }, exclude: {}, prefer: [], features: {}, offload: { gib: 0, families: [] } } },
+      { id: "int_2", name: "Byhand", handle: "byhand", model: null, modes: [], runs: [], configuration: "my-config",
+        former_handles: [], requirements: null }]);
+    serve("/api/catalogue", []);
+    serve("/api/intents/int_1/fits", []);
+    render(<Intents />);
+    fireEvent.click(await screen.findByText("coder2"));
+    expect(await screen.findByText(/Also answers to/)).toBeTruthy();
+    expect(screen.getByText(/Retired -- a client sending one is told it is now coder2/)).toBeTruthy();
+    fireEvent.click(screen.getByText("byhand"));
+    expect(await screen.findByText(/It runs my-config as made by hand/)).toBeTruthy();
+    expect(screen.getAllByText("fit").length).toBe(1);                // the hand-made one has none
+  });
+});

@@ -12,6 +12,7 @@ import {
   type Select, type Selected, type Survey,
 } from "../api/client";
 import { useEvents } from "../api/events";
+import { Act } from "../components/Act";
 import { ModelCard } from "../components/ModelCard";
 import { PointGrid } from "../components/PointGrid";
 import { formatMetric, type Metric } from "../components/QualityChart";
@@ -25,6 +26,9 @@ const PRIORITY_LABELS: Record<string, string> = {
 };
 const CONTEXTS = [8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576];
 const DRAFT = "untwisted.guide";
+/** An intent being edited is a draft of its own, apart from the guide's: going to the guide
+ * is not going back to an edit, and an edit left part way is still there to return to. */
+const EDIT_DRAFT = "untwisted.edit";
 
 interface Draft {
   model: string;
@@ -95,25 +99,33 @@ export function draftOf(intent: {
       exclude: req.exclude ?? {}, prefer: req.prefer ?? FRESH.bounds.prefer,
     },
     modes: (intent.modes ?? []).map((m) => m.id),
+    // On the last pane, where saving is: an edit seldom starts from the model.
+    pane: "explore",
   };
 }
 
 /** The guide's draft, kept for the browser tab: a reload resumes it, survey and all. */
-function loadDraft(): Draft {
+function loadDraft(key: string): Draft {
   try {
-    const raw = sessionStorage.getItem(DRAFT);
+    const raw = sessionStorage.getItem(key);
     return raw ? { ...FRESH, ...JSON.parse(raw) } : FRESH;
   } catch {
     return FRESH;
   }
 }
 
-export function Guide() {
-  const [draft, setDraft] = useState<Draft>(loadDraft);
+/** The edit page (`#/edit`): the guide, on an intent opened from the Intents page. */
+export function EditIntent() {
+  return <Guide edit />;
+}
+
+export function Guide({ edit = false }: { edit?: boolean }) {
+  const key = edit ? EDIT_DRAFT : DRAFT;
+  const [draft, setDraft] = useState<Draft>(() => loadDraft(key));
   const update = (change: Partial<Draft>) => setDraft((d) => ({ ...d, ...change }));
   useEffect(() => {
     try {
-      sessionStorage.setItem(DRAFT, JSON.stringify(draft));
+      sessionStorage.setItem(key, JSON.stringify(draft));
     } catch {
       /* private window: the draft lasts as long as the page */
     }
@@ -500,6 +512,8 @@ export function Guide() {
       if (andFit) {
         await api.fit(intent.id, slot || null);
         window.location.hash = `#/fit/${encodeURIComponent(intent.id)}`;
+      } else if (edit) {
+        window.location.hash = "#/intents";      // saved: back where the edit began
       }
     } catch (e) {
       setKeepError((e as Error).message);
@@ -508,6 +522,7 @@ export function Guide() {
 
   // An intent opened from the Intents page: every choice as it stands, to change any of it.
   useEffect(() => {
+    if (!edit) return;
     const open = (e: Event) => {
       const intent = (e as CustomEvent).detail;
       setDraft({ ...draftOf(intent), slot });
@@ -526,6 +541,10 @@ export function Guide() {
     [maxContext]);
   const excluded = bounds.exclude.kv_cache_dtype ?? [];
   const running = survey?.state === "running" || download !== null || starting;
+  // Asked for, and not yet heard from: a survey before its first line, a download before
+  // its first bytes -- the button says it is under way rather than looking idle.
+  const waiting = starting || (survey?.state === "running" && progress.length === 0)
+    || (download !== null && download.bytes === 0);
   const changeMode = (m: QuantMode) => setDraft((d) => ({
     ...d, quantMode: m, pinned: null,
     bounds: { ...d.bounds, prefer: m === "exact" ? d.bounds.prefer.filter((p) => p !== "quality")
@@ -572,6 +591,14 @@ export function Guide() {
   );
   const slotNow = slots.find((x) => (x.id ? x.name : "") === slot);
 
+  if (edit && !draft.editing) {
+    return (
+      <p className="quiet">
+        Nothing is being edited: choose <b>edit</b> on an intent, on the <a href="#/intents">Intents</a> page.
+        {saved && ` ${saved.edited ? "Saved" : "Created"} ${saved.handle}.`}
+      </p>
+    );
+  }
   return (
     <div className="guide">
       {error && <p className="error">{error}</p>}
@@ -848,16 +875,16 @@ export function Guide() {
             </select>
           </label>
           {quantMode === "exact" ? (
-            <button disabled={!revision || running} onClick={cached ? startSurvey : downloadThenSurvey}>
+            <Act disabled={!revision || running} busy={waiting} run={cached ? startSurvey : downloadThenSurvey}>
               {cached ? "Survey this slot" : "Download and survey"}
-            </button>
+            </Act>
           ) : (
-            <button disabled={!selected?.choices.length || running} onClick={startSurvey}
-                    title="one start, of a downloaded quant if the rule allows one; every other quant predicted from it">
+            <Act disabled={!selected?.choices.length || running} busy={waiting} run={startSurvey}
+                 title="one start, of a downloaded quant if the rule allows one; every other quant predicted from it">
               Survey this slot
-            </button>
+            </Act>
           )}
-          {survey?.state === "running" && <button onClick={() => api.cancelFit()}>cancel</button>}
+          {survey?.state === "running" && <Act run={() => api.cancelFit()}>cancel</Act>}
         </div>
         {box && <BoxLine box={box} slot={slotNow} />}
         {(() => {
@@ -953,11 +980,14 @@ export function Guide() {
             <label>Name (optional)
               <input value={name} onChange={(e) => update({ name: e.target.value })} placeholder={handle || "the handle"} />
             </label>
-            <button disabled={!handle || !!handleProblem} onClick={() => save(false)}>
-              {draft.editing ? "Save changes" : "Create intent"}</button>
-            <button disabled={!handle || !!handleProblem} onClick={() => save(true)}>
-              {draft.editing ? "Save and refit" : "Create and fit"}</button>
-            {draft.editing && <button className="add" onClick={reset}>stop editing</button>}
+            <Act disabled={!handle || !!handleProblem} run={() => save(false)}>
+              {draft.editing ? "Save changes" : "Create intent"}</Act>
+            <Act disabled={!handle || !!handleProblem} run={() => save(true)}>
+              {draft.editing ? "Save and refit" : "Create and fit"}</Act>
+            {draft.editing && (
+              <button className="add" onClick={() => { reset(); window.location.hash = "#/intents"; }}>
+                stop editing</button>
+            )}
           </div>
           {keepError && <p className="error">{keepError}</p>}
         </div>

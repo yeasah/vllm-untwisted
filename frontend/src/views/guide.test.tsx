@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { FakeSource, serve } from "../test-setup";
 import { Guide } from "./Guide";
@@ -548,9 +548,17 @@ describe("guide, keeping and editing", () => {
       }
       return previous(path, init);
     });
+    // The guide itself is not an edit: an intent opened to edit has its own page.
     render(<Guide />);
     act(() => { window.dispatchEvent(new CustomEvent("untwisted:edit-intent", { detail: intent })); });
+    expect(screen.queryByText(/Editing Coder/)).toBeNull();
+    cleanup();
+    const { EditIntent } = await import("./Guide");
+    render(<EditIntent />);
+    expect(await screen.findByText(/Nothing is being edited/)).toBeTruthy();
+    act(() => { window.dispatchEvent(new CustomEvent("untwisted:edit-intent", { detail: intent })); });
     expect(await screen.findByText(/Editing Coder/)).toBeTruthy();
+    expect(document.querySelector("section.pane:not([hidden])")!.getAttribute("aria-label")).toBe("explore");
     fireEvent.click(screen.getByText("Save changes"));            // no survey needed to save an edit
     await waitFor(() => expect(patched.length).toBe(1));
     expect(patched[0]).toMatchObject({ handle: "coder", modes: [{ mode: "mode_x" }],

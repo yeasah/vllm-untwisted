@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, type CatalogueEntry, type Fit, type Intent, type Loras } from "../api/client";
 import { useEvents } from "../api/events";
+import { Act } from "../components/Act";
 import { PointGrid } from "../components/PointGrid";
 import { handleIssue } from "./Guide";
 import { bucket } from "./Modes";
@@ -77,7 +78,10 @@ export function Intents() {
             </p>
             {open === i.id && <Identity intent={i} onChanged={load} />}
             {open === i.id && i.model && <ModesEdit intent={i} onChanged={load} />}
-            {open === i.id && <FitSummary intent={i.id} />}
+            {open === i.id && (req ? <FitSummary intent={i.id} /> : (
+              <p className="quiet">It runs {i.configuration ?? "a configuration"} as made by hand: it states no
+                requirements, so there is nothing to fit.</p>
+            ))}
           </section>
         );
       })}
@@ -88,7 +92,7 @@ export function Intents() {
 /** Open an intent in the guide, to change any of it: the guide is told, and shown. */
 export function editInGuide(intent: Intent) {
   window.dispatchEvent(new CustomEvent("untwisted:edit-intent", { detail: intent }));
-  window.location.hash = "#/guide";
+  window.location.hash = "#/edit";
 }
 
 /** What clients send for it, and what it is called: neither changes what was fitted. A
@@ -122,13 +126,33 @@ function Identity({ intent, onChanged }: { intent: Intent; onChanged: () => void
             keep {intent.handle} working too
           </label>
         )}
-        <button disabled={!changed || !!problem || !handle.trim()} onClick={save}>save</button>
+        <Act disabled={!changed || !!problem || !handle.trim()} run={save}>save</Act>
       </div>
-      {(intent.former_handles ?? []).length > 0 && (
-        <p className="quiet">Also answers to: {intent.former_handles!.map((h) => `${h.handle} (${h.kind})`).join(", ")}</p>
-      )}
+      <FormerHandles intent={intent} onChanged={onChanged} />
       {error && <p className="error">{error}</p>}
     </div>
+  );
+}
+
+/** Handles it had: an alias still answers for it; a retired one does not -- a client
+ * sending it is told the handle it became. Either can be forgotten, which frees it. */
+function FormerHandles({ intent, onChanged }: { intent: Intent; onChanged: () => void }) {
+  const former = intent.former_handles ?? [];
+  const forget = (h: string) => api.forgetHandle(h).then(onChanged).catch(() => {});
+  const list = (kind: string) => former.filter((h) => h.kind === kind).map((h) => (
+    <span key={h.handle} className="pill">{h.handle}
+      <button onClick={() => forget(h.handle)} title="forget it: it no longer answers, nor says what it became">×</button>
+    </span>
+  ));
+  return (
+    <>
+      {former.some((h) => h.kind === "alias") && (
+        <p className="quiet formers">Also answers to: {list("alias")}</p>
+      )}
+      {former.some((h) => h.kind === "retired") && (
+        <p className="quiet formers">Retired -- a client sending one is told it is now {intent.handle}: {list("retired")}</p>
+      )}
+    </>
   );
 }
 
@@ -162,6 +186,7 @@ function ModesEdit({ intent, onChanged }: { intent: Intent; onChanged: () => voi
   const [loras, setLoras] = useState<Loras | null>(null);
   const [fits, setFits] = useState<Fit[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState<string | null>(null);
   useEffect(() => {
     api.catalogue().then((c) => setModes(c.find((m) => m.name === intent.model)?.entries.mode ?? []))
       .catch(() => {});
@@ -185,8 +210,10 @@ function ModesEdit({ intent, onChanged }: { intent: Intent; onChanged: () => voi
   };
   const toggle = (m: CatalogueEntry, want: boolean) => {
     const next = want ? [...on, m.id] : [...on].filter((x) => x !== m.id);
+    setSaving(m.id);
     api.patchIntent(intent.id, { modes: next.map((mode) => ({ mode })) })
-      .then(() => { setError(null); onChanged(); }).catch((e) => setError(e.message));
+      .then(() => { setError(null); onChanged(); }).catch((e) => setError(e.message))
+      .finally(() => setSaving(null));
   };
   return (
     <div className="modesedit">
@@ -196,9 +223,9 @@ function ModesEdit({ intent, onChanged }: { intent: Intent; onChanged: () => voi
           const why = on.has(m.id) ? null : staling(m);
           return (
             <label key={m.id} className="check" title={why ? `would stale its fit: ${why}` : undefined}>
-              <input type="checkbox" checked={on.has(m.id)} disabled={!!why}
+              <input type="checkbox" checked={on.has(m.id)} disabled={!!why || saving !== null}
                      onChange={(e) => toggle(m, e.target.checked)} />
-              {m.name}{m.lora && rank(m) != null ? <span className="quiet"> r{rank(m)}</span> : null}
+              {saving === m.id && <span className="spinner" aria-hidden />}{m.name}{m.lora && rank(m) != null ? <span className="quiet"> r{rank(m)}</span> : null}
             </label>
           );
         })}
@@ -218,8 +245,8 @@ function Delete({ intent, onDeleted }: { intent: Intent; onDeleted: () => void }
       {error ? <span className="error">{error} </span>
              : <span>delete {intent.handle} and its fits? </span>}
       {!error && (
-        <button onClick={() => api.deleteIntent(intent.id).then(onDeleted)
-                                 .catch((e) => setError(e.message))}>delete</button>
+        <Act run={() => api.deleteIntent(intent.id).then(onDeleted)
+                                 .catch((e) => setError(e.message))}>delete</Act>
       )}
       <button onClick={() => { setAsking(false); setError(null); }}>{error ? "ok" : "cancel"}</button>
     </span>

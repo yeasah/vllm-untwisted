@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, type Intent, type Point, type SlotInfo } from "../api/client";
 import { useEvents } from "../api/events";
+import { Act } from "../components/Act";
 import { PointGrid } from "../components/PointGrid";
 import { k, kvLabel } from "../names";
 import { Fits, quantOf } from "./Intents";
@@ -49,21 +50,28 @@ export function FitView() {
   useEffect(load, [load]);
 
   useEvents("fit.", ({ type, data }) => {
-    if (type === "fit.started") setRunning({ intent: String(data.intent), name: String(data.name) });
-    if (type === "fit.done") { setRunning(null); setRefresh((r) => r + 1); }
+    if (type === "fit.started") {
+      setRunning({ intent: String(data.intent), name: String(data.name) });
+      if (data.intent === id) setAsked(false);
+    }
+    if (type === "fit.done") { setRunning(null); setRefresh((r) => r + 1); setCancelling(false); }
     if (data.intent !== id) return;
     setEvents((evs) => (type === "fit.started" ? [{ type, data }] : [...evs, { type, data }]));
   });
 
+  // Asked for and not yet begun -- or ended: the buttons say so until the stream does.
+  const [asked, setAsked] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
   const start = async () => {
     setError(null);
+    setAsked(true);
     try {
       await api.fit(id!, null, {
         exclude_slots: excluded,
         limit: limit.trim() ? Number(limit) : null,
         confirms: confirms.trim() ? Number(confirms) : null,
       });
-    } catch (e) { setError((e as Error).message); }
+    } catch (e) { setError((e as Error).message); setAsked(false); }
   };
 
   if (!id) return <p className="quiet">No intent to fit: choose one on the Intents page.</p>;
@@ -89,11 +97,13 @@ export function FitView() {
         )}
         <div className="row">
           {mine ? (
-            <button onClick={() => api.cancelFit().catch((e) => setError(e.message))}>Cancel the fit</button>
+            <Act busy={cancelling} run={() => { setCancelling(true);
+              return api.cancelFit().catch((e) => { setCancelling(false); setError(e.message); }); }}>
+              {cancelling ? "Cancelling…" : "Cancel the fit"}</Act>
           ) : (
-            <button disabled={!!other || !req} onClick={start}>
-              {events.length ? "Fit again" : "Fit"}
-            </button>
+            <Act disabled={!!other || !req} busy={asked} run={start}>
+              {asked ? "Starting…" : events.length ? "Fit again" : "Fit"}
+            </Act>
           )}
           {other && <span className="quiet">a fit of {other} is running: one at a time</span>}
         </div>

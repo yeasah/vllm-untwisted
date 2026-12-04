@@ -346,6 +346,7 @@ export const api = {
                            events: { type: string; data: Record<string, unknown> }[] } | null>("GET", "/api/fit"),
   patchIntent: (id: string, body: Record<string, unknown>) =>
     call<Intent>("PATCH", `/api/intents/${encodeURIComponent(id)}`, body),
+  forgetHandle: (handle: string) => call<void>("DELETE", `/api/handles/${encodeURIComponent(handle)}`),
   cancelFit: () => call<{ cancelled: boolean }>("POST", "/api/fit/cancel"),
   createIntent: (body: { name: string; handle: string; model: string; requirements: Requirements;
                          modes?: { mode: string }[] }) =>

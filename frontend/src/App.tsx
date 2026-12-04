@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { useConnected } from "./api/events";
 import { Engines } from "./views/Engines";
 import { FitView } from "./views/FitView";
-import { Guide } from "./views/Guide";
+import { EditIntent, Guide } from "./views/Guide";
 import { Intents } from "./views/Intents";
 import { Slots } from "./views/Slots";
 
@@ -14,6 +14,8 @@ const VIEWS = {
   slots: { title: "Slots", view: Slots },
   // Always about one intent: reached from it, or from the guide -- not from the navigation.
   fit: { title: "Fit", view: FitView, hidden: true },
+  // An intent opened to change it: the guide's own draft is left as it was.
+  edit: { title: "Edit", view: EditIntent, hidden: true },
 } as const;
 type ViewName = keyof typeof VIEWS;
 

@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type Device, type SlotInfo, type Watched } from "../api/client";
 import { useEvents } from "../api/events";
+import { Act } from "../components/Act";
 
 const gib = (v: number | null | undefined) => (v == null ? "–" : `${v.toFixed(1)} GiB`);
 const SHARES = [1, 0.5, 1 / 3, 0.25];
@@ -211,6 +212,7 @@ function Card({ device: d, onChange }: { device: Device; onChange: () => void })
 
 function SlotRow({ slot: s, name, onChange }: { slot: SlotInfo; name: (u: string) => string; onChange: () => void }) {
   const [editing, setEditing] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [title, setTitle] = useState(s.name);
   const [share, setShare] = useState(String(Math.round((s.share ?? 1) * 1000) / 10));
   const [error, setError] = useState<string | null>(null);
@@ -229,7 +231,7 @@ function SlotRow({ slot: s, name, onChange }: { slot: SlotInfo; name: (u: string
         <div className="row">
           <label>Name<input value={title} onChange={(e) => setTitle(e.target.value)} /></label>
           <label>Share of each card (%)<input value={share} onChange={(e) => setShare(e.target.value)} /></label>
-          <button onClick={save}>save</button>
+          <Act run={save}>save</Act>
           <button className="add" onClick={() => setEditing(false)}>cancel</button>
         </div>
       ) : (
@@ -240,8 +242,10 @@ function SlotRow({ slot: s, name, onChange }: { slot: SlotInfo; name: (u: string
           {s.engines > 0 && ` · ${s.engines} engine${s.engines > 1 ? "s" : ""} running`}
           {s.unusable && <span className="warn"> · unusable: {s.unusable}</span>}
           {" "}<button className="add" onClick={() => setEditing(true)}>edit</button>
-          <button className="add" disabled={s.engines > 0} title={s.engines ? "stop its engines first" : "remove it"}
-                  onClick={() => api.deleteSlot(s.id).then(onChange).catch((e) => setError(e.message))}>delete</button>
+          <button className="add" disabled={s.engines > 0 || deleting} title={s.engines ? "stop its engines first" : "remove it"}
+                  onClick={() => { setDeleting(true); api.deleteSlot(s.id).then(onChange)
+                    .catch((e) => setError(e.message)).finally(() => setDeleting(false)); }}>
+            {deleting && <span className="spinner" aria-hidden />}delete</button>
         </p>
       )}
       {s.description && <p className="quiet">{s.description}</p>}
@@ -296,7 +300,7 @@ function NewSlot({ devices, onMade }: { devices: Device[]; onMade: () => void })
           }} />
         </label>
         <label>Name<input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="e.g. half-gpu0" /></label>
-        <button disabled={!chosen.length || !title.trim() || unlike} onClick={make}>Add slot</button>
+        <Act disabled={!chosen.length || !title.trim() || unlike} run={make}>Add slot</Act>
       </div>
       {cards.length > 0 && (
         <p className="quiet">
