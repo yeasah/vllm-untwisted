@@ -318,3 +318,62 @@ describe("guide, what the catalogue says of a model", () => {
     await waitFor(() => expect(selects.at(-1)!.select).toMatchObject({ use: "chat" }));
   });
 });
+
+describe("guide, modes", () => {
+  const MiB = 2 ** 20;
+  function withModes(facts: Record<string, unknown> = {}) {
+    const asked = setupEvals();
+    serve("/api/catalogue", [{ id: "cat_m", name: "Org/M", use: "agentic", entries: {
+      quant: [{ id: "cat_q", name: "EXL3", repo: "org/m" }],
+      mode: [{ id: "mode_fast", name: "Fast", lora: "lora_fast", description: "quick answers" },
+             { id: "mode_plain", name: "Instruct", sampling: "s1" }],
+      lora: [{ id: "lora_fast", name: "Fast" }] } }]);
+    serve("/api/loras?model=Org%2FM", {
+      loras: [{ id: "lora_fast", name: "Fast", repo: "org/fast", rank: 24, downloaded: false, error: null }],
+      ranks: [1, 8, 16, 32, 64], bytes_per_rank: { attention: 10 * MiB, mlp: 6 * MiB },
+      refused: { exl3: "LoRA is refused on EXL3 MoE models" } });
+    serve("/api/facts?repo=org%2Fm&revision=4.0bpw", { summary: {
+      architecture: "M", experts: null, experts_per_token: null, max_position_embeddings: 262144,
+      weights_gib: 8, vram_gib: 8, vision_gib: 0, ...facts } });
+    return asked;
+  }
+  async function opened() {
+    render(<Guide />);
+    const el = (await screen.findByText(/^Model/)).closest("label")!.querySelector("select")!;
+    await waitFor(() => expect([...el.options].some((o) => o.value === "Org/M")).toBe(true));
+    fireEvent.change(el, { target: { value: "Org/M" } });
+  }
+
+  it("says a LoRA mode's rank and cost, surveys with it, and keeps it on the intent", async () => {
+    const { surveyed_, created } = withModes();
+    await opened();
+    expect(await screen.findByText(/LoRA Fast, rank 24, not downloaded/)).toBeTruthy();
+    fireEvent.click(screen.getByText("Fast").closest("label")!.querySelector("input")!);
+    // Rank 24 is reserved as 32: 32 x 16 MiB.
+    expect(await screen.findByText(/Largest rank 24, so vLLM reserves rank 32. LoRA buffers take about 0.50 GiB/)).toBeTruthy();
+    const button = await screen.findByText("Survey this slot");
+    await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(button);
+    await waitFor(() => expect(surveyed_.length).toBe(1));
+    expect((surveyed_[0] as unknown as { modes: string[] }).modes).toEqual(["mode_fast"]);
+    act(() => FakeSource.last!.emit("survey.done", { id: "int_s", state: "done" }));
+    const batch = (await screen.findByText(/^LoRAs in one batch/)).closest("label")!.querySelector("input")!;
+    fireEvent.change(batch, { target: { value: "2" } });
+    expect(await screen.findByText(/about 1.0 GiB of VRAM for 2 adapters in one batch/)).toBeTruthy();
+    fireEvent.change(screen.getByPlaceholderText("e.g. coder"), { target: { value: "coder" } });
+    fireEvent.click(screen.getByText("Create intent"));
+    await waitFor(() => expect(created.length).toBe(1));
+    const made = created[0] as unknown as { modes: unknown; requirements: { at_least: { loras: number } } };
+    expect(made.modes).toEqual([{ mode: "mode_fast" }]);
+    expect(made.requirements.at_least.loras).toBe(2);
+  });
+
+  it("offers no LoRA mode where the quants cannot take one", async () => {
+    withModes({ experts: 128, experts_per_token: 8 });
+    await opened();
+    const fast = (await screen.findByText("Fast")).closest("label")!.querySelector("input")!;
+    await waitFor(() => expect(fast.disabled).toBe(true));
+    expect(screen.getByText(/LoRA is refused on EXL3 MoE models/)).toBeTruthy();
+    expect(screen.getByText("Instruct").closest("label")!.querySelector("input")!.disabled).toBe(false);
+  });
+});

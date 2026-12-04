@@ -24,6 +24,8 @@ FAKE = str(Path(__file__).parent / "fake_engine.py")
 CATALOGUE = """\
     models:
     - model: 'Org/Base'
+      quants:
+      - {name: 'BF16', repo: 'org/base'}
       loras:
       - name: 'Fast'
         repo: 'org/fast-lora'
@@ -61,6 +63,7 @@ def cache_lora(cache: Path, repo: str, rank: int, sub: str | None = None) -> Pat
     target = snap / sub if sub else snap
     target.mkdir(parents=True)
     (target / "adapter_config.json").write_text(json.dumps({"r": rank}))
+    (target / "adapter_model.safetensors").write_bytes(b"")
     (root / "refs").mkdir()
     (root / "refs" / "main").write_text("abc123")
     return target
@@ -167,6 +170,46 @@ async def test_an_adapter_not_in_the_cache_is_fetched_and_a_failure_said(cache):
     read from it, never stated in the catalogue. Offline, as here, the refusal says why."""
     with pytest.raises(adapters.AdapterError, match="cannot download"):
         await adapters.locate({"repo": "org/not-downloaded"}, (sys.executable,))
+
+
+def test_a_config_read_ahead_is_not_an_adapter_to_serve(cache):
+    """Reading an adapter's rank ahead fetches its config alone: that tells its rank, but
+    a start still needs its weights downloaded."""
+    cache_lora(cache, "org/ahead-lora", 16)
+    (cache / "models--org--ahead-lora/snapshots/abc123/adapter_model.safetensors").unlink()
+    entry = {"repo": "org/ahead-lora"}
+    assert adapters.cached_rank(entry) == 16
+    assert adapters.cached(entry) is None
+    assert adapters.cached({"repo": "org/fast-lora"}) is not None
+
+
+async def test_a_config_is_read_from_the_cache_before_the_hub(cache):
+    assert (await adapters.config({"repo": "org/fast-lora"}, (sys.executable,)))["r"] == 32
+    with pytest.raises(adapters.AdapterError, match="cannot read"):
+        await adapters.config({"repo": "org/nowhere-lora"}, (sys.executable,))
+
+
+def test_lora_buffers_are_every_wrapped_layer_at_rank_one():
+    """A dense model: q, k, v packed and o; gate and up packed and down -- each rank x (in
+    per slice + out) -- with the embedding and head wrapped whatever the adapter targets."""
+    config = {"hidden_size": 8, "num_hidden_layers": 2, "num_attention_heads": 2,
+              "num_key_value_heads": 1, "head_dim": 4, "intermediate_size": 16,
+              "vocab_size": 100}
+    got = adapters.buffer_elements(config)
+    assert got["attention"] == 2 * ((3 * 8 + (2 + 2) * 4) + (2 * 4 + 8))
+    assert got["mlp"] == 2 * ((2 * 8 + 2 * 16) + (16 + 8))
+    assert got["embedding_head"] == 2 * (100 + 8) and got["experts"] == 0
+    moe = adapters.buffer_elements({**config, "num_experts": 4, "moe_intermediate_size": 6})
+    assert moe["experts"] == 2 * 4 * 3 * (8 + 6) and moe["mlp"] == 0
+    # An output gate doubles q; a linear-attention layer is q, k, v, z in four slices,
+    # b and a in two, and out.
+    gated = adapters.buffer_elements({**config, "attn_output_gate": True})
+    assert gated["attention"] - got["attention"] == 2 * (2 * 4)
+    hybrid = adapters.buffer_elements(
+        {**config, "linear_num_key_heads": 1, "linear_key_head_dim": 4,
+         "linear_num_value_heads": 2, "linear_value_head_dim": 4}, {"full": 1, "linear": 1})
+    assert hybrid["attention"] == ((3 * 8 + (2 + 2) * 4) + (2 * 4 + 8)) + \
+        ((4 * 8 + 2 * 4 + 2 * 8) + (2 * 8 + 2 * 2) + (2 * 4 + 8))
 
 
 def test_the_slot_rank_is_the_smallest_vllm_size_that_holds_them():
@@ -293,6 +336,15 @@ async def test_an_item_on_its_own_is_a_mode_like_any_other(manager, endpoint, st
     base = store.find_entry("model", "Org/Base")
     assert sent(events)["model"] == store.find_entry("lora", "Fast", base.id).id
     assert "temperature" not in sent(events)  # nothing but the adapter
+
+
+async def test_an_intent_mixing_loras_in_a_batch_starts_with_room_for_them(
+        manager, endpoint, store):
+    from vllm_untwisted.requirements import Requirements
+    store.update_intent("Alpha", requirements=Requirements(quant="BF16", concurrency=4,
+                                                           loras=2))
+    await endpoint.post("/v1/chat/completions", json=chat("alpha"))
+    assert handed(manager)["max_loras"] == 2
 
 
 async def test_the_configurations_own_lora_sizing_is_kept(manager, endpoint, store):

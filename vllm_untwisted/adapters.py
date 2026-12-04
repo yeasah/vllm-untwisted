@@ -58,23 +58,56 @@ def snapshot(repo: str, revision: str = "main", cache: Path | None = None) -> Pa
     return found if found.is_dir() else None
 
 
-def cached(entry: dict, cache: Path | None = None) -> Path | None:
-    """The adapter's directory in the cache, if its files are there."""
+#: An adapter's weights, under either name PEFT saves them.
+WEIGHTS = ("adapter_model.safetensors", "adapter_model.bin")
+
+
+def _dir(entry: dict, cache: Path | None) -> Path | None:
     snap = snapshot(entry["repo"], entry.get("revision") or "main", cache)
     if snap is None:
         return None
-    local = snap / entry["path"] if entry.get("path") else snap
-    return local if (local / "adapter_config.json").is_file() else None
+    return snap / entry["path"] if entry.get("path") else snap
+
+
+def cached(entry: dict, cache: Path | None = None) -> Path | None:
+    """The adapter's directory in the cache, if its weights are there -- not only its
+    config, which reading it ahead (`config`) leaves on its own."""
+    local = _dir(entry, cache)
+    if local is None or not (local / "adapter_config.json").is_file():
+        return None
+    return local if any((local / w).is_file() for w in WEIGHTS) else None
+
+
+def cached_config(entry: dict, cache: Path | None = None) -> dict | None:
+    """The adapter's `adapter_config.json`, if it is in the cache -- with its weights, or
+    read ahead alone."""
+    local = _dir(entry, cache)
+    if local is None or not (local / "adapter_config.json").is_file():
+        return None
+    return json.loads((local / "adapter_config.json").read_text())
 
 
 def cached_rank(entry: dict, cache: Path | None = None) -> int | None:
-    """The adapter's rank, if its files are in the cache; None if they are not yet. For
+    """The adapter's rank, if its config is in the cache; None if it is not yet. For
     judging a fit before anything starts -- `locate` is what a start uses."""
-    local = cached(entry, cache)
-    if local is None:
-        return None
-    rank = json.loads((local / "adapter_config.json").read_text()).get("r")
+    rank = (cached_config(entry, cache) or {}).get("r")
     return rank if isinstance(rank, int) else None
+
+
+async def config(entry: dict, launcher: Sequence[str]) -> dict:
+    """The adapter's `adapter_config.json`: from the cache, or fetched alone -- a small
+    file, read to show its rank before anyone chooses it."""
+    found = cached_config(entry)
+    if found is not None:
+        return found
+    from vllm_untwisted.templates import HubError, run
+    try:
+        fetched = await run({"op": "adapter_config", **{k: entry.get(k) for k in
+                                                         ("repo", "path", "revision")}},
+                            launcher, timeout=60.0)
+    except HubError as exc:
+        raise AdapterError(str(exc)) from None
+    return fetched["config"]
 
 
 async def locate(entry: dict, launcher: Sequence[str]) -> Located:
@@ -102,3 +135,63 @@ def slot_rank(ranks: list[int]) -> int:
         if size >= need:
             return size
     raise AdapterError(f"a rank of {need} is larger than vLLM supports ({RANKS[-1]})")
+
+
+def buffer_elements(config: dict, kinds: dict[str, int] | None = None) -> dict[str, int]:
+    """What vLLM's LoRA buffers hold for one adapter slot at rank 1, in elements: an
+    estimate from the model's text config, to show before a fit measures it.
+
+    vLLM 0.34 wraps every layer LoRA can apply to, not only those an adapter targets, and
+    gives each `max_loras` slots of `max_lora_rank`: A is rank x in, B is out x rank, per
+    packed slice (`lora/layers/base_linear.py`). So a layer costs rank x (slices x in +
+    out). Full attention is q, k, v packed -- q twice as wide with an output gate -- and o;
+    a linear-attention layer (`kinds`, GatedDeltaNet as Qwen3.5 names it) is q, k, v, z
+    packed in four slices, b and a in two, and out. Experts are wrapped too, each one's own
+    (`lora/layers/fused_moe.py`): rank x 3 x (hidden + its intermediate) an expert. The
+    embedding and the head are wrapped whatever the adapter targets: vocab x rank and
+    hidden x rank each. Tensor parallelism, which splits some of it, is not counted: the
+    figure is the whole engine's. Checked on Qwen3.8-27B with a rank-32 adapter: 0.49 GiB
+    estimated, 0.52 measured in vLLM's model load (2026-12-03).
+
+    On EXL3 the experts never are: the plugin refuses LoRA on an EXL3 MoE model outright,
+    since its expert kernel does not fit vLLM's LoRA interface (`EXL3_MOE_REFUSED`)."""
+    h = int(config.get("hidden_size") or 0)
+    layers = int(config.get("num_hidden_layers") or 0)
+    heads = int(config.get("num_attention_heads") or 0)
+    kv = int(config.get("num_key_value_heads") or heads)
+    hd = int(config.get("head_dim") or (h // heads if heads else 0))
+    q = heads * hd * (2 if config.get("attn_output_gate") else 1)
+    attention = (3 * h + q + 2 * kv * hd) + (heads * hd + h)
+    linear_layers = (kinds or {}).get("linear", 0)
+    nk, dk = int(config.get("linear_num_key_heads") or 0), int(config.get("linear_key_head_dim") or 0)
+    nv, dv = (int(config.get("linear_num_value_heads") or 0),
+              int(config.get("linear_value_head_dim") or 0))
+    if linear_layers and nk and nv:
+        linear = ((4 * h + 2 * nk * dk + 2 * nv * dv) + (2 * h + 2 * nv) + (nv * dv + h))
+    else:
+        linear = attention                      # of a like size, where not described
+    experts = next((config[k] for k in ("num_experts", "n_routed_experts", "num_local_experts")
+                    if isinstance(config.get(k), int)), 0)
+    mlp = expert = 0
+    if experts:
+        mi = int(config.get("moe_intermediate_size") or config.get("intermediate_size") or 0)
+        expert = experts * 3 * (h + mi)
+        shared = int(config.get("shared_expert_intermediate_size") or 0)
+        mlp = (2 * h + 2 * shared) + (shared + h) if shared else 0
+    else:
+        i = int(config.get("intermediate_size") or 0)
+        mlp = (2 * h + 2 * i) + (i + h)
+    vocab = int(config.get("vocab_size") or 0)
+    return {"attention": (layers - linear_layers) * attention + linear_layers * linear,
+            "mlp": layers * mlp, "experts": layers * expert,
+            "embedding_head": 2 * (vocab + h)}
+
+
+#: Bytes an element of the LoRA buffers: the model's dtype, 16-bit for everything served.
+BUFFER_BYTES = 2
+
+
+#: Why an EXL3 MoE model cannot take an adapter (the plugin's docs/lora.md).
+EXL3_MOE_REFUSED = ("LoRA is refused on EXL3 MoE models: the plugin's expert kernel does not "
+                    "fit vLLM's LoRA interface, and vLLM wraps the experts whatever an adapter "
+                    "targets")

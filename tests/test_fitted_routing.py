@@ -32,6 +32,7 @@ def cache_lora(cache: Path, repo: str, rank: int) -> None:
     root = cache / f"models--{repo.replace('/', '--')}"
     (root / "snapshots" / "abc123").mkdir(parents=True)
     (root / "snapshots" / "abc123" / "adapter_config.json").write_text(json.dumps({"r": rank}))
+    (root / "snapshots" / "abc123" / "adapter_model.safetensors").write_bytes(b"")
     (root / "refs").mkdir()
     (root / "refs" / "main").write_text("abc123")
 

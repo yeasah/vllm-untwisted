@@ -59,6 +59,10 @@ class Requirements:
     concurrency: int = 1
     #: KV cache needed in total, as a multiple of `context`.
     kv_reserve: float = 1.0
+    #: LoRAs one batch may mix (`max_loras`): with modes of different adapters in use at
+    #: once, more than one lets them share a batch rather than wait their turn -- at the
+    #: cost of LoRA buffers for each (`adapters.buffer_elements`). Meaningless without LoRA.
+    loras: int = 1
     tools: bool = False
     reasoning: bool = False
     vision: bool = False
@@ -90,7 +94,7 @@ class Requirements:
         return {
             "quant": self.quant, "revision": self.revision,
             "at_least": {"context": self.context, "sequences": self.concurrency,
-                         "kv_reserve": self.kv_reserve},
+                         "kv_reserve": self.kv_reserve, "loras": self.loras},
             "at_most": {"slowdown": self.max_slowdown},
             "exclude": {k: list(v) for k, v in self.exclude.items() if v},
             "prefer": list(self.prefer),
@@ -116,6 +120,7 @@ class Requirements:
             context=least.get("context", defaults.context),
             concurrency=least.get("sequences", defaults.concurrency),
             kv_reserve=least.get("kv_reserve", defaults.kv_reserve),
+            loras=least.get("loras", defaults.loras),
             max_slowdown=most.get("slowdown", defaults.max_slowdown),
             exclude=_exclusions(doc.get("exclude")),
             prefer=tuple(doc.get("prefer", defaults.prefer)),
@@ -159,6 +164,9 @@ def check(req: Requirements, store, model_id: str | None) -> Requirements:
         raise ValueError(f"{quant.name} is served from its repository's main branch")
     if req.context < 1 or req.concurrency < 1:
         raise ValueError("context and concurrency are at least one")
+    if not 1 <= req.loras <= req.concurrency:
+        raise ValueError(f"LoRAs in one batch are between one and one per sequence "
+                         f"(1 to {req.concurrency}), not {req.loras}")
     if not 1.0 <= req.kv_reserve <= req.concurrency:
         raise ValueError(f"the KV reserve is between one context and one per sequence "
                          f"(1 to {req.concurrency}), not {req.kv_reserve}")

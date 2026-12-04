@@ -146,6 +146,8 @@ class AtLeast(BaseModel):
     context: int = 32768
     sequences: int = 1
     kv_reserve: float = 1.0
+    #: LoRAs one batch may mix (`max_loras`).
+    loras: int = 1
 
 
 class AtMost(BaseModel):
@@ -252,6 +254,9 @@ class SurveyIn(BaseModel):
     requirements: RequirementsIn
     #: A slot, by name or id; the box's first if left out.
     slot: str | None = None
+    #: The catalogue modes it would expose, by id or name: their adapters take VRAM, so a
+    #: survey measures with them as the intent's engine would run.
+    modes: list[str] = Field(default_factory=list)
 
 
 class EvaluateIn(BaseModel):

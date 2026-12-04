@@ -30,8 +30,9 @@ from fastapi import APIRouter, FastAPI, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 
 from vllm_untwisted.api.events import CLOSED, EventBus
-from vllm_untwisted import choose, engine_env, evals, facts, fit, render, selection, templates
+from vllm_untwisted import adapters, choose, engine_env, evals, facts, fit, render, selection, templates
 from vllm_untwisted.store import Intent, ids
+from vllm_untwisted.store.db import ModeLink
 from vllm_untwisted.adapters import hub_cache, snapshot
 from vllm_untwisted import fingerprint as fp
 from vllm_untwisted.catalogue import load_shipped
@@ -769,10 +770,16 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
         # Measured at a modest context, whatever the floor: any start that holds predicts
         # the rest, and the floor is a bound each evaluation applies -- a survey at one no
         # configuration holds would measure nothing.
+        links = []
+        for ref in body.modes:
+            mode = store.get_entry(ref) or store.find_entry("mode", ref, model.id)
+            if mode is None or mode.kind != "mode" or mode.parent != model.id:
+                raise HTTPException(404, f"{model.name} has no mode {ref!r}")
+            links.append(ModeLink(mode.id, mode.name))
         stand_in = Intent(id=sid, name=f"survey of {model.name}", handle="survey",
                           configuration_id=None, description=None,
                           idle_release_minutes=None, origin="survey", model_id=model.id,
-                          modes=(), requirements=dataclasses.replace(
+                          modes=tuple(links), requirements=dataclasses.replace(
                               req, context=min(req.context, SURVEY_CONTEXT),
                               kv_reserve=1.0))
         slot_ref = body.slot or manager.slots()[0].id or None
@@ -1160,6 +1167,47 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
     def _choice_out(c: selection.Choice) -> dict:
         repo = app.state.store.get_entry(c.quant_id).doc["repo"]
         return {**c.to_doc(), "cached": _cached(repo, c.revision)}
+
+    @api.get("/loras")
+    async def model_loras(model: str) -> dict:
+        """A base model's catalogue LoRAs, each with its rank read ahead from its config --
+        a small file, fetched alone -- and whether its weights are downloaded; and what LoRA
+        costs in VRAM for it, per adapter slot (`max_loras`) per unit of `max_lora_rank`,
+        estimated from the model's config (`adapters.buffer_elements`)."""
+        store = app.state.store
+        base = store.get_entry(model) or store.find_entry("model", model)
+        if base is None or base.kind != "model":
+            raise HTTPException(404, f"no base model {model!r} in the catalogue")
+        loras = store.catalogue(kind="lora", parent=base.id)
+
+        async def one(entry) -> dict:
+            out = {"id": entry.id, "name": entry.name, "repo": entry.doc["repo"],
+                   "description": entry.description,
+                   "standalone": entry.doc.get("standalone", True),
+                   "downloaded": adapters.cached(entry.doc) is not None,
+                   "rank": None, "targets": None, "error": None}
+            try:
+                found = await adapters.config(entry.doc, DEFAULT_LAUNCHER)
+            except adapters.AdapterError as exc:
+                return {**out, "error": str(exc)}
+            rank = found.get("r")
+            targets = found.get("target_modules")
+            return {**out, "rank": rank if isinstance(rank, int) else None,
+                    "targets": targets if isinstance(targets, (list, str)) else None}
+
+        found = await asyncio.gather(*(one(e) for e in loras))
+        try:
+            found_facts = await _facts(base.name, "main")
+            elements = adapters.buffer_elements(facts.text_config(found_facts),
+                                                facts.layer_kinds(found_facts))
+        except HTTPException:
+            elements = None
+        return {"loras": list(found), "ranks": list(adapters.RANKS),
+                # A family's own limit, beside the cost: an EXL3 MoE cannot take one.
+                "refused": {"exl3": adapters.EXL3_MOE_REFUSED}
+                if elements and elements["experts"] else {},
+                "bytes_per_rank": None if elements is None
+                else {k: v * adapters.BUFFER_BYTES for k, v in elements.items()}}
 
     @api.get("/quants")
     async def model_quants(model: str) -> list[dict]:

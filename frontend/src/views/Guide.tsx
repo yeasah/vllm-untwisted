@@ -7,13 +7,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   api, type BoxSlot, type Bounds, type CatalogueModel, type Compromise, type Evaluation,
-  type Box, type Evals, type FactsSummary, type Features, type Ladder, type Point, type Revisions,
+  type Box, type Evals, type FactsSummary, type Features, type Ladder, type Loras, type Point,
+  type Revisions,
   type Select, type Selected, type Survey,
 } from "../api/client";
 import { useEvents } from "../api/events";
 import { PointGrid } from "../components/PointGrid";
 import { formatMetric, type Metric } from "../components/QualityChart";
 import { k, KV_DTYPES, kvLabel } from "../names";
+import { Modes } from "./Modes";
 import { type QuantMode, QuantRule, type Rule } from "./QuantRule";
 
 const PRIORITIES = ["quality", "performance", "kv_precision", "context"] as const;
@@ -42,6 +44,8 @@ interface Draft {
   rule: Rule;
   /** The quant lines a rule keeps to, or null for all of the family's. */
   lines: string[] | null;
+  /** The catalogue modes the intent will expose, by id. */
+  modes: string[];
   chart: Metric;
   /** What the survey was of: a change to any of it needs another. */
   surveyKey: string | null;
@@ -53,10 +57,10 @@ interface Draft {
 const FRESH: Draft = {
   model: "", quant: "", revision: "", features: { tools: true, reasoning: true, vision: false },
   offloadGib: 16, slot: "", surveyId: null, handle: "", name: "", pinned: null, offloadVision: true,
-  quantMode: "evals", minBits: 4, chart: "kld", surveyKey: null, lines: null,
+  quantMode: "evals", minBits: 4, chart: "kld", surveyKey: null, lines: null, modes: [],
   rule: { family: "", use: "agentic", rank_by: "kld", limits: [] },
   bounds: {
-    at_least: { context: 32768, sequences: 4, kv_reserve: 1 },
+    at_least: { context: 32768, sequences: 4, kv_reserve: 1, loras: 1 },
     at_most: { slowdown: 0.1 }, exclude: {}, prefer: ["quality", "kv_precision"],
   },
 };
@@ -141,11 +145,15 @@ export function Guide() {
   // -- a quant chosen by a rule ---------------------------------------------------------
   const [evals, setEvals] = useState<Evals | null>(null);
   const [ladders, setLadders] = useState<Ladder[]>([]);
+  const [loras, setLoras] = useState<Loras | null>(null);
   const [selected, setSelected] = useState<Selected | null>(null);
   useEffect(() => {
     setEvals(null);
     setLadders([]);
+    setLoras(null);
     if (!model) return;
+    // Every adapter's rank, read ahead: a mode's cost is known before it is chosen.
+    api.loras(model).then(setLoras).catch(() => setLoras(null));
     // The family the rule chooses within: EXL3 where there is one -- what this serves best.
     api.quants(model).then((found) => {
       setLadders(found);
@@ -208,6 +216,7 @@ export function Guide() {
   }, [model]);
 
   const moe = !!facts?.experts;
+  const usesLora = draft.modes.some((id) => entry?.entries.mode?.find((m) => m.id === id)?.lora);
   const multimodal = (facts?.vision_gib ?? 0) > 0;
   const maxContext = facts?.max_position_embeddings ?? 131072;
   const cached = revisions?.revisions.find((r) => r.revision === revision)?.cached ?? false;
@@ -251,8 +260,9 @@ export function Guide() {
                                                    : { gib: 0, families: [] },
     };
   };
-  const surveyKey = JSON.stringify(quantMode === "exact" ? [model, "exact", quant, revision]
-    : [model, quantMode, rule.family]);
+  // What the survey measured: the quant choice, and the modes -- whose adapters take VRAM.
+  const surveyKey = JSON.stringify([...(quantMode === "exact" ? [model, "exact", quant, revision]
+    : [model, quantMode, rule.family]), [...draft.modes].sort()]);
 
   // -- download, then survey -----------------------------------------------------------
   const [download, setDownload] = useState<{ bytes: number; total: number | null } | null>(null);
@@ -276,7 +286,8 @@ export function Guide() {
     setProgress([]);
     setEvaluation(null);
     try {
-      const started = await api.startSurvey({ model, slot: slot || null, requirements: requirements(true) });
+      const started = await api.startSurvey({ model, slot: slot || null, requirements: requirements(true),
+                                              modes: draft.modes });
       surveyId.current = started.id;
       update({ surveyId: started.id, surveyKey });
       setSurvey({ id: started.id, state: "running", model, slot: started.slot, error: null, attempts: [] });
@@ -351,6 +362,7 @@ export function Guide() {
     setDraft((d) => {
       const next = change(structuredClone(d.bounds));
       next.at_least.kv_reserve = Math.min(Math.max(next.at_least.kv_reserve, 1), next.at_least.sequences);
+      next.at_least.loras = Math.min(Math.max(next.at_least.loras ?? 1, 1), next.at_least.sequences);
       return { ...d, bounds: next };
     });
   };
@@ -396,7 +408,8 @@ export function Guide() {
     setKeepError(null);
     try {
       const intent = await api.createIntent({ name: name.trim() || handle, handle, model,
-                                             requirements: requirements() });
+                                             requirements: requirements(),
+                                             modes: draft.modes.map((mode) => ({ mode })) });
       setSaved(intent.handle);
       if (andFit) await api.fit(intent.id, slot || null);
     } catch (e) {
@@ -524,6 +537,12 @@ export function Guide() {
             </label>
           )}
         </div>}
+        {model && (
+          <Modes modes={entry?.entries.mode ?? []} loras={loras} chosen={draft.modes}
+                 onChange={(m) => update({ modes: m })} batch={bounds.at_least.loras ?? 1}
+                 refused={moe ? loras?.refused[quantMode === "exact"
+                   ? ladders.find((l) => l.name === quant)?.family ?? "" : rule.family] ?? null : null} />
+        )}
       </section>
 
       <section className="card">
@@ -598,6 +617,16 @@ export function Guide() {
             <NumberField value={bounds.at_least.sequences} min={1}
                          onChange={(v) => set((b) => { b.at_least.sequences = v; return b; })} />
           </label>
+          {usesLora && (
+            <label>LoRAs in one batch
+              <NumberField value={bounds.at_least.loras ?? 1} min={1} max={bounds.at_least.sequences}
+                           onChange={(v) => set((b) => { b.at_least.loras = v; return b; })} />
+              <span className="hint">
+                requests for different adapters share a batch up to this many; past it they wait
+                their turn. Each costs its own LoRA buffers.
+              </span>
+            </label>
+          )}
           <label>Of those, at full context together
             <NumberField value={bounds.at_least.kv_reserve} min={1} max={bounds.at_least.sequences} step={0.5}
                          disabled={bounds.at_least.sequences === 1}

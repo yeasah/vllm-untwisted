@@ -1984,6 +1984,16 @@ What each pane is, and what it needs underneath:
   rank, and if any are chosen, a summary of the largest rank and what it costs. *Needs*: ranks
   read ahead (adapter configs, a small fetch), and an estimate of LoRA memory -- max LoRAs times
   rank times the targeted projections -- to show before a fit measures it.
+  *Both exist (2026-12-03)*: `GET /api/loras` reads each adapter's `adapter_config.json` alone
+  (a config read ahead is not an adapter downloaded: `adapters.cached` wants weights), and
+  estimates the buffers from the model's config (`adapters.buffer_elements`). Not "the
+  targeted projections": vLLM 0.34 wraps **every** layer LoRA can apply to, whatever an adapter
+  targets -- gated attention's doubled q, linear attention's packed slices, the embedding and
+  head always, and an MoE's every expert. Qwen3.8-27B with Velocity (rank 32): 0.49 GiB
+  estimated, 0.52 measured in vLLM's model load; a second adapter in a batch cost as much
+  again, enough that 8K of context no longer fit on a 5060 Ti. An EXL3 MoE takes no LoRA at all
+  -- the plugin refuses it, since vLLM would wrap the experts -- so the guide offers none there.
+  Surveys now measure with the chosen modes' adapters, as fits always did.
 - **Quality.** What is known, simply put -- "the available quants keep 81-97% of facts" with
   evals, "1.5 to 6.0 bpw" without -- with a way into the full picture: explorable charts and the
   technical account, as the model cards present them. Then the preference: which metric matters
@@ -1997,6 +2007,9 @@ What each pane is, and what it needs underneath:
   (default 4), the KV reserve (default 1), and -- only when a LoRA mode is chosen, naming those
   modes -- LoRAs in one batch (default 1). *Needs*: `max_loras` as the intent's floor (step 4),
   with LoRA staleness at rank x `max_loras`.
+  *Exists (2026-12-03)*: `at_least.loras`, LoRAs in one batch (1 to the sequences), raised
+  into the engine's `max_loras` at launch so a fit's trial measures with it; a fit goes stale
+  when more are asked for than it was measured with.
 - **Performance.** With an MoE: host RAM for the expert cache, and how much slower than resident
   decode may be. Perhaps prefill chunking, and draft models where the catalogue names one --
   neither rendered yet.

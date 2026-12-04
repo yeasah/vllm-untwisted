@@ -85,7 +85,32 @@ export interface CatalogueModel {
   use?: "agentic";
   /** A practical minimum card, GiB, in common sizes; absent for one that fits anywhere. */
   min_vram?: number;
-  entries: { quant: { id: string; name: string; repo: string; revisions?: string }[] };
+  entries: {
+    quant: { id: string; name: string; repo: string; revisions?: string }[];
+    mode?: CatalogueEntry[];
+    lora?: CatalogueEntry[];
+  };
+}
+
+/** A catalogue entry: its name, and its own fields as the catalogue states them. */
+export interface CatalogueEntry {
+  id: string;
+  name: string;
+  description?: string | null;
+  lora?: string;
+  chat_template?: string;
+  sampling?: string;
+  implicit?: string;
+  [field: string]: unknown;
+}
+
+/** A base model's LoRAs, ranks read ahead, and what LoRA costs it (`GET /api/loras`). */
+export interface Loras {
+  loras: { id: string; name: string; repo: string; rank: number | null; downloaded: boolean;
+           error: string | null }[];
+  ranks: number[];
+  bytes_per_rank: Record<string, number> | null;
+  refused: Record<string, string>;
 }
 
 export interface Revisions {
@@ -123,7 +148,7 @@ export interface Box {
 }
 
 export interface Bounds {
-  at_least: { context: number; sequences: number; kv_reserve: number };
+  at_least: { context: number; sequences: number; kv_reserve: number; loras?: number };
   at_most: { slowdown: number };
   exclude: Record<string, string[]>;
   prefer: string[];
@@ -241,12 +266,14 @@ export const api = {
   facts: (repo: string, revision: string) =>
     call<{ summary: FactsSummary }>("GET", `/api/facts?repo=${encodeURIComponent(repo)}&revision=${encodeURIComponent(revision)}`),
   box: () => call<Box>("GET", "/api/box"),
-  startSurvey: (body: { model: string; slot: string | null; requirements: Requirements }) =>
+  startSurvey: (body: { model: string; slot: string | null; requirements: Requirements;
+                        modes?: string[] }) =>
     call<{ id: string; slot: string; model: string }>("POST", "/api/surveys", body),
   survey: (id: string) => call<Survey>("GET", `/api/surveys/${encodeURIComponent(id)}`),
   evaluate: (id: string, body: Bounds & { select?: Select | null; quants?: string[] | null }) =>
     call<Evaluation>("POST", `/api/surveys/${encodeURIComponent(id)}/evaluate`, body),
   evals: (model: string) => call<Evals>("GET", `/api/evals?model=${encodeURIComponent(model)}`),
+  loras: (model: string) => call<Loras>("GET", `/api/loras?model=${encodeURIComponent(model)}`),
   quants: (model: string) => call<Ladder[]>("GET", `/api/quants?model=${encodeURIComponent(model)}`),
   selectQuants: (body: { model: string; quant?: string | null; select: Select }) =>
     call<Selected>("POST", "/api/quants/select", body),
@@ -254,7 +281,8 @@ export const api = {
     call<{ key: string; state: string; bytes: number; total: number | null }>(
       "POST", "/api/downloads", { repo, revision }),
   cancelFit: () => call<{ cancelled: boolean }>("POST", "/api/fit/cancel"),
-  createIntent: (body: { name: string; handle: string; model: string; requirements: Requirements }) =>
+  createIntent: (body: { name: string; handle: string; model: string; requirements: Requirements;
+                         modes?: { mode: string }[] }) =>
     call<Intent>("POST", "/api/intents", body),
   fit: (intent: string, slot: string | null) =>
     call<unknown>("POST", `/api/intents/${encodeURIComponent(intent)}/fit`, { slot }),

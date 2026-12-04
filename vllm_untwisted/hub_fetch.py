@@ -90,6 +90,20 @@ def adapter(entry: dict) -> dict:
     return {"path": str(local), "revision": _commit(snap, entry.get("revision"))}
 
 
+def adapter_config(entry: dict) -> dict:
+    """An adapter's `adapter_config.json` alone -- its rank and targets, read ahead of
+    choosing it, without its weights."""
+    from huggingface_hub import hf_hub_download
+
+    sub = entry.get("path")
+    name = f"{sub}/adapter_config.json" if sub else "adapter_config.json"
+    try:
+        local = Path(hf_hub_download(entry["repo"], name, revision=entry.get("revision")))
+    except Exception as exc:
+        raise SystemExit(f"cannot read {entry['repo']}'s {name}: {exc}") from exc
+    return {"config": json.loads(local.read_text())}
+
+
 def branches(request: dict) -> dict:
     """A repo's branches, as the hub lists them now. EXL3 repos publish a branch per bit
     rate, so this is the list of what can be chosen."""
@@ -160,6 +174,8 @@ def main(argv: list[str]) -> None:
         out = template(request)
     elif op == "adapter":
         out = adapter(request)
+    elif op == "adapter_config":
+        out = adapter_config(request)
     elif op == "branches":
         out = branches(request)
     elif op == "size":

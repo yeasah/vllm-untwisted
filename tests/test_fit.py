@@ -109,6 +109,7 @@ async def box(tmp_path, monkeypatch):
     hub = tmp_path / "hub" / "models--org--wide-lora"
     (hub / "snapshots" / "abc123").mkdir(parents=True)
     (hub / "snapshots" / "abc123" / "adapter_config.json").write_text('{"r": 24}')
+    (hub / "snapshots" / "abc123" / "adapter_model.safetensors").write_bytes(b"")
     (hub / "refs").mkdir()
     (hub / "refs" / "main").write_text("abc123")
     monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "hub"))
@@ -659,8 +660,8 @@ async def test_a_dtype_refused_at_the_floor_is_not_tried_longer(box, monkeypatch
 
 # -- surveys: a slot's options before there is an intent -----------------------------------
 
-async def survey(c, app, **req):
-    body = {"model": "Org/M", "slot": "card0", "requirements": {
+async def survey(c, app, modes=(), **req):
+    body = {"model": "Org/M", "slot": "card0", "modes": list(modes), "requirements": {
         "quant": "EXL3", "revision": "4.0bpw", **req}}
     r = await c.post("/api/surveys", json=body)
     assert r.status_code == 202, r.text
@@ -944,3 +945,27 @@ async def test_a_rule_by_bits_takes_a_whole_family_and_can_be_narrowed(choosing)
     assert ladder["family"] == "exl3"
     assert {r["revision"]: r["bits"] for r in ladder["revisions"]} == \
         {"3.0bpw": 3.0, "4.0bpw": 4.0, "6.0bpw": 6.0}
+
+
+def test_more_loras_in_a_batch_than_measured_outgrows_a_fit():
+    doc = {"lora_rank": 32, "max_loras": 1}
+    assert fit.lora_outgrown(doc, 32, 1) is None
+    assert "2 LoRAs in a batch" in fit.lora_outgrown(doc, 32, 2)
+    assert fit.lora_outgrown({"lora_rank": 32, "max_loras": 2}, 16, 2) is None
+
+
+async def test_a_models_loras_say_their_rank_before_one_is_chosen(box):
+    c, store, app = box
+    r = (await c.get("/api/loras", params={"model": "Org/M"})).json()
+    [wide] = r["loras"]
+    assert (wide["name"], wide["rank"], wide["downloaded"]) == ("Wide", 24, True)
+    assert r["ranks"][:3] == [1, 8, 16] and set(r["bytes_per_rank"]) >= {"attention", "experts"}
+    assert r["refused"] == {}                                # dense: LoRA is fine on EXL3
+
+
+async def test_a_survey_with_a_lora_mode_measures_with_its_adapter(box):
+    c, store, app = box
+    sid = await survey(c, app, at_least={"context": 100_000}, modes=["Wide"])
+    s = app.state.surveys[sid]
+    assert s["state"] == "done", s
+    assert [a["lora_rank"] for a in s["attempts"]] == [32]

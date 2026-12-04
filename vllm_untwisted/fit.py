@@ -122,6 +122,8 @@ class Attempt:
     experts: dict[str, str] | None = None
     #: The `max_lora_rank` it started with, for the intent's adapters; None without LoRA.
     lora_rank: int | None = None
+    #: The `max_loras` it started with: adapters one batch may mix.
+    max_loras: int | None = None
     #: Whether it was the winner again with less host RAM allowed (`trimmed_allowance`).
     trim: bool = False
     #: Whether it was started to confirm the point the priorities chose from predictions.
@@ -356,6 +358,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         launched = engine.launched
         if launched is not None and launched.option("enable_lora"):
             attempt.lora_rank = int(launched.option("max_lora_rank"))
+            attempt.max_loras = int(launched.option("max_loras") or 1)
         attempt.compile_state = engine.supervisor.compile_state
         attempt.startup_seconds = record.startup_seconds if record else None
         attempt.experts = {k: facts[k] for k in EXPERT_FACTS if k in facts} or None
@@ -759,6 +762,7 @@ def keep(store: Store, intent: Intent, result: SlotResult, *,
         "kept": _provides(store, result.config_id, winning, result.quant),
         # What a change of modes is judged against (`lora_outgrown`).
         "lora_rank": winning.lora_rank if winning else None,
+        "max_loras": winning.max_loras if winning else None,
         "attempts": [a.to_doc() for a in result.attempts],
         "points": result.points,
         "compromises": result.compromises,
@@ -784,7 +788,7 @@ def _provides(store: Store, config_id: str | None, winning: Attempt | None,
             "tokens": winning.tokens, "slowdown": winning.slowdown}
 
 
-def lora_outgrown(fit_doc: dict, needed) -> str | None:
+def lora_outgrown(fit_doc: dict, needed, loras: int = 1) -> str | None:
     """Whether the intent's modes now need more LoRA than its fit was measured with.
 
     The one way a change of modes reaches GPU memory. vLLM sizes its LoRA buffers from
@@ -800,6 +804,11 @@ def lora_outgrown(fit_doc: dict, needed) -> str | None:
         return f"its modes now use LoRA (rank {needed}), and it was fitted without"
     if needed > was:
         return f"its modes now need LoRA rank {needed}, and it was fitted with {was}"
+    # Buffers are rank x `max_loras`: more adapters in a batch than measured is more VRAM.
+    batch = fit_doc.get("max_loras") or 1
+    if loras > batch:
+        return (f"it now mixes up to {loras} LoRAs in a batch, and was fitted with "
+                f"{batch}")
     return None
 
 
@@ -876,7 +885,8 @@ def assess(fit, intent: Intent, slot: Slot | None, *, lora_rank=UNKNOWN) -> Asse
     (`lora_outgrown`). Software is not judged here -- which changes matter is a question
     for the system-knowledge layer, and the fingerprint is kept for it."""
     stale_, better = [], []
-    if (outgrown := lora_outgrown(fit.doc, lora_rank)) is not None:
+    batch = intent.requirements.loras if intent.requirements is not None else 1
+    if (outgrown := lora_outgrown(fit.doc, lora_rank, batch)) is not None:
         stale_.append(outgrown)
     if slot is None and fit.slot_id != WHOLE_BOX:
         stale_.append("the slot is gone")
@@ -916,6 +926,8 @@ def assess(fit, intent: Intent, slot: Slot | None, *, lora_rank=UNKNOWN) -> Asse
 
     floor("context", req.context, then.context, kept.get("context"))
     floor("sequences", req.concurrency, then.concurrency, kept.get("sequences"))
+    if req.loras < then.loras and fit.doc.get("lora_rank") is not None:
+        better.append(f"LoRAs in a batch needed fell from {then.loras} to {req.loras}")
     need = need_tokens(req)
     if kept.get("tokens") is not None and need > kept["tokens"]:
         stale_.append(f"it needs {need:,} tokens of KV now; the fit measured "

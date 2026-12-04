@@ -177,12 +177,13 @@ async def test_revisions_are_the_hubs_branches_through_the_pattern(store, monkey
 
 
 def test_the_document_states_bounds_and_priorities_and_round_trips():
-    r = Requirements(quant="q", context=65536, concurrency=4, kv_reserve=2, max_slowdown=0.5,
+    r = Requirements(quant="q", context=65536, concurrency=4, kv_reserve=2, loras=2,
+                     max_slowdown=0.5,
                      exclude={"kv_cache_dtype": ("nvfp4",)},
                      prefer=("performance", "kv_precision", "context"), tools=True,
                      offload_gib=8, offload=("experts",))
     doc = r.to_doc()
-    assert doc["at_least"] == {"context": 65536, "sequences": 4, "kv_reserve": 2}
+    assert doc["at_least"] == {"context": 65536, "sequences": 4, "kv_reserve": 2, "loras": 2}
     assert doc["at_most"] == {"slowdown": 0.5}
     assert doc["exclude"] == {"kv_cache_dtype": ["nvfp4"]}
     assert doc["prefer"] == ["performance", "kv_precision", "context"]
@@ -206,3 +207,9 @@ def test_a_preference_is_not_part_of_what_a_fit_is_sized_by():
     assert dataclasses.replace(r, prefer=("performance",), max_slowdown=0.4).sizing() == \
         r.sizing()
     assert dataclasses.replace(r, context=1024).sizing() != r.sizing()
+
+
+def test_loras_in_a_batch_are_between_one_and_one_per_sequence(store):
+    assert store.get_intent(add(store, concurrency=4, loras=4)).requirements.loras == 4
+    with pytest.raises(ValueError, match="LoRAs in one batch"):
+        add(store, handle="more", concurrency=2, loras=3)

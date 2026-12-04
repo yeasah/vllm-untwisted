@@ -299,7 +299,7 @@ class Manager:
         if found is None:
             return
         needed = int(config.option("max_lora_rank")) if config.option("enable_lora") else None
-        why = fit.lora_outgrown(found.doc, needed)
+        why = fit.lora_outgrown(found.doc, needed, int(config.option("max_loras") or 1))
         if why is not None:
             raise adapters.AdapterError(f"{engine.intent.name!r}'s fit no longer holds: {why}; "
                                         f"refit it (untwisted fit {engine.intent.name!r})")
@@ -554,11 +554,14 @@ class Manager:
         if not loras:
             return {}
         located = [await adapters.locate(l.doc, config.launcher) for l in loras]
-        # Not `max_loras`: it is how many adapters one batch may mix, a concurrency knob
-        # whose buffers scale with it times the rank -- the configuration's to choose, and
-        # vLLM's default of one otherwise. Every adapter is still served; a batch simply
-        # runs one at a time. The rank is different: too small fails the load.
+        # `max_loras` is how many adapters one batch may mix -- a concurrency floor of the
+        # intent's, whose buffers scale with it times the rank. Every adapter is served
+        # either way; with one, a batch runs one at a time. Raised to the intent's, never
+        # lowered below the configuration's.
+        want = intent.requirements.loras if intent.requirements is not None else 1
+        batch = max(int(config.option("max_loras") or 1), want)
         return {
+            **({"max_loras": batch} if batch > 1 else {}),
             "enable_lora": True,
             # JSON strings, not maps: vLLM's config loader turns list items into strings
             # with str(), and a dict's str() is not JSON.
