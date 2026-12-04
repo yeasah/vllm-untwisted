@@ -1901,6 +1901,10 @@ one point and tried the next step, 63K -- refused again, its confirming starts s
 kept. Now every start's measurement -- its cache, or the context vLLM says it could hold when it
 refuses -- rescales every prediction of its KV type, every quant's, and the longest context it
 holds (60K, which the steps never offered) is offered where context is preferred.
+The refusal's figure is a floor, not the capacity: it is vLLM's estimate of the longest single
+request, rounded to its blocks -- 3,072 tokens on this hybrid model -- and the same memory, at
+60K, then served a 63,421-token cache. So the correction is conservative by up to a block or
+two (here 1K of context, 61,440 against 62,464); not worth a further start.
 
 **A quant is downloaded before it is started** (2026-12-04, from use: a 9B fit on a 16 GiB
 card chose 6.00bpw, not on the box, and its confirming start sat in the slot downloading until

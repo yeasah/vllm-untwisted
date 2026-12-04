@@ -120,6 +120,12 @@ them -- and neither shows up in testing. Sequence numbers also make SSE's own
 The 400-line ring does not cover a single startup under load, and a bigger ring only
 moves the failure; the ring is for live tailing and the file is the record.
 
+**Fit trials too** (2026-12-04): a trial's configuration is deleted once the fit is done, and
+its run row cascades with it, so a refused start leaves only the fit's attempt summary. Its
+log file has to outlive both -- what made vLLM refuse 64K and then serve 63K on the same
+memory was a question only its log could fully answer. Wanted eventually by the engine
+status page, with a live log beside it.
+
 See [docs/design.md](docs/design.md).
 
 ## `frontend-foundation` -- The UI shell, before it is needed
