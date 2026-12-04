@@ -268,6 +268,8 @@ export interface Watched {
   max_free_gib: number | null;
   unexpected_gib: number;
   max_unexpected_gib: number;
+  min_unexpected_gib?: number | null;
+  p95_unexpected_gib?: number | null;
   since: number;
   samples: number;
 }

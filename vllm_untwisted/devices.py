@@ -19,6 +19,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 GiB = 2**30
+#: The step the history of unexpected use is kept in.
+BIN_GIB = 0.1
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,15 +102,35 @@ class Seen:
     free_gib: float = 0.0
     min_free_gib: float | None = None
     max_free_gib: float | None = None
-    #: Used beyond what our engines' budgets account for: now, and at most.
+    #: Used beyond what our engines' budgets account for: now, at least, and at most.
     unexpected_gib: float = 0.0
     max_unexpected_gib: float = 0.0
     since: float = field(default_factory=time.time)
     samples: int = 0
+    min_unexpected_gib: float | None = None
+    #: How often each amount of it was seen, in `BIN_GIB` steps: what says how much is
+    #: held most of the time, beside the least and the most.
+    hist: dict[str, int] = field(default_factory=dict)
+
+    def percentile(self, p: float) -> float | None:
+        """The unexpected use at or under which `p` of the samples fell, to a bin."""
+        total = sum(self.hist.values())
+        if not total:
+            return None
+        seen = 0
+        for b in sorted(self.hist, key=int):
+            seen += self.hist[b]
+            if seen >= p * total:
+                return (int(b) + 1) * BIN_GIB
+        return self.max_unexpected_gib
 
     def to_doc(self) -> dict:
         d = asdict(self)
-        return {k: round(v, 2) if isinstance(v, float) else v for k, v in d.items()}
+        out = {k: round(v, 2) if isinstance(v, float) else v for k, v in d.items()}
+        p95 = self.percentile(0.95)
+        out["p95_unexpected_gib"] = None if p95 is None else round(
+            min(max(p95, self.min_unexpected_gib or 0.0), self.max_unexpected_gib), 2)
+        return out
 
 
 class Watch:
@@ -130,6 +152,10 @@ class Watch:
                 else max(seen.max_free_gib, s.free_gib)
             seen.unexpected_gib = max(s.used_gib - ours.get(s.uuid, 0.0), 0.0)
             seen.max_unexpected_gib = max(seen.max_unexpected_gib, seen.unexpected_gib)
+            seen.min_unexpected_gib = seen.unexpected_gib if seen.min_unexpected_gib is None \
+                else min(seen.min_unexpected_gib, seen.unexpected_gib)
+            b = str(int(seen.unexpected_gib / BIN_GIB))
+            seen.hist[b] = seen.hist.get(b, 0) + 1
             seen.samples += 1
 
     def reset(self, uuid: str | None = None) -> None:
@@ -139,7 +165,9 @@ class Watch:
             if seen is not None:
                 self.cards[key] = Seen(seen.total_gib, seen.used_gib, seen.free_gib,
                                        seen.free_gib, seen.free_gib, seen.unexpected_gib,
-                                       seen.unexpected_gib, samples=1)
+                                       seen.unexpected_gib, samples=1,
+                                       min_unexpected_gib=seen.unexpected_gib,
+                                       hist={str(int(seen.unexpected_gib / BIN_GIB)): 1})
 
     def restore(self, uuid: str, doc: dict) -> None:
         """Carry what was seen across a restart of the manager: more history is better."""

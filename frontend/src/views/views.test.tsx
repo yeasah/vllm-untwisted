@@ -183,3 +183,25 @@ describe("engines, under WSL", () => {
     await vi.waitFor(() => expect(screen.queryByText(/paged to host RAM/)).toBeNull());
   });
 });
+
+describe("a card's bands", () => {
+  it("shows only the bands wide enough to mean something", async () => {
+    const { Slots } = await import("./Slots");
+    const watch = { total_gib: 15.93, used_gib: 0.4, free_gib: 15.5, min_free_gib: 9.9, max_free_gib: 15.5,
+                    unexpected_gib: 0.4, max_unexpected_gib: 6.0, min_unexpected_gib: 0.4,
+                    p95_unexpected_gib: 2.1, since: 1764800000, samples: 100 };
+    serve("/api/devices", { wsl: false, devices: [{ uuid: "GPU-a", name: "RTX", total_gib: 15.93,
+      capacity_gib: null, present: true, index: 0, watch }] });
+    serve("/api/slots", []);
+    render(<Slots />);
+    expect(await screen.findByText(/unusable 0.4 GiB/)).toBeTruthy();
+    expect(screen.getByText(/caution 1.7 GiB/)).toBeTruthy();
+    expect(screen.getByText(/danger 3.9 GiB/)).toBeTruthy();
+    expect(screen.getByText(/observed safe 9.9 GiB/)).toBeTruthy();
+    // A quiet card: no caution or danger to speak of.
+    act(() => FakeSource.last!.emit("devices.sample", { cards: { "GPU-a": {
+      ...watch, max_unexpected_gib: 0.45, p95_unexpected_gib: 0.42 } } }));
+    await vi.waitFor(() => expect(screen.queryByText(/danger [\d.]+ GiB/)).toBeNull());
+    expect(screen.queryByText(/caution [\d.]+ GiB/)).toBeNull();
+  });
+});

@@ -1523,11 +1523,16 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
                 continue
             # Measured first: the best that fits by the estimate and is downloaded -- any
             # predicts the rest, and a survey should not wait on a download -- else the
-            # best that fits, else the best.
+            # best that fits. Where none fits by the estimate, the smallest, downloaded if
+            # one is: the estimate may be pessimistic, and the smallest is the one start
+            # that could show it -- never the best, a large download the estimate already
+            # rules out (a 27B at 6 bits, fetched for half a 16 GiB card).
             def cached(c) -> bool:
                 return _cached(store.get_entry(c.quant_id).doc["repo"], c.revision)
+            smallest = sorted(rendered, key=lambda r: (not cached(r[0]),
+                                                       r[1][0].estimate.weights))
             first = next((r for r in rendered if r[1][0].fits and cached(r[0])),
-                         next((r for r in rendered if r[1][0].fits), rendered[0]))
+                         next((r for r in rendered if r[1][0].fits), smallest[0]))
             rendered.remove(first)
             rendered.insert(0, first)
 

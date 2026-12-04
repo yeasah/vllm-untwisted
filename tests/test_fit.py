@@ -1129,3 +1129,16 @@ async def test_a_refused_start_corrects_the_next_rather_than_trying_the_next_ste
     kept = store.get("Coder @ card0")
     assert (kept.config.option("kv_cache_dtype"), kept.config.option("max_model_len")) == \
         ("nvfp4", 229376)
+
+
+async def test_where_no_quant_fits_by_the_estimate_the_smallest_downloaded_is_measured(undownloaded):
+    """Never the best -- 6.0bpw, not on the box -- downloaded for a slot the estimate says
+    it cannot fit: the smallest is the one start that could show the estimate wrong."""
+    c, store, app, asked, hub = undownloaded
+    store.add_slot("tiny", [1], 3.0)
+    by_bits(store, context=160_000, prefer=("quality", "kv_precision"))
+    events = await run_fit(c, app, slot="tiny")
+    first = next(e.data for e in events if e.type == "fit.attempt")
+    assert first["quant"] == "EXL3@4.0bpw"          # the smallest the rule allows, on the box
+    # (Not downloaded first. The fake engine fits it in any slot, so what is predicted from
+    # it after is the fake's business, and may well be confirmed.)

@@ -214,3 +214,12 @@ def test_a_share_is_of_the_card_as_vllm_reads_it_once_a_start_has_said(tmp_path)
     util, _ = m._headroom(cfg, quarter)
     # The budget less the measured 0.21, over vLLM's 15.52: what it multiplies by.
     assert util * 15.52 == pytest.approx(3.98 - 0.21, abs=0.02)
+
+
+def test_the_watch_says_what_is_held_always_usually_and_at_most():
+    w = V.Watch()
+    for used in [0.4] * 90 + [2.0] * 8 + [6.0] * 2:   # the driver; a desktop; a game, once
+        w.record([s(used, 15.93 - used)], {})
+    doc = w.cards[CARD].to_doc()
+    assert (doc["min_unexpected_gib"], doc["max_unexpected_gib"]) == (0.4, 6.0)
+    assert doc["p95_unexpected_gib"] == 2.1            # 2.0, to its bin
