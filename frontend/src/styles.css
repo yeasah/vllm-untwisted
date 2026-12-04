@@ -105,7 +105,7 @@ table.quants tr.shown td { background: var(--line); }
 table.quants tr.chosen td:first-child { font-weight: 700; color: var(--accent); }
 svg.qchart .plot { fill: transparent; cursor: crosshair; }
 svg.qchart .trace { fill: none; stroke-width: 1.5; opacity: 0.7; }
-svg.qchart .zoombox { fill: var(--accent); fill-opacity: 0.08; stroke: var(--accent); stroke-dasharray: 3 3; }
+svg.qchart .zoombox { pointer-events: none; fill: var(--accent); fill-opacity: 0.08; stroke: var(--accent); stroke-dasharray: 3 3; }
 svg.qchart .allowed, svg.qchart .left { stroke-width: 1.5; }
 .legend { font-size: 12px; gap: 12px; }
 .legend .key { display: inline-flex; align-items: center; gap: 4px; }

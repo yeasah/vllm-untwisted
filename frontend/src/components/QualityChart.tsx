@@ -98,8 +98,10 @@ export function QualityChart({ members, metric, use, family, allowed, limits, on
   };
   const finish = () => {
     if (drag && Math.abs(drag.x2 - drag.x) > 8 && Math.abs(drag.y2 - drag.y) > 8) {
-      const ux = (px: number) => d.x0 + ((px - L) / (W - L - R)) * (d.x1 - d.x0);
-      const uy = (py: number) => d.y0 + (1 - (py - T) / (H - T - B)) * (d.y1 - d.y0);
+      // Within the plot, wherever the pointer was let go.
+      const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi);
+      const ux = (px: number) => d.x0 + ((clamp(px, L, W - R) - L) / (W - L - R)) * (d.x1 - d.x0);
+      const uy = (py: number) => d.y0 + (1 - (clamp(py, T, H - B) - T) / (H - T - B)) * (d.y1 - d.y0);
       setZoom({ x0: ux(Math.min(drag.x, drag.x2)), x1: ux(Math.max(drag.x, drag.x2)),
                 y0: uy(Math.max(drag.y, drag.y2)), y1: uy(Math.min(drag.y, drag.y2)) });
     }
@@ -121,9 +123,16 @@ export function QualityChart({ members, metric, use, family, allowed, limits, on
            aria-label={`${METRIC_LABELS[metric]} against size`}>
         <defs><clipPath id="plot"><rect x={L} y={T} width={W - L - R} height={H - T - B} /></clipPath></defs>
         <rect x={L} y={T} width={W - L - R} height={H - T - B} className="plot"
-              onPointerDown={(e) => { const p = at(e); if (p) setDrag({ ...p, x2: p.x, y2: p.y }); }}
+              onPointerDown={(e) => {
+                const p = at(e);
+                if (!p) return;
+                // Held until release, wherever the pointer goes -- over the box being drawn,
+                // a point, or off the chart: only letting go ends a drag.
+                e.currentTarget.setPointerCapture?.(e.pointerId);
+                setDrag({ ...p, x2: p.x, y2: p.y });
+              }}
               onPointerMove={(e) => { const p = at(e); if (drag && p) setDrag({ ...drag, x2: p.x, y2: p.y }); }}
-              onPointerUp={finish} onPointerLeave={finish} />
+              onPointerUp={finish} onPointerCancel={() => setDrag(null)} />
         {yTicks(d.y0, d.y1, log).map((t) => (
           <g key={t}>
             <line x1={L} x2={W - R} y1={sy(unf(t))} y2={sy(unf(t))} className="gridline" />
