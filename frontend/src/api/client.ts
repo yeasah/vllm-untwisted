@@ -347,6 +347,9 @@ export const api = {
   patchIntent: (id: string, body: Record<string, unknown>) =>
     call<Intent>("PATCH", `/api/intents/${encodeURIComponent(id)}`, body),
   forgetHandle: (handle: string) => call<void>("DELETE", `/api/handles/${encodeURIComponent(handle)}`),
+  storage: () => call<unknown>("GET", "/api/storage"),
+  removeStorage: (kind: string, repo: string, commit: string) =>
+    call<{ freed: number }>("DELETE", `/api/storage?kind=${encodeURIComponent(kind)}&repo=${encodeURIComponent(repo)}&commit=${encodeURIComponent(commit)}`),
   cancelFit: () => call<{ cancelled: boolean }>("POST", "/api/fit/cancel"),
   createIntent: (body: { name: string; handle: string; model: string; requirements: Requirements;
                          modes?: { mode: string }[] }) =>

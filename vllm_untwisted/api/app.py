@@ -21,6 +21,7 @@ import contextlib
 import json
 import logging
 import re
+import shutil
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -31,7 +32,7 @@ from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 
 from vllm_untwisted.api.events import CLOSED, EventBus
 from vllm_untwisted import (adapters, choose, devices, engine_env, evals, facts, fit, render,
-                            selection, templates)
+                            selection, storage, templates)
 from vllm_untwisted.store import Intent, ids
 from vllm_untwisted.store.db import ModeLink
 from vllm_untwisted.adapters import hub_cache, snapshot
@@ -1725,6 +1726,59 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
             raise HTTPException(404, f"no engine {engine_id!r}")
         await stop_engines(app, engine_id, force=force)
         return _engine_out(engine)
+
+    # -- storage: what the hub cache holds ----------------------------------------------------
+
+    def _uses(repo: str, rev) -> tuple[list[str], list[str]]:
+        """The configurations that name a revision, and the live engines running one."""
+        names = set(rev.names) | {rev.commit}
+
+        def names_it(config) -> bool:
+            if config.option("model") != repo:
+                return False
+            asked = config.option("revision")
+            return (asked or "main") in names
+        configs = [e.name for e in app.state.store.list() if names_it(e.config)]
+        engines = [e.id for e in app.state.manager.live()
+                   if names_it(e.launched or e.entry.config)]
+        return configs, engines
+
+    @api.get("/storage")
+    def list_storage() -> dict:
+        """What the hub cache holds: every repo with a revision of weights downloaded --
+        each revision's size, what only it holds (what removing it frees), when it came,
+        and what names or runs it -- and the downloads under way."""
+        cache = hub_cache()
+        repos = []
+        for r in storage.scan(cache):
+            doc = r.to_doc()
+            for rev, out in zip(r.revisions, doc["revisions"]):
+                out["used_by"], out["running"] = _uses(r.repo, rev)
+            repos.append(doc)
+        try:
+            disk = shutil.disk_usage(cache)
+            free = {"total": disk.total, "free": disk.free}
+        except OSError:
+            free = None
+        return {"cache": str(cache), "disk": free, "repos": repos,
+                "downloads": [_download_out(j) for j in app.state.downloads.values()]}
+
+    @api.delete("/storage")
+    def remove_storage(kind: str, repo: str, commit: str) -> dict:
+        """Take a revision out of the cache. Not while an engine runs it; a configuration
+        that names it would download it again when started."""
+        cache = hub_cache()
+        found = next((rev for r in storage.scan(cache) if r.kind == kind and r.repo == repo
+                      for rev in r.revisions if rev.commit == commit), None)
+        if found is None:
+            raise HTTPException(404, f"no revision {commit[:12]} of {repo} in the cache")
+        _, running = _uses(repo, found)
+        if running:
+            raise HTTPException(409, f"{repo} at {', '.join(found.names) or commit[:12]} is "
+                                f"running ({running[0]}); stop it first")
+        freed = storage.remove(cache, kind, repo, commit)
+        app.state.events.publish("storage.changed", repo=repo, freed=freed)
+        return {"freed": freed}
 
     # -- devices: the cards, and what their memory has done --------------------------------
 

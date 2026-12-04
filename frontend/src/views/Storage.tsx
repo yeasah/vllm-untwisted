@@ -1,0 +1,127 @@
+// What the hub cache holds (`GET /api/storage`): each repo with weights downloaded, its
+// revisions -- how large, what taking one out would free, how long ago it came, and what
+// names or runs it -- removable one at a time; and the downloads under way. Snapshots of a
+// few small files -- a checkpoint's facts, a card, an adapter's config -- are not listed.
+import { useCallback, useEffect, useState } from "react";
+import { api } from "../api/client";
+import { useEvents } from "../api/events";
+import { Act } from "../components/Act";
+
+interface Rev {
+  commit: string; commits: string[]; names: string[]; files: number; bytes: number;
+  own_bytes: number; downloaded_at: number; used_by: string[]; running: string[];
+}
+interface CachedRepo { kind: string; repo: string; bytes: number; incomplete_bytes: number; revisions: Rev[] }
+interface Download { key: string; repo: string; revision: string; state: string; bytes: number; total: number | null; error: string | null }
+interface Listing { cache: string; disk: { total: number; free: number } | null; repos: CachedRepo[]; downloads: Download[] }
+
+const size = (b: number) => (b >= 2 ** 30 ? `${(b / 2 ** 30).toFixed(1)} GiB`
+  : b >= 2 ** 20 ? `${Math.round(b / 2 ** 20)} MiB` : `${Math.round(b / 1024)} KiB`);
+
+export function ago(t: number, now = Date.now() / 1000): string {
+  const s = Math.max(now - t, 0);
+  if (s < 3600) return `${Math.max(Math.round(s / 60), 1)} min ago`;
+  if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+  const d = Math.round(s / 86400);
+  return d < 60 ? `${d} day${d > 1 ? "s" : ""} ago` : `${Math.round(d / 30)} months ago`;
+}
+
+export function Storage() {
+  const [listing, setListing] = useState<Listing | null>(null);
+  const [open, setOpen] = useState<Set<string>>(new Set());
+  const [error, setError] = useState<string | null>(null);
+  const load = useCallback(() => {
+    api.storage().then((l) => setListing(l as Listing)).catch((e) => setError(e.message));
+  }, []);
+  useEffect(load, [load]);
+  useEvents("storage.changed", load);
+  useEvents("download.done", load);
+  useEvents("download.progress", ({ data }) => setListing((l) => l && {
+    ...l, downloads: [...l.downloads.filter((d) => d.key !== data.key), data as unknown as Download],
+  }));
+
+  if (error) return <p className="error">{error}</p>;
+  if (!listing) return <p className="quiet">Reading the cache…</p>;
+  const total = listing.repos.reduce((a, r) => a + r.bytes, 0);
+  const running = listing.downloads.filter((d) => d.state === "running");
+  const toggle = (key: string) => setOpen((o) => {
+    const n = new Set(o);
+    if (n.has(key)) n.delete(key); else n.add(key);
+    return n;
+  });
+  return (
+    <div className="storage">
+      <section className="card">
+        <h2>The model cache</h2>
+        <p className="quiet">
+          {size(total)} of weights in {listing.repos.length} repos, at <span className="mono">{listing.cache}</span>
+          {listing.disk && ` · ${size(listing.disk.free)} free of ${size(listing.disk.total)} on its disk`}.
+          A file several revisions share is counted once; what taking one out frees is only what nothing
+          else uses.
+        </p>
+        {running.map((d) => (
+          <div key={d.key} className="row">
+            <span className="mono">{d.key}</span>
+            <div className="bar"><div style={{ width: `${d.total ? (100 * d.bytes) / d.total : 0}%` }} /></div>
+            <span className="quiet">{size(d.bytes)}{d.total ? ` of ${size(d.total)}` : ""}</span>
+          </div>
+        ))}
+      </section>
+      {listing.repos.map((r) => {
+        const key = `${r.kind}:${r.repo}`;
+        return (
+          <section key={key} className="card">
+            <h2 className="expander" onClick={() => toggle(key)}>
+              <span className="chevron">{open.has(key) ? "▾" : "▸"}</span>
+              <span className="mono">{r.repo}</span>
+              <span className="quiet"> {size(r.bytes)} · {r.revisions.length} revision{r.revisions.length === 1 ? "" : "s"}
+                {r.kind !== "model" ? ` · ${r.kind}` : ""}
+                {r.incomplete_bytes ? ` · ${size(r.incomplete_bytes)} of downloads stopped part way` : ""}</span>
+            </h2>
+            {open.has(key) && (
+              <table className="revs">
+                <thead><tr><th>revision</th><th>size</th><th>frees</th><th>came</th><th>used by</th><th /></tr></thead>
+                <tbody>
+                  {r.revisions.map((v) => <RevRow key={v.commit} repo={r} rev={v} onRemoved={load} />)}
+                </tbody>
+              </table>
+            )}
+          </section>
+        );
+      })}
+    </div>
+  );
+}
+
+function RevRow({ repo, rev, onRemoved }: { repo: CachedRepo; rev: Rev; onRemoved: () => void }) {
+  const [asking, setAsking] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const remove = () => api.removeStorage(repo.kind, repo.repo, rev.commit)
+    .then(() => { setAsking(false); onRemoved(); }).catch((e) => setError(e.message));
+  return (
+    <tr>
+      <td title={rev.commits.join("\n")}>
+        <span className="mono">{rev.names.join(", ") || rev.commit.slice(0, 12)}</span>
+        {rev.commits.length > 1 && <span className="quiet"> ({rev.commits.length} snapshots)</span>}
+      </td>
+      <td>{size(rev.bytes)}</td>
+      <td>{size(rev.own_bytes)}</td>
+      <td>{ago(rev.downloaded_at)}</td>
+      <td>{rev.running.length ? <b>running</b> : rev.used_by.join(", ") || <span className="quiet">nothing</span>}</td>
+      <td>
+        {error && <span className="error">{error} </span>}
+        {!asking ? (
+          <button className="add" disabled={rev.running.length > 0}
+                  title={rev.running.length ? "an engine runs it: stop it first" : "take it out of the cache"}
+                  onClick={() => setAsking(true)}>remove</button>
+        ) : (
+          <span className="confirm">
+            free {size(rev.own_bytes)}{rev.used_by.length ? `; ${rev.used_by.join(", ")} would download it again` : ""}?
+            <Act run={remove}>remove</Act>
+            <button onClick={() => { setAsking(false); setError(null); }}>cancel</button>
+          </span>
+        )}
+      </td>
+    </tr>
+  );
+}

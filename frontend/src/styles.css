@@ -204,3 +204,6 @@ details.advanced input:not([type=checkbox]) { width: 130px; }
   animation: spin 0.8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 button.acting { opacity: 0.85; }
+.storage { display: grid; gap: 10px; }
+table.revs { margin-top: 6px; font-variant-numeric: tabular-nums; }
+table.revs td, table.revs th { padding: 3px 12px 3px 0; text-align: left; }

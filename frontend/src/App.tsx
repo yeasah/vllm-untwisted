@@ -6,12 +6,14 @@ import { FitView } from "./views/FitView";
 import { EditIntent, Guide } from "./views/Guide";
 import { Intents } from "./views/Intents";
 import { Slots } from "./views/Slots";
+import { Storage } from "./views/Storage";
 
 const VIEWS = {
   engines: { title: "Engines", view: Engines },
   intents: { title: "Intents", view: Intents },
   guide: { title: "Guide", view: Guide },
   slots: { title: "Slots", view: Slots },
+  storage: { title: "Storage", view: Storage },
   // Always about one intent: reached from it, or from the guide -- not from the navigation.
   fit: { title: "Fit", view: FitView, hidden: true },
   // An intent opened to change it: the guide's own draft is left as it was.

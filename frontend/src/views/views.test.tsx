@@ -410,3 +410,35 @@ describe("an intent's handles, and one made by hand", () => {
     expect(screen.getAllByText("fit").length).toBe(1);                // the hand-made one has none
   });
 });
+
+describe("storage", () => {
+  it("lists the cache by repo and revision, and takes one out when asked twice", async () => {
+    const { Storage } = await import("./Storage");
+    const now = Date.now() / 1000;
+    serve("/api/storage", { cache: "/hub", disk: { total: 2 ** 40, free: 2 ** 39 }, downloads: [
+      { key: "org/m@6.0bpw", repo: "org/m", revision: "6.0bpw", state: "running", bytes: 2 ** 30, total: 4 * 2 ** 30, error: null }],
+      repos: [{ kind: "model", repo: "org/m", bytes: 20 * 2 ** 30, incomplete_bytes: 0, revisions: [
+        { commit: "a".repeat(40), commits: ["a".repeat(40)], names: ["4.0bpw"], files: 9, bytes: 12 * 2 ** 30,
+          own_bytes: 11 * 2 ** 30, downloaded_at: now - 3 * 86400, used_by: ["coder @ card0"], running: [] },
+        { commit: "b".repeat(40), commits: ["b".repeat(40)], names: ["3.0bpw"], files: 9, bytes: 8 * 2 ** 30,
+          own_bytes: 8 * 2 ** 30, downloaded_at: now - 7200, used_by: [], running: ["run_1"] }] }] });
+    const removed: string[] = [];
+    const previous = globalThis.fetch;
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (init?.method === "DELETE") { removed.push(path); return new Response('{"freed": 1}'); }
+      return previous(path, init);
+    });
+    render(<Storage />);
+    expect(await screen.findByText(/20.0 GiB of weights in 1 repos/)).toBeTruthy();
+    expect(screen.getByText("org/m@6.0bpw")).toBeTruthy();                 // a download under way
+    fireEvent.click(screen.getByText("org/m"));
+    expect(screen.getByText("3 days ago")).toBeTruthy();
+    expect(screen.getByText("running")).toBeTruthy();
+    const [first, second] = screen.getAllByText("remove");
+    expect((second as HTMLButtonElement).disabled).toBe(true);              // running: not removable
+    fireEvent.click(first);
+    expect(screen.getByText(/free 11.0 GiB; coder @ card0 would download it again/)).toBeTruthy();
+    fireEvent.click(screen.getAllByText("remove").find((b) => b.closest(".confirm"))!);
+    await vi.waitFor(() => expect(removed[0]).toContain("commit=" + "a".repeat(40)));
+  });
+});
