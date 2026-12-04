@@ -463,6 +463,30 @@ models:
   - name: 'NVFP4'
     repo: 'nvidia/Gemma-4-26B-A4B-NVFP4'
 
+- model: 'openbmb/MiniCPM5-2B'
+  tool_parser: minicpm5
+  sampling_configs:
+  - name: 'default'
+    description: 'We recommend using the following sets of sampling parameters for generation'
+    temperature: 1.0
+    top_p: 0.95
+    min_p: 0.0 
+    standalone: false
+  - name: 'alternate'
+    description: 'If you encounter repetitive outputs'
+    temperature: 1.0
+    top_p: 0.95
+    min_p: 0.0    
+    repetition_penalty: 1.05
+  chat_templates:
+  - name: 'sharp'
+    type: 'hf_repo'
+    repo: 'peculiar-ragdoll/Sharp-MiniCPM5-2B-GGUF'
+  quants:
+  - name: 'EXL3-yeasah'
+    repo: 'yeasah/MiniCPM5-2B-exl3'
+    revisions: '.*bpw.*'
+
 - model: 'LiquidAI/LFM3-1.7B'
   tool_parser: qwen3_coder
   reasoning_parser: qwen3
