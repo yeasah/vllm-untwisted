@@ -1024,6 +1024,15 @@ export function Guide({ edit = false }: { edit?: boolean }) {
             above wants a handle -- and editing, one change need not cost a start. */}
         <div className="keep">
           <h3>{draft.editing ? `Save over ${draft.name || draft.handle}` : "Keep it"}</h3>
+          {/* What is being named: chosen panes ago, and not otherwise on this one. */}
+          <p className="keeping">
+            <b>{model}</b>
+            {" · "}{quantMode === "exact" ? `${quant}@${revision}`
+              : quantMode === "bits" ? `quant by bit rate${rule.family ? ` (${rule.family})` : ""}`
+              : `quant by evals${rule.family ? ` (${rule.family})` : ""}`}
+            {` · at least ${k(bounds.at_least.context)} context`}
+            {draft.modes.length ? ` · modes ${draft.modes.map((id) => modes.find((m) => m.id === id)?.name ?? id).join(", ")}` : ""}
+          </p>
           {!draft.editing && !evaluation?.choice && (
             <p className="quiet">Not surveyed: kept as chosen above, for a fit to find what holds.</p>
           )}

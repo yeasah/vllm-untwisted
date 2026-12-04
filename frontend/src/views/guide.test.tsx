@@ -620,6 +620,7 @@ describe("guide, waiting rather than guessing", () => {
     fireEvent.click(screen.getByText(/· Explore$/));
     const handle = screen.getByPlaceholderText("e.g. coder");
     expect(handle.closest(".inert")).toBeNull();
+    expect(screen.getByText("Org/M", { selector: ".keeping b" })).toBeTruthy();   // what is being named
     fireEvent.change(handle, { target: { value: "coder" } });
     fireEvent.click(screen.getByText("Create it and go straight to fitting"));
     await waitFor(() => expect(created.length).toBe(1));

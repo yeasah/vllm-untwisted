@@ -114,7 +114,7 @@ export function FitView() {
               return api.cancelFit().catch((e) => { setCancelling(false); setError(e.message); }); }}>
               {cancelling ? "Cancelling…" : "Cancel the fit"}</Act>
           ) : (
-            <Act disabled={!!other || !req} busy={asked} run={start}>
+            <Act className="primary" disabled={!!other || !req} busy={asked} run={start}>
               {asked ? "Starting…" : events.length ? "Fit again" : "Fit"}
             </Act>
           )}

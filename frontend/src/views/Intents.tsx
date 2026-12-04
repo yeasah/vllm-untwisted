@@ -47,7 +47,7 @@ export function Intents() {
   return (
     <div className="cards">
       <div className="row">
-        <a className="button" href="#/new">Add new intent</a>
+        <a className="button primary" href="#/new">Add new intent</a>
         {!intents.length && <span className="quiet">No intents yet.</span>}
       </div>
       {intents.map((i) => {

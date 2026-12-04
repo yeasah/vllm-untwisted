@@ -61,6 +61,12 @@ select, input[type="number"], input:not([type]) {
 }
 input[type="range"] { width: 220px; }
 button:disabled { opacity: 0.5; cursor: default; }
+/* A page's one main action: what the page is for, not easy to miss. */
+button.primary, a.button.primary {
+  background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600;
+  padding: 6px 18px; font-size: 14px;
+}
+button.primary:hover:not(:disabled), a.button.primary:hover { filter: brightness(1.1); color: #fff; }
 .pill {
   display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px 2px 10px;
   border: 1px solid var(--line); border-radius: 99px; background: var(--bg);
@@ -140,6 +146,7 @@ section.pane[hidden] { display: none; }
 .compromise { display: inline-flex; gap: 4px; align-items: center; }
 .keep { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 8px; }
 .keep h3 { margin: 0 0 4px; font-size: 14px; }
+.keep .keeping { margin: 2px 0 6px; }
 .modeldetail { min-width: 0; }
 .modelcard .readme { overflow-wrap: anywhere; }
 .readme blockquote.alert { border-left: 4px solid var(--accent); margin: 8px 0; padding: 2px 12px; background: var(--card); border-radius: 4px; }
