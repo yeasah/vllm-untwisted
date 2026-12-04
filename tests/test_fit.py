@@ -1012,3 +1012,23 @@ async def test_an_exl3_moe_takes_loras_as_the_plugin_built_allows(box, monkeypat
     cfg.write_text('{"r": 24, "target_modules": ["q_proj", "experts.0.up_proj"]}')
     routed = await plugin("yes")
     assert "routed experts" in routed["loras"][0]["refused"]["exl3"]
+
+
+async def test_making_changing_and_removing_an_intent_is_said_on_the_stream(box):
+    c, store, app = box
+    async with app.state.events.subscribe() as queue:
+        r = await c.post("/api/intents", json={
+            "name": "Writer", "handle": "writer", "model": "Org/M",
+            "requirements": {"quant": "EXL3", "revision": "4.0bpw"}})
+        assert r.status_code == 201, r.text
+        iid = r.json()["id"]
+        p = await c.patch(f"/api/intents/{iid}", json={"description": "prose"})
+        assert p.status_code == 200, p.text
+        d = await c.delete(f"/api/intents/{iid}")
+        assert d.status_code == 204, d.text
+        seen = []
+        while not queue.empty():
+            e = queue.get_nowait()
+            if e.type == "intent.changed":
+                seen.append((e.data["intent"], e.data["change"]))
+    assert seen == [(iid, "created"), (iid, "updated"), (iid, "deleted")]

@@ -149,6 +149,14 @@ export function Guide() {
   }, [loadRevisions]);
 
   // -- a quant chosen by a rule ---------------------------------------------------------
+  // Fewer adapters chosen than a batch was to mix: it can mix no more than there are.
+  const loraCount = Math.max(
+    new Set(draft.modes.map((id) => catalogue.find((m) => m.name === model)?.entries.mode
+      ?.find((x) => x.id === id)?.lora).filter(Boolean)).size, 1);
+  useEffect(() => {
+    setDraft((d) => ((d.bounds.at_least.loras ?? 1) <= loraCount ? d : {
+      ...d, bounds: { ...d.bounds, at_least: { ...d.bounds.at_least, loras: loraCount } } }));
+  }, [loraCount]);
   const [evals, setEvals] = useState<Evals | null>(null);
   const [ladders, setLadders] = useState<Ladder[]>([]);
   const [loras, setLoras] = useState<Loras | null>(null);
@@ -157,6 +165,7 @@ export function Guide() {
     setEvals(null);
     setLadders([]);
     setLoras(null);
+    setFacts(null);       // the last model's quant: nothing to say of this one
     if (!model) return;
     // Every adapter's rank, read ahead: a mode's cost is known before it is chosen.
     api.loras(model).then(setLoras).catch(() => setLoras(null));
@@ -252,8 +261,12 @@ export function Guide() {
   const params = base?.params ?? null;
 
   const moe = !!(facts ?? base)?.experts;
-  const usesLora = draft.modes.some((id) => entry?.entries.mode?.find((m) => m.id === id)?.lora);
-  const multimodal = ((facts ?? base)?.vision_gib ?? 0) > 0;
+  // The adapters the chosen modes use, each once: how many a batch could ever mix.
+  const loraIds = [...new Set(draft.modes.map((id) => entry?.entries.mode?.find((m) => m.id === id)?.lora)
+    .filter((l): l is string => !!l))];
+  // Whether it sees images is the model's own: its checkpoint, not whichever quant was
+  // last looked at -- which, a moment after choosing another model, is still the old one's.
+  const multimodal = ((base ?? facts)?.vision_gib ?? 0) > 0;
   const maxContext = facts?.max_position_embeddings ?? 131072;
   const cached = revisions?.revisions.find((r) => r.revision === revision)?.cached ?? false;
   // What a model can do: parsers from the catalogue, a vision tower from the checkpoint.
@@ -397,7 +410,8 @@ export function Guide() {
     setDraft((d) => {
       const next = change(structuredClone(d.bounds));
       next.at_least.kv_reserve = Math.min(Math.max(next.at_least.kv_reserve, 1), next.at_least.sequences);
-      next.at_least.loras = Math.min(Math.max(next.at_least.loras ?? 1, 1), next.at_least.sequences);
+      next.at_least.loras = Math.min(Math.max(next.at_least.loras ?? 1, 1), next.at_least.sequences,
+                                     Math.max(loraIds.length, 1));
       return { ...d, bounds: next };
     });
   };
@@ -688,9 +702,10 @@ export function Guide() {
                 : `room in the KV cache for this many full-length sessions; the rest share what is left (1 to ${bounds.at_least.sequences}). Each one more costs a whole context of KV.`}
             </span>
           </label>
-          {usesLora && (
+          {loraIds.length > 1 && (
             <label>LoRAs in one batch
-              <NumberField value={bounds.at_least.loras ?? 1} min={1} max={bounds.at_least.sequences}
+              <NumberField value={bounds.at_least.loras ?? 1} min={1}
+                           max={Math.min(bounds.at_least.sequences, loraIds.length)}
                            onChange={(v) => set((b) => { b.at_least.loras = v; return b; })} />
               <span className="hint">
                 requests for different adapters ({draft.modes.map((id) => modes.find((m) => m.id === id))

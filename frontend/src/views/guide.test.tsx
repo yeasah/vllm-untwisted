@@ -320,10 +320,12 @@ describe("guide, modes", () => {
     serve("/api/catalogue", [{ id: "cat_m", name: "Org/M", use: "agentic", entries: {
       quant: [{ id: "cat_q", name: "EXL3", repo: "org/m" }],
       mode: [{ id: "mode_fast", name: "Fast", lora: "lora_fast", description: "quick answers" },
+             { id: "mode_deep", name: "Deep", lora: "lora_deep" },
              { id: "mode_plain", name: "Instruct", sampling: "s1" }],
-      lora: [{ id: "lora_fast", name: "Fast" }] } }]);
+      lora: [{ id: "lora_fast", name: "Fast" }, { id: "lora_deep", name: "Deep" }] } }]);
     serve("/api/loras?model=Org%2FM", {
-      loras: [{ id: "lora_fast", name: "Fast", repo: "org/fast", rank: 24, downloaded: false, error: null }],
+      loras: [{ id: "lora_fast", name: "Fast", repo: "org/fast", rank: 24, downloaded: false, error: null },
+              { id: "lora_deep", name: "Deep", repo: "org/deep", rank: 8, downloaded: true, error: null }],
       ranks: [1, 8, 16, 32, 64], bytes_per_rank: { attention: 10 * MiB, mlp: 6 * MiB },
       refused: { exl3: "LoRA is refused on EXL3 MoE models" } });
     serve("/api/facts?repo=org%2Fm&revision=4.0bpw", { summary: {
@@ -350,14 +352,18 @@ describe("guide, modes", () => {
     await waitFor(() => expect(surveyed_.length).toBe(1));
     expect((surveyed_[0] as unknown as { modes: string[] }).modes).toEqual(["mode_fast"]);
     act(() => FakeSource.last!.emit("survey.done", { id: "int_s", state: "done" }));
+    // One adapter: nothing for a batch to mix.
+    expect(screen.queryByText(/^LoRAs in one batch/)).toBeNull();
+    fireEvent.click(screen.getByText("Deep", { selector: ".modeitem b" }).closest("label")!.querySelector("input")!);
     const batch = (await screen.findByText(/^LoRAs in one batch/)).closest("label")!.querySelector("input")!;
+    expect(batch.max).toBe("2");                            // two adapters, four sequences
     fireEvent.change(batch, { target: { value: "2" } });
     expect(await screen.findByText(/about 1.0 GiB of VRAM for 2 adapters in one batch/)).toBeTruthy();
     fireEvent.change(screen.getByPlaceholderText("e.g. coder"), { target: { value: "coder" } });
     fireEvent.click(screen.getByText("Create intent"));
     await waitFor(() => expect(created.length).toBe(1));
     const made = created[0] as unknown as { modes: unknown; requirements: { at_least: { loras: number } } };
-    expect(made.modes).toEqual([{ mode: "mode_fast" }]);
+    expect(made.modes).toEqual([{ mode: "mode_fast" }, { mode: "mode_deep" }]);
     expect(made.requirements.at_least.loras).toBe(2);
   });
 
@@ -486,5 +492,27 @@ describe("guide, a mode in focus", () => {
                     bytes_per_rank: { attention: 10, experts: 1000 }, declined: { exl3: ["experts"] } };
     expect(loraBytes(loras, 16, 1, "exl3")).toBe(16 * 10);
     expect(loraBytes(loras, 16, 1, "fp8")).toBe(16 * 1010);
+  });
+});
+
+describe("guide, another model", () => {
+  it("offers vision only for a model that has a vision tower, the moment it is chosen", async () => {
+    setupEvals();
+    const summary = (vision: number) => ({ summary: {
+      architecture: "M", experts: null, experts_per_token: null, max_position_embeddings: 131072,
+      weights_gib: 8, vision_gib: vision, params: { total: 8e9, active: 8e9 } } });
+    serve("/api/catalogue", [
+      { id: "cat_m", name: "Org/M", entries: { quant: [{ id: "cat_q", name: "EXL3", repo: "org/m" }] } },
+      { id: "cat_t", name: "Org/T", entries: { quant: [{ id: "cat_tq", name: "EXL3", repo: "org/t" }] } }]);
+    serve("/api/facts?repo=Org%2FM&revision=main", summary(0.9));
+    serve("/api/facts?repo=Org%2FT&revision=main", summary(0));
+    // M's quant, with its vision tower: what is still about when T is chosen.
+    serve("/api/facts?repo=org%2Fm&revision=4.0bpw", summary(0.9));
+    render(<Guide />);
+    await chooseModel("M");
+    expect(await screen.findByText("vision", { selector: "label" })).toBeTruthy();
+    expect(await screen.findByText(/The best it allows/)).toBeTruthy();   // M's quant, read
+    await chooseModel("T");
+    await waitFor(() => expect(screen.queryByText("vision", { selector: "label" })).toBeNull());
   });
 });

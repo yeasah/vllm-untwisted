@@ -89,3 +89,18 @@ describe("intents, deleted", () => {
     expect(await screen.findByText("No intents yet.")).toBeTruthy();
   });
 });
+
+describe("intents, made elsewhere", () => {
+  it("follows an intent made by the guide or the CLI without a reload", async () => {
+    const one = (id: string, handle: string) => ({
+      id, name: handle, handle, configuration_id: null, configuration: null, description: null,
+      idle_release_minutes: null, origin: "authored", former_handles: [], model: null,
+      modes: [], runs: [], requirements: null });
+    serve("/api/intents", [one("int_1", "coder")]);
+    render(<Intents />);
+    expect(await screen.findByText("coder")).toBeTruthy();
+    serve("/api/intents", [one("int_1", "coder"), one("int_2", "writer")]);
+    act(() => FakeSource.last!.emit("intent.changed", { intent: "int_2", change: "created" }));
+    expect(await screen.findByText("writer")).toBeTruthy();
+  });
+});

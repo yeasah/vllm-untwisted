@@ -27,6 +27,8 @@ export function Intents() {
   }, []);
   useEffect(load, [load]);
   useEvents("fit.done", load);
+  // Made, changed or removed anywhere -- the guide, the CLI -- the list follows.
+  useEvents("intent.changed", load);
 
   if (error) return <p className="error">{error}</p>;
   if (!intents) return <p className="quiet">Loading…</p>;

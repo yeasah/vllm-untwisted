@@ -466,7 +466,13 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
         except ValueError as exc:
             raise HTTPException(409 if "taken" in str(exc) or "exists" in str(exc)
                                 else 422, str(exc)) from exc
+        _intent_changed(iid, "created")
         return _intent_out(app.state.store.get_intent(iid))
+
+    def _intent_changed(iid: str, change: str) -> None:
+        """Say on the stream that an intent was made, changed or removed -- by the guide, the
+        CLI or anyone -- so a view listing them follows without being reloaded."""
+        app.state.events.publish("intent.changed", intent=iid, change=change)
 
     @api.get("/intents/{ref}", response_model=IntentOut)
     def get_intent(ref: str) -> IntentOut:
@@ -497,6 +503,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
         except ValueError as exc:
             raise HTTPException(409 if "taken" in str(exc) or "exists" in str(exc)
                                 else 422, str(exc)) from exc
+        _intent_changed(intent.id, "updated")
         return _intent_out(app.state.store.get_intent(intent.id))
 
     @api.delete("/intents/{ref}", status_code=204)
@@ -510,6 +517,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
             raise HTTPException(409, f"{intent.handle!r} is running ({running[0].id}); "
                                 f"stop it first")
         app.state.store.delete_intent(intent.id)
+        _intent_changed(intent.id, "deleted")
 
     @api.delete("/handles/{handle}", status_code=204)
     def forget_handle(handle: str) -> None:
