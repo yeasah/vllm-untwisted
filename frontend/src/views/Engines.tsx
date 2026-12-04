@@ -1,17 +1,43 @@
 // What is running: fetched once, then kept current from `engine.state` events, which carry
-// everything about an engine's state (`api/app.py`, `engine_event`).
+// everything about an engine's state (`api/app.py`, `engine_event`), and `devices.sample`,
+// which says every couple of seconds what each card is doing and what each engine holds.
+// At the top, each card -- an engine's colour for what it holds, "other" for whatever else
+// uses the card -- with its compute, power and temperature; and host RAM, the same way.
 import { useEffect, useState } from "react";
-import { api, type Engine } from "../api/client";
+import { api, type Device, type Engine, type Watched } from "../api/client";
 import { useEvents } from "../api/events";
+
+/** One colour an engine, the same in every bar and chip on the page. */
+export const ENGINE_COLOURS = ["#4f46e5", "#0891b2", "#c026d3", "#ea580c", "#16a34a", "#be123c", "#ca8a04"];
+
+export function colourOf(ids: string[], id: string): string {
+  const i = [...ids].sort().indexOf(id);
+  return ENGINE_COLOURS[(i < 0 ? 0 : i) % ENGINE_COLOURS.length];
+}
+
+export interface Usage { vram: Record<string, number>; vram_source: string; host_gib: number }
+type Host = { total_gib: number; available_gib: number; limit_gib: number | null } | null;
+
+const gib = (v: number) => `${v.toFixed(1)} GiB`;
 
 export function Engines() {
   const [engines, setEngines] = useState<Map<string, Engine>>(new Map());
+  const [devices, setDevices] = useState<Device[]>([]);
+  const [cards, setCards] = useState<Record<string, Watched>>({});
+  const [usage, setUsage] = useState<Record<string, Usage>>({});
+  const [host, setHost] = useState<Host>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     api.engines()
-      .then((list) => setEngines(new Map(list.map((e) => [e.id, e]))))
+      .then((list) => {
+        setEngines(new Map(list.map((e) => [e.id, e])));
+        setUsage(Object.fromEntries(list.filter((e) => e.resources && "vram" in e.resources)
+          .map((e) => [e.id, e.resources as unknown as Usage])));
+      })
       .catch((e) => setError(String(e.message ?? e)));
+    api.devices().then((d) => setDevices(d.devices.filter((x) => x.present))).catch(() => {});
+    api.box().then((b) => setHost(b.memory)).catch(() => {});
   }, []);
 
   useEvents("engine.state", ({ data }) => {
@@ -23,7 +49,11 @@ export function Engines() {
       return next;
     });
   });
-
+  useEvents("devices.sample", ({ data }) => {
+    setCards(data.cards as Record<string, Watched>);
+    setUsage((data.engines as Record<string, Usage>) ?? {});
+    if (data.host) setHost(data.host as Host);
+  });
   // Under WSL: Windows paging an engine's VRAM to host RAM -- slow, not failing.
   useEvents("engine.paging", ({ data }) => {
     const id = data.id as string;
@@ -39,29 +69,112 @@ export function Engines() {
   };
 
   if (error) return <p className="error">{error}</p>;
-  if (!engines.size) return <p className="quiet">Nothing is running.</p>;
+  const ids = [...engines.keys()];
   return (
-    <table>
-      <thead>
-        <tr><th>engine</th><th>runs</th><th>slot</th><th>state</th><th>port</th>
-          <th>started in</th><th>in flight</th><th /></tr>
-      </thead>
-      <tbody>
-        {[...engines.values()].map((e) => (
-          <tr key={e.id}>
-            <td className="mono">{e.id}</td>
-            <td>{e.intent ?? e.config}{e.trial ? <span className="tag">fit trial</span> : null}</td>
-            <td>{e.slot}</td>
-            <td><span className={`state ${e.state}`}>{e.state}</span>
-              {e.paging && <span className="paging" title={e.paging}> ⚠ paged to host RAM</span>}</td>
-            <td className="mono">{e.port ?? "–"}</td>
-            <td>{e.startup_seconds ? `${e.startup_seconds.toFixed(0)}s` : "–"}</td>
-            <td>{e.in_flight ?? 0}</td>
-            <td><button disabled={e.state === "stopping"} onClick={() => stop(e.id)}>
-              {e.state === "stopping" ? "stopping…" : "stop"}</button></td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
+    <div className="engines">
+      {(devices.length > 0 || host) && (
+        <section className="card overview">
+          {devices.map((d) => (
+            <CardBar key={d.uuid} device={d} card={cards[d.uuid] ?? d.watch} usage={usage}
+                     engines={engines} ids={ids} />
+          ))}
+          {host && <HostBar host={host} usage={usage} engines={engines} ids={ids} />}
+        </section>
+      )}
+      {!engines.size ? <p className="quiet">Nothing is running.</p> : (
+        <table>
+          <thead>
+            <tr><th>engine</th><th>runs</th><th>slot</th><th>state</th><th>port</th>
+              <th>started in</th><th>in flight</th><th /></tr>
+          </thead>
+          <tbody>
+            {[...engines.values()].map((e) => (
+              <tr key={e.id}>
+                <td className="mono">
+                  <i className="chip" style={{ background: colourOf(ids, e.id) }} />
+                  <a className="quietlink" href={`#/engine/${encodeURIComponent(e.id)}`}>{e.id}</a>
+                </td>
+                <td>{e.intent ?? e.config}{e.trial ? <span className="tag">fit trial</span> : null}</td>
+                <td>{e.slot}</td>
+                <td><span className={`state ${e.state}`}>{e.state}</span>
+                  {e.paging && <span className="paging" title={e.paging}> ⚠ paged to host RAM</span>}</td>
+                <td className="mono">{e.port ?? "–"}</td>
+                <td>{e.startup_seconds ? `${e.startup_seconds.toFixed(0)}s` : "–"}</td>
+                <td>{e.in_flight ?? 0}</td>
+                <td><button disabled={e.state === "stopping"} onClick={() => stop(e.id)}>
+                  {e.state === "stopping" ? "stopping…" : "stop"}</button></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </div>
+  );
+}
+
+/** A bar of segments, each a share of `total`, left to right. */
+function Segments({ total, parts }: { total: number; parts: { key: string; gib: number; colour: string; label: string }[] }) {
+  return (
+    <div className="vram">
+      {(() => {
+        let left = 0;
+        return parts.filter((p) => p.gib > 0.01).map((p) => {
+          const style = { left: `${(left / total) * 100}%`, width: `${Math.min(p.gib / total, 1) * 100}%`,
+                          background: p.colour };
+          left += p.gib;
+          return <div key={p.key} className="seg" style={style} title={`${p.label}: ${gib(p.gib)}`} />;
+        });
+      })()}
+    </div>
+  );
+}
+
+function CardBar({ device: d, card, usage, engines, ids }: {
+  device: Device; card: Watched | null | undefined; usage: Record<string, Usage>;
+  engines: Map<string, Engine>; ids: string[];
+}) {
+  const total = card?.total_gib ?? d.total_gib ?? 0;
+  const parts = [...engines.values()].map((e) => ({
+    key: e.id, gib: usage[e.id]?.vram[d.uuid] ?? 0, colour: colourOf(ids, e.id),
+    label: `${e.intent ?? e.config} (${e.id})${usage[e.id]?.vram_source === "budget" ? ", its budget" : ""}`,
+  }));
+  const ours = parts.reduce((a, p) => a + p.gib, 0);
+  const other = Math.max((card?.used_gib ?? 0) - ours, 0);
+  return (
+    <div className="cardbar">
+      <p>
+        <b>GPU {d.index}</b> <span className="quiet">{d.name}</span>
+        {card && (
+          <span className="stats quiet">
+            {" "}· {gib(card.used_gib)} of {gib(total)} used
+            {card.util_pct != null && ` · ${Math.round(card.util_pct)}% compute`}
+            {card.power_w != null && ` · ${Math.round(card.power_w)} W`}
+            {card.temp_c != null && ` · ${Math.round(card.temp_c)} °C`}
+          </span>
+        )}
+      </p>
+      <Segments total={total} parts={[...parts, { key: "other", gib: other, colour: "var(--muted)",
+                                                  label: "other: the driver, other programs" }]} />
+    </div>
+  );
+}
+
+function HostBar({ host, usage, engines, ids }: {
+  host: NonNullable<Host>; usage: Record<string, Usage>; engines: Map<string, Engine>; ids: string[];
+}) {
+  const total = host.limit_gib ?? host.total_gib;
+  const parts = [...engines.values()].map((e) => ({
+    key: e.id, gib: usage[e.id]?.host_gib ?? 0, colour: colourOf(ids, e.id),
+    label: `${e.intent ?? e.config} (${e.id})`,
+  }));
+  const ours = parts.reduce((a, p) => a + p.gib, 0);
+  const used = host.total_gib - host.available_gib;
+  return (
+    <div className="cardbar">
+      <p><b>Host RAM</b> <span className="quiet">· {gib(used)} of {gib(total)} used
+        {host.limit_gib ? " (the container's limit)" : ""} · engines {gib(ours)}</span></p>
+      <Segments total={total} parts={[...parts, { key: "other", gib: Math.max(used - ours, 0),
+                                                  colour: "var(--muted)", label: "other: everything else" }]} />
+    </div>
   );
 }

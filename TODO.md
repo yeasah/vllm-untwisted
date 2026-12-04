@@ -363,6 +363,15 @@ the plugin: nvfp4's long-context quality (RULER and the suite run earlier for tu
 expected shape: nvfp4 much faster at long prompts, turboquant somewhat better context quality
 in a little less memory -- both mattering more the longer the prompts.
 
+## `engine-metrics` -- Live inference statistics on an engine's page
+
+The engine page (`#/engine/<id>`) shows what an engine is, holds and writes; what it does --
+tokens a second in prefill and decode, requests waiting, KV cache in use, prefix cache hits
+-- is vLLM's own Prometheus endpoint (`/metrics`) to poll. **Candidate approach:** the manager
+polls each ready engine's `/metrics` every few seconds, keeps a short window, and adds the
+rates to `devices.sample`'s per-engine figures, so the page gets them on the stream it
+already follows.
+
 ## `request-progress` -- Say what a long wait is waiting on
 
 A per-request progress event on the manager's stream -- engine start phase, prefill

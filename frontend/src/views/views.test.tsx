@@ -442,3 +442,48 @@ describe("storage", () => {
     await vi.waitFor(() => expect(removed[0]).toContain("commit=" + "a".repeat(40)));
   });
 });
+
+describe("engines, at a glance", () => {
+  it("draws each card and host RAM with every engine's share, and says what each card is doing", async () => {
+    serve("/api/engines", [{ ...engine, state: "ready", port: 5000, resources: {} }]);
+    serve("/api/devices", { wsl: false, devices: [{ uuid: "GPU-a", name: "RTX", total_gib: 15.93,
+      capacity_gib: null, present: true, index: 0, watch: null }] });
+    serve("/api/box", { gpus: [], slots: [], memory: { total_gib: 64, available_gib: 40, limit_gib: null }, observations: {} });
+    render(<Engines />);
+    expect(await screen.findByText("ready")).toBeTruthy();
+    act(() => FakeSource.last!.emit("devices.sample", {
+      cards: { "GPU-a": { total_gib: 15.93, used_gib: 6.0, free_gib: 9.9, util_pct: 87, power_w: 142.4, temp_c: 61,
+                          min_free_gib: 9.9, max_free_gib: 15.5, unexpected_gib: 0.4, max_unexpected_gib: 0.4,
+                          since: 0, samples: 3 } },
+      engines: { run_1: { vram: { "GPU-a": 5.6 }, vram_source: "measured", host_gib: 7.5 } },
+      host: { total_gib: 64, available_gib: 40, limit_gib: null } }));
+    expect(await screen.findByText(/87% compute · 142 W · 61 °C/)).toBeTruthy();
+    expect(screen.getByText(/24.0 GiB of 64.0 GiB used · engines 7.5 GiB/)).toBeTruthy();
+    expect(screen.getByTitle(/coder \(run_1\): 5.6 GiB/)).toBeTruthy();
+    expect(screen.getByTitle(/other: the driver, other programs: 0.4 GiB/)).toBeTruthy();
+    expect(screen.getByText("run_1").getAttribute("href")).toBe("#/engine/run_1");
+  });
+});
+
+describe("an engine's own page", () => {
+  it("says what it is doing, what it holds, and follows its log", async () => {
+    const { EngineView } = await import("./EngineView");
+    window.location.hash = "#/engine/run_1";
+    serve("/api/engines", [{ ...engine, state: "ready", port: 5000, in_flight: 2, intent_modes: ["fast"],
+      launched: { model: "org/m-exl3", revision: "4.0bpw", max_model_len: 32768, kv_cache_dtype: "fp8" },
+      facts: { weights_gib: "1.14", available_kv_cache_gib: "1.85", experts_pinned_gib: "3.0",
+               experts_vram_pct: "45", experts_vram_gib: "6.8", experts_host_pct: "55", experts_host_gib: "8.2" },
+      resources: { vram: { "GPU-a": 3.48 }, vram_source: "measured", host_gib: 5.39 } }]);
+    serve("/api/engines/run_1/log", { id: "run_1", lines: ["INFO: started"] });
+    render(<EngineView />);
+    expect(await screen.findByText("serving 2 requests")).toBeTruthy();
+    expect(screen.getByText(/org\/m-exl3@4.0bpw · 32,768 context/)).toBeTruthy();
+    expect(screen.getByText(/weights 1.14 GiB · KV cache 1.85 GiB · the rest 0.49 GiB/)).toBeTruthy();
+    expect(screen.getByText(/experts pinned 3.00 GiB · the rest 2.39 GiB/)).toBeTruthy();
+    expect(screen.getByText(/in VRAM \(6.8 GiB\)/)).toBeTruthy();
+    expect(screen.getByText(/INFO: started/)).toBeTruthy();
+    act(() => FakeSource.last!.emit("engine.log", { id: "run_1", line: "INFO: a request" }));
+    expect(await screen.findByText(/INFO: a request/)).toBeTruthy();
+    window.location.hash = "";
+  });
+});

@@ -389,6 +389,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/fit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Current Fit
+         * @description The fit running now, or the last one: its intent, its state, and every event of
+         *     it so far -- what a page opened part way through starts from.
+         */
+        get: operations["current_fit_api_fit_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/fit/cancel": {
         parameters: {
             query?: never;
@@ -625,6 +646,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/engines/{engine_id}/log": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Engine Log
+         * @description The last lines an engine wrote, as kept in memory: what a page opened on it starts
+         *     from, before `engine.log` events follow.
+         */
+        get: operations["engine_log_api_engines__engine_id__log_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/engines/{engine_id}": {
         parameters: {
             query?: never;
@@ -671,6 +713,33 @@ export interface paths {
         /** Stop One */
         post: operations["stop_one_api_engines__engine_id__stop_post"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/storage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Storage
+         * @description What the hub cache holds: every repo with a revision of weights downloaded --
+         *     each revision's size, what only it holds (what removing it frees), when it came,
+         *     and what names or runs it -- and the downloads under way.
+         */
+        get: operations["list_storage_api_storage_get"];
+        put?: never;
+        post?: never;
+        /**
+         * Remove Storage
+         * @description Take a revision out of the cache. Not while an engine runs it; a configuration
+         *     that names it would download it again when started.
+         */
+        delete: operations["remove_storage_api_storage_delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -959,6 +1028,16 @@ export interface components {
             trial: boolean;
             /** Paging */
             paging?: string | null;
+            /** Resources */
+            resources?: {
+                [key: string]: unknown;
+            };
+            /** Intent Modes */
+            intent_modes?: string[];
+            /** Launched */
+            launched?: {
+                [key: string]: unknown;
+            };
         };
         /**
          * EvaluateIn
@@ -1015,8 +1094,12 @@ export interface components {
         FitIn: {
             /** Slot */
             slot?: string | null;
+            /** Exclude Slots */
+            exclude_slots?: string[];
             /** Limit */
             limit?: number | null;
+            /** Confirms */
+            confirms?: number | null;
             /**
              * Survey
              * @default false
@@ -2275,6 +2358,28 @@ export interface operations {
             };
         };
     };
+    current_fit_api_fit_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    } | null;
+                };
+            };
+        };
+    };
     fit_cancel_api_fit_cancel_post: {
         parameters: {
             query?: never;
@@ -2680,6 +2785,41 @@ export interface operations {
             };
         };
     };
+    engine_log_api_engines__engine_id__log_get: {
+        parameters: {
+            query?: {
+                n?: number;
+            };
+            header?: never;
+            path: {
+                engine_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_engine_api_engines__engine_id__get: {
         parameters: {
             query?: never;
@@ -2762,6 +2902,63 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EngineOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_storage_api_storage_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    remove_storage_api_storage_delete: {
+        parameters: {
+            query: {
+                kind: string;
+                repo: string;
+                commit: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
                 };
             };
             /** @description Validation Error */

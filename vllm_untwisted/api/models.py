@@ -120,6 +120,14 @@ class EngineOut(BaseModel):
     #: Under WSL: the plugin's line saying Windows is paging its VRAM to host RAM, while it
     #: is -- slow, not failing.
     paging: str | None = None
+    #: What it holds, as last sampled: GiB of each card by UUID (`vram`, measured or its
+    #: budget, `vram_source`) and of host RAM (`host_gib`).
+    resources: dict = Field(default_factory=dict)
+    #: The modes its intent exposes, as clients name them.
+    intent_modes: list[str] = Field(default_factory=list)
+    #: What it was started with, of what says what it is: the model, its revision, its KV
+    #: type and context, its sequences, its share of its cards, its host allowance.
+    launched: dict = Field(default_factory=dict)
 
 
 class SlotIn(BaseModel):

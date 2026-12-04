@@ -152,11 +152,42 @@ async def _watch_devices_forever(app: FastAPI) -> None:
 
 
 def watch_once(app: FastAPI, samples) -> None:
-    """Record one sample of every card against what our engines are budgeted there, and
-    say so on the stream."""
-    app.state.watch.record(samples, ours(app.state.manager), app.state.manager.settling())
+    """Record one sample of every card against what our engines are budgeted there, work
+    out what each engine holds of each card and of host RAM, and say so on the stream."""
+    manager: Manager = app.state.manager
+    app.state.watch.record(samples, ours(manager), manager.settling())
+    app.state.usage = engine_usage(manager, samples)
     app.state.events.publish("devices.sample", cards={
-        uuid: seen.to_doc() for uuid, seen in app.state.watch.cards.items()})
+        uuid: seen.to_doc() for uuid, seen in app.state.watch.cards.items()},
+        engines=app.state.usage, host=host_memory())
+
+
+def engine_usage(manager: Manager, samples) -> dict[str, dict]:
+    """What each engine holds: of each card, by UUID -- measured, where the driver lists
+    its processes in PIDs that are ours to match, else its budget -- and of host RAM."""
+    try:
+        by_session = devices.sessions()
+    except OSError:
+        by_session = {}
+    budgets = {g.index: g for g in manager._as_vllm_sees()}
+    out = {}
+    for engine in list(manager.engines.values()):
+        root = engine.record.pid if engine.record else None
+        pids = set(by_session.get(root, [])) | ({root} if root else set())
+        vram = {s.uuid: round(sum(s.procs.get(p, 0.0) for p in pids), 2) for s in samples}
+        vram = {u: v for u, v in vram.items() if v}
+        source = "measured"
+        if not vram:
+            source = "budget"
+            util = (engine.launched or engine.entry.config).option("gpu_memory_utilization")
+            for i in engine.slot.gpus:
+                g = budgets.get(i)
+                if g is not None and g.uuid:
+                    vram[g.uuid] = round(float(util) * g.total_gib if util
+                                         else min(engine.slot.vram_gib, g.total_gib), 2)
+        out[engine.id] = {"vram": vram, "vram_source": source,
+                          "host_gib": round(devices.host_gib(pids), 2) if pids else 0.0}
+    return out
 
 
 def ours(manager: Manager) -> dict[str, float]:
@@ -408,6 +439,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
         if key.startswith("vram:"):
             app.state.watch.restore(key.removeprefix("vram:"), doc)
     app.state.sampler = devices.sample
+    #: What each engine holds of its cards and of host RAM, as last sampled (`engine_usage`).
+    app.state.usage = {}
     # What the cards have free now, for placing an engine on a share of one (`_headroom`):
     # only where the manager knows its cards by UUID -- tests' stand-in cards are not.
     if any(g.uuid for g in app.state.manager.gpus):
@@ -1671,14 +1704,24 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
 
     @api.get("/engines", response_model=list[EngineOut])
     def list_engines() -> list[EngineOut]:
-        return [_engine_out(e) for e in app.state.manager.engines.values()]
+        return [_engine_out(e, app.state.usage.get(e.id))
+                for e in app.state.manager.engines.values()]
+
+    @api.get("/engines/{engine_id}/log")
+    def engine_log(engine_id: str, n: int = 400) -> dict:
+        """The last lines an engine wrote, as kept in memory: what a page opened on it starts
+        from, before `engine.log` events follow."""
+        engine = app.state.manager.engines.get(engine_id)
+        if engine is None:
+            raise HTTPException(404, f"no engine {engine_id!r}")
+        return {"id": engine_id, "lines": list(engine.supervisor.log_tail(max(1, min(n, 5000))))}
 
     @api.get("/engines/{engine_id}", response_model=EngineOut)
     def get_engine(engine_id: str) -> EngineOut:
         engine = app.state.manager.engines.get(engine_id)
         if engine is None:
             raise HTTPException(404, f"no engine {engine_id!r}")
-        return _engine_out(engine)
+        return _engine_out(engine, app.state.usage.get(engine_id))
 
     @api.post("/engines", response_model=EngineOut, status_code=202)
     async def start_engine(body: StartIn) -> EngineOut:
@@ -1961,7 +2004,7 @@ def _require(app: FastAPI, ref: str) -> ConfigEntry:
     return entry
 
 
-def _engine_out(engine: Engine) -> EngineOut:
+def _engine_out(engine: Engine, usage: dict | None = None) -> EngineOut:
     event = engine_event(engine)
     return EngineOut(
         id=engine.id, state=event["state"], config=event["config"],
@@ -1971,7 +2014,12 @@ def _engine_out(engine: Engine) -> EngineOut:
         failure_kind=event["failure_kind"], failure_summary=event["failure_summary"],
         facts=event["facts"], reclaimed_shm=event["reclaimed_shm"],
         in_flight=engine.in_flight, idle_seconds=round(engine.idle_for(), 1),
-        trial=engine.trial, paging=engine.paging,
+        trial=engine.trial, paging=engine.paging, resources=usage or {},
+        launched={k: (engine.launched or engine.entry.config).option(k) for k in (
+            "model", "revision", "kv_cache_dtype", "max_model_len", "max_num_seqs",
+            "gpu_memory_utilization", "cpu_offload_gb", "max_lora_rank", "max_loras")
+            if (engine.launched or engine.entry.config).option(k) is not None},
+        intent_modes=[m.as_ for m in engine.intent.modes] if engine.intent else [],
     )
 
 

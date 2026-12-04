@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import { useConnected } from "./api/events";
 import { Engines } from "./views/Engines";
+import { EngineView } from "./views/EngineView";
 import { FitView } from "./views/FitView";
 import { EditIntent, Guide } from "./views/Guide";
 import { Intents } from "./views/Intents";
@@ -18,6 +19,7 @@ const VIEWS = {
   fit: { title: "Fit", view: FitView, hidden: true },
   // An intent opened to change it: the guide's own draft is left as it was.
   edit: { title: "Edit", view: EditIntent, hidden: true },
+  engine: { title: "Engine", view: EngineView, hidden: true },
 } as const;
 type ViewName = keyof typeof VIEWS;
 

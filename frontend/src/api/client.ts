@@ -272,6 +272,9 @@ export interface Watched {
   unexpected_gib: number;
   max_unexpected_gib: number;
   min_unexpected_gib?: number | null;
+  util_pct?: number | null;
+  power_w?: number | null;
+  temp_c?: number | null;
   p95_unexpected_gib?: number | null;
   /** The most the appliance's own engines used over budget while starting or stopping. */
   max_settling_over_gib?: number;
@@ -347,6 +350,7 @@ export const api = {
   patchIntent: (id: string, body: Record<string, unknown>) =>
     call<Intent>("PATCH", `/api/intents/${encodeURIComponent(id)}`, body),
   forgetHandle: (handle: string) => call<void>("DELETE", `/api/handles/${encodeURIComponent(handle)}`),
+  engineLog: (id: string) => call<{ id: string; lines: string[] }>("GET", `/api/engines/${encodeURIComponent(id)}/log`),
   storage: () => call<unknown>("GET", "/api/storage"),
   removeStorage: (kind: string, repo: string, commit: string) =>
     call<{ freed: number }>("DELETE", `/api/storage?kind=${encodeURIComponent(kind)}&repo=${encodeURIComponent(repo)}&commit=${encodeURIComponent(commit)}`),

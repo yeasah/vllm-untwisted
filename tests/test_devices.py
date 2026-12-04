@@ -260,3 +260,28 @@ def test_what_is_always_held_is_measured_only_where_none_of_ours_runs():
     w.record([s(0.41, 15.5)], {})
     w.record([s(3.91, 12.0)], {CARD: 3.86})              # ours holds 3.5 of its 3.86
     assert w.cards[CARD].to_doc()["min_unexpected_gib"] == 0.41
+
+
+def test_what_an_engine_holds_is_measured_where_its_processes_are_listed(tmp_path):
+    """Its processes are its session's; the driver says what each holds of a card, where it
+    lists them in PIDs that are ours. Where it does not, its budget stands in."""
+    import os
+    from types import SimpleNamespace
+    from vllm_untwisted.api.app import engine_usage
+    from vllm_untwisted.engine import EngineConfig
+    from vllm_untwisted.store import Slot
+    store, m = manager_with(tmp_path)
+    me = os.getpid()
+    sid = os.getsid(me)
+    slot = Slot("s", "s", (1,), 4.0)
+    cfg = EngineConfig(name="c", options={"model": "m", "gpu_memory_utilization": 0.25})
+    m.engines["listed"] = SimpleNamespace(id="listed", record=SimpleNamespace(pid=sid), slot=slot,
+                                          launched=cfg, entry=SimpleNamespace(config=cfg))
+    m.engines["unlisted"] = SimpleNamespace(id="unlisted", record=SimpleNamespace(pid=999999999),
+                                            slot=slot, launched=cfg, entry=SimpleNamespace(config=cfg))
+    samples = [V.Sample("GPU-bbbb", 6.0, 9.9, 15.93, 50.0, 100.0, 60.0, {me: 3.5})]
+    got = engine_usage(m, samples)
+    assert got["listed"]["vram"] == {"GPU-bbbb": 3.5} and got["listed"]["vram_source"] == "measured"
+    assert got["listed"]["host_gib"] > 0                       # this very process's memory
+    assert got["unlisted"]["vram_source"] == "budget"
+    assert got["unlisted"]["vram"]["GPU-bbbb"] == pytest.approx(0.25 * 15.93, abs=0.01)

@@ -207,3 +207,12 @@ button.acting { opacity: 0.85; }
 .storage { display: grid; gap: 10px; }
 table.revs { margin-top: 6px; font-variant-numeric: tabular-nums; }
 table.revs td, table.revs th { padding: 3px 12px 3px 0; text-align: left; }
+.engines, .engineview { display: grid; gap: 12px; }
+.overview { display: grid; gap: 8px; }
+.cardbar p { margin: 0 0 3px; }
+.chip { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: 0; }
+table.holds th { text-align: left; font-weight: 600; padding-right: 14px; }
+table.holds td { padding-right: 14px; }
+pre.enginelog { max-height: 420px; overflow: auto; font-size: 12px; background: var(--bg); border: 1px solid var(--line);
+  border-radius: 6px; padding: 8px 10px; white-space: pre-wrap; margin: 4px 0; }
+.engineview h3 { margin: 0 0 6px; }

@@ -37,6 +37,14 @@ class Sample:
     used_gib: float
     free_gib: float
     total_gib: float
+    #: What the card is doing: compute busy, power drawn, temperature -- None where the
+    #: driver does not say.
+    util_pct: float | None = None
+    power_w: float | None = None
+    temp_c: float | None = None
+    #: GiB each process holds on it, by PID -- where the driver lists them (not on WSL),
+    #: and in the PIDs it sees (a container's own are not those).
+    procs: dict[int, float] = field(default_factory=dict)
 
 
 def _nvml():
@@ -78,10 +86,59 @@ def sample() -> list[Sample]:
             h = nv.nvmlDeviceGetHandleByIndex(i)
             m = nv.nvmlDeviceGetMemoryInfo(h)
             out.append(Sample(_text(nv.nvmlDeviceGetUUID(h)), m.used / GiB, m.free / GiB,
-                              m.total / GiB))
+                              m.total / GiB, *_activity(nv, h)))
         return out
     finally:
         nv.nvmlShutdown()
+
+
+def _activity(nv, h) -> tuple:
+    """A card's compute, power, temperature and processes -- each where it can be read."""
+    def read(fn):
+        try:
+            return fn()
+        except Exception:
+            return None
+    util = read(lambda: float(nv.nvmlDeviceGetUtilizationRates(h).gpu))
+    power = read(lambda: nv.nvmlDeviceGetPowerUsage(h) / 1000)
+    temp = read(lambda: float(nv.nvmlDeviceGetTemperature(h, nv.NVML_TEMPERATURE_GPU)))
+    procs = {}
+    for p in read(lambda: nv.nvmlDeviceGetComputeRunningProcesses(h)) or []:
+        if getattr(p, "usedGpuMemory", None):
+            procs[int(p.pid)] = p.usedGpuMemory / GiB
+    return util, power, temp, procs
+
+
+def sessions() -> dict[int, list[int]]:
+    """Every process, by the session it is in: an engine is started in a session of its
+    own, so its processes -- the server, its engine core, any workers -- are its session's."""
+    out: dict[int, list[int]] = {}
+    for d in Path("/proc").iterdir():
+        if not d.name.isdigit():
+            continue
+        try:
+            stat = (d / "stat").read_text()
+        except OSError:
+            continue
+        # The command may hold spaces and parentheses: fields count from the last ")".
+        fields = stat[stat.rfind(")") + 2:].split()
+        out.setdefault(int(fields[3]), []).append(int(d.name))
+    return out
+
+
+def host_gib(pids) -> float:
+    """What these processes hold of host RAM: their proportional share of what is resident
+    (`Pss`), so memory two of them share is not counted twice -- pinned rows included."""
+    total = 0
+    for pid in pids:
+        try:
+            for line in Path(f"/proc/{pid}/smaps_rollup").read_text().splitlines():
+                if line.startswith("Pss:"):
+                    total += int(line.split()[1]) * 1024
+                    break
+        except OSError:
+            continue
+    return total / GiB
 
 
 def wsl() -> bool:
@@ -108,6 +165,10 @@ class Seen:
     since: float = field(default_factory=time.time)
     samples: int = 0
     min_unexpected_gib: float | None = None
+    #: What it is doing now: compute busy, power drawn, temperature.
+    util_pct: float | None = None
+    power_w: float | None = None
+    temp_c: float | None = None
     #: How often each amount of it was seen, in `BIN_GIB` steps: what says how much is
     #: held most of the time, beside the least and the most.
     hist: dict[str, int] = field(default_factory=dict)
@@ -161,6 +222,7 @@ class Watch:
             if seen is None:
                 seen = self.cards[s.uuid] = Seen(s.total_gib)
             seen.total_gib, seen.used_gib, seen.free_gib = s.total_gib, s.used_gib, s.free_gib
+            seen.util_pct, seen.power_w, seen.temp_c = s.util_pct, s.power_w, s.temp_c
             if s.uuid in settling:
                 over = max(s.used_gib - ours.get(s.uuid, 0.0) - (seen.min_unexpected_gib or 0.0),
                            0.0)
