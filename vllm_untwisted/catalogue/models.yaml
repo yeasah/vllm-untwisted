@@ -53,6 +53,7 @@ models:
     revisions: '[0-9.]*bpw'
   chat_templates:
   - name: 'Sharp-Spark'
+    type: 'hf_repo'
     repo: 'peculiar-ragdoll/Sharp-Spark-X2.6-4B-GGUF'
 
 - model: 'Qwen/Qwen3.5-9B'
