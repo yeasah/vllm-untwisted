@@ -22,11 +22,12 @@ import asyncio
 import contextlib
 import hashlib
 import json
+import math
 import time
 
 import httpx
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from vllm_untwisted import adapters, placement, templates
 from vllm_untwisted import fingerprint as fp
@@ -64,6 +65,16 @@ class Runnable:
     slot_id: str | None
 
 
+#: What starting an engine costs a card beyond its budget, before any start there has been
+#: measured: its CUDA context and the driver's reservation (0.41 GiB on an idle 5060 Ti).
+ENGINE_OVERHEAD_GIB = 0.6
+#: How far below its share an engine on a shared card may be made to start, to fit what is
+#: free now: the larger of a part of its budget and a fixed amount. Past it, there is not a
+#: slot's worth there -- something else holds it -- and the start is refused instead.
+SHRINK_SHARE = 0.10
+SHRINK_GIB = 1.0
+
+
 class NoRoom(Exception):
     """No slot can take this configuration without stopping something, or at all."""
 
@@ -90,6 +101,10 @@ class Engine:
     error: str | None = None
     #: The context length in force, as the engine itself reports it -- `auto` resolved.
     max_model_len: int | None = None
+    #: The share of its cards it starts with, judged as it was placed (`_headroom`), and
+    #: what they had free then, by UUID -- None and empty where the slot sets neither.
+    utilization: float | None = None
+    free_before: dict[str, float] = field(default_factory=dict)
     #: The text of each template its modes enforce, by catalogue entry: read at its pinned
     #: revision when the engine started, and fixed for the engine's life.
     templates: dict[str, str] = field(default_factory=dict)
@@ -169,6 +184,18 @@ class Manager:
             *orphans.reap(self.owner),
             *orphans.reap_recorded(store.sessions(), forget=store.forget_session)]
 
+        # A slot defined by index from before slots named cards: named by the card that
+        # index is now, as a share of it -- once, while the indices still mean what they did.
+        for s in store.slots():
+            by_index = {g.index: g for g in self.gpus if g.uuid}
+            if not s.devices and s.gpus and all(i in by_index for i in s.gpus):
+                card = min(by_index[i].total_gib for i in s.gpus)
+                store.update_slot(s.id, devices=[by_index[i].uuid for i in s.gpus],
+                                  share=round(min(s.vram_gib / card, 1.0), 4))
+        #: What each card has free now, by UUID -- to check, as an engine is placed, that a
+        #: share of a card something else uses is really there. None where it cannot be asked.
+        self.free_now: Callable[[], dict[str, float]] | None = None
+
         self.engines: dict[str, Engine] = {}
         #: Called with (engine id, line) for every line any engine writes. Synchronous:
         #: it runs in a supervisor's log pump, which must not wait on a slow reader.
@@ -177,8 +204,42 @@ class Manager:
     # -- where --------------------------------------------------------------------
 
     def slots(self) -> list[Slot]:
-        """The slots engines run in: the store's, or the whole box when it has none."""
-        return self.store.slots() or [placement.whole_box(self.gpus)]
+        """The slots engines can run in now: the store's that the cards present resolve,
+        or the whole box when it has none."""
+        stored = self.store.slots()
+        if not stored:
+            return [placement.whole_box(self.gpus)]
+        return [s for s in map(self.resolve, stored) if s.unusable is None]
+
+    def all_slots(self) -> list[Slot]:
+        """Every slot defined, resolved where the cards allow, with why not where not."""
+        return [self.resolve(s) for s in self.store.slots()]
+
+    def resolve(self, slot: Slot) -> Slot:
+        """A slot as the cards present make it: a share of named cards becomes today's
+        indices and a budget -- the share of the least space among them -- or says which
+        card is missing. One defined by index is already that."""
+        if not slot.devices:
+            return slot
+        by_uuid = {g.uuid: g for g in self.gpus if g.uuid}
+        missing = [u for u in slot.devices if u not in by_uuid]
+        if missing:
+            known = self.store.devices()
+            names = [f"{known.get(u, {}).get('name', 'a GPU')} ({u[:12]}…)" for u in missing]
+            return replace(slot, unusable=f"{', '.join(names)} not present")
+        known = self.store.devices()
+        space = min((known.get(u, {}).get("capacity_gib") or by_uuid[u].total_gib)
+                    for u in slot.devices)
+        return replace(slot, gpus=tuple(by_uuid[u].index for u in slot.devices),
+                       vram_gib=round(slot.share * space, 2))
+
+    def overhead_gib(self, slot: Slot) -> float:
+        """What starting an engine costs a card beyond its budget -- its CUDA context, the
+        driver's reservation -- as measured on these cards (`_learn_overhead`), or a
+        cautious guess before any has been."""
+        found = [o["gib"] for g in self.gpus if g.index in slot.gpus and g.uuid
+                 and (o := self.store.observation(f"overhead:{g.uuid}"))]
+        return max(found) if found else ENGINE_OVERHEAD_GIB
 
     def live(self) -> list[Engine]:
         return [e for e in self.engines.values() if e.state in LIVE]
@@ -343,12 +404,62 @@ class Manager:
                     or "no slot fits")
             busy = sorted({self._name_in(s) for o in opts for s in o.displaced})
             raise NoRoom(f"every slot that fits is in use (by {', '.join(busy)})", opts)
+        utilization, free_before = self._headroom(entry.config, free[0].slot)
         engine = Engine(ids.mint(ids.RUN), entry, free[0].slot,
-                        self._supervisor(), intent=intent, trial=trial)
+                        self._supervisor(), intent=intent, trial=trial,
+                        utilization=utilization, free_before=free_before)
         self.engines[engine.id] = engine
         engine.supervisor.subscribe(
             lambda line, eid=engine.id: [sink(eid, line) for sink in self.log_sinks])
         return engine
+
+    def _headroom(self, config: EngineConfig,
+                  slot: Slot) -> tuple[float | None, dict[str, float]]:
+        """The `gpu_memory_utilization` an engine starts with in this slot, judged against
+        what its cards have free right now; and what they had, to learn from.
+
+        vLLM refuses to start unless its fraction of a card's *total* is *free* once its own
+        context exists, so on a card something else holds part of, a share may be a little
+        more than is there. Within `SHRINK_SHARE` / `SHRINK_GIB` it starts that much smaller;
+        past that, there is no slot's worth free -- `NoRoom`, saying how much there is."""
+        if config.option("gpu_memory_utilization") is not None or slot.share is None:
+            return None, {}
+        overhead = self.overhead_gib(slot)
+        util = placement.utilization_for(slot, self.gpus, self.slots(), overhead)
+        if util is None or self.free_now is None:
+            return util, {}
+        try:
+            free = self.free_now()
+        except Exception:
+            return util, {}
+        cards = [g for g in self.gpus if g.index in slot.gpus and g.uuid in free]
+        short = max((util * g.total_gib - (free[g.uuid] - overhead) for g in cards),
+                    default=0.0)
+        if short > 0:
+            card = min(g.total_gib for g in cards)
+            need = util * card
+            if short > max(SHRINK_SHARE * need, SHRINK_GIB):
+                worst = min(cards, key=lambda g: free[g.uuid])
+                raise NoRoom(f"{slot.name!r} wants {need:.1f} GiB of GPU {worst.index}, "
+                             f"which has {free[worst.uuid]:.1f} GiB free now -- something "
+                             f"else holds the rest")
+            util = math.floor((need - short) / card * 1000) / 1000
+        return util, {g.uuid: free[g.uuid] for g in cards}
+
+    def _learn_overhead(self, engine: Engine, facts: dict[str, str]) -> None:
+        """What this start cost its card beyond its budget: the card's free memory before it
+        against vLLM's own account of it once its context existed. Kept per card, the larger
+        of what has been seen, since an engine that comes up short is worse than one a
+        little small."""
+        try:
+            after = float(facts["memory_free_gib"])
+        except (KeyError, ValueError):
+            return
+        for uuid, before in engine.free_before.items():
+            cost = round(max(before - after, 0.0), 2)
+            known = self.store.observation(f"overhead:{uuid}")
+            if known is None or cost > known["gib"]:
+                self.store.observe(f"overhead:{uuid}", {"gib": cost})
 
     async def start(self, ref: str, *, slot: str | None = None,
                     intent: Intent | None = None) -> Started:
@@ -357,7 +468,7 @@ class Manager:
     async def launch(self, engine: Engine) -> Started:
         """Start a reserved engine and record the run, whatever its outcome."""
         try:
-            config = self._sized(engine.entry.config, engine.slot)
+            config = self._sized(engine.entry.config, engine.slot, engine.utilization)
             if engine.intent is not None:
                 trust = await self._templates(engine, config.launcher)
                 # Inside the engine, the model is called by the engine's id: an internal
@@ -400,6 +511,7 @@ class Manager:
             raise
         failure = record.failure
         facts = dict(record.facts)
+        self._learn_overhead(engine, facts)
         if record.state is EngineState.READY:
             engine.max_model_len = await self._context(engine)
             if engine.max_model_len is not None:
@@ -485,13 +597,15 @@ class Manager:
             self.store.forget_session(engine.session)
             engine.session = None
 
-    def _sized(self, config: EngineConfig, slot: Slot) -> EngineConfig:
+    def _sized(self, config: EngineConfig, slot: Slot,
+               utilization: float | None = None) -> EngineConfig:
         """The configuration as this slot runs it: pinned to the slot's cards, and held
         to its budget if the configuration does not set its own."""
         if slot.id == placement.WHOLE_BOX:
             return config
         if config.option("gpu_memory_utilization") is None:
-            share = placement.utilization_for(slot, self.gpus, self.slots())
+            share = (utilization if utilization is not None
+                     else placement.utilization_for(slot, self.gpus, self.slots()))
             if share is not None:
                 config = config.with_options(gpu_memory_utilization=share)
         env = dict(config.env)

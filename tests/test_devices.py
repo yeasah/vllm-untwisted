@@ -79,3 +79,90 @@ async def test_the_devices_say_what_each_card_is_and_has_done(api):
     await c.post("/api/devices/watch/reset", json={"uuid": CARD})
     card = next(x for x in (await c.get("/api/devices")).json()["devices"] if x["uuid"] == CARD)
     assert card["watch"]["max_free_gib"] == 11.9
+
+
+# -- slots as shares of named cards ----------------------------------------------------------
+
+def manager_with(tmp_path, gpus=None, slots=()):
+    from vllm_untwisted.manager import Manager
+    from vllm_untwisted.store import Store
+    store = Store(tmp_path / "m.db")
+    for add in slots:
+        add(store)
+    gpus = gpus if gpus is not None else [Gpu(0, 15.93, "RTX", CARD),
+                                          Gpu(1, 15.93, "RTX", "GPU-bbbb")]
+    return store, Manager(store, fingerprint={}, reap_orphans=False, gpus=gpus)
+
+
+def test_a_share_of_named_cards_is_resolved_against_the_cards_here(tmp_path):
+    store, m = manager_with(tmp_path, slots=[
+        lambda s: s.add_share_slot("half", [CARD], 0.5),
+        lambda s: s.add_share_slot("pair", [CARD, "GPU-bbbb"], 0.25)])
+    by = {s.name: s for s in m.slots()}
+    assert (by["half"].gpus, by["half"].vram_gib) == ((0,), 7.96)
+    assert (by["pair"].gpus, by["pair"].vram_gib) == ((0, 1), 3.98)
+    # The card's space, set smaller -- a card something else uses -- and the share follows.
+    store.set_capacity(CARD, 12.0)
+    assert {s.name: s for s in m.slots()}["half"].vram_gib == 6.0
+    # A card moved to another index: the slot follows it.
+    _, moved = manager_with(tmp_path, gpus=[Gpu(0, 15.93, "RTX", "GPU-bbbb"),
+                                            Gpu(1, 15.93, "RTX", CARD)])
+    assert {s.name: s for s in moved.slots()}["half"].gpus == (1,)
+
+
+def test_a_slot_whose_card_is_gone_is_unusable_and_says_why(tmp_path):
+    store, m = manager_with(tmp_path, slots=[lambda s: s.add_share_slot("half", [CARD], 0.5)])
+    _, gone = manager_with(tmp_path, gpus=[Gpu(0, 15.93, "RTX", "GPU-bbbb")])
+    assert gone.slots() == [] or all(s.name != "half" for s in gone.slots())
+    [half] = gone.all_slots()
+    assert "not present" in half.unusable and "RTX" in half.unusable
+
+
+def test_a_slot_defined_by_index_becomes_a_share_of_the_card_it_named(tmp_path):
+    store, m = manager_with(tmp_path, slots=[lambda s: s.add_slot("card1", [1], 7.5)])
+    [card1] = m.all_slots()
+    assert card1.devices == ("GPU-bbbb",) and card1.share == pytest.approx(7.5 / 15.93, abs=1e-4)
+    assert card1.gpus == (1,) and card1.vram_gib == pytest.approx(7.5, abs=0.01)
+
+
+def test_an_engine_on_a_shared_card_starts_with_what_is_free_or_not_at_all(tmp_path):
+    """Every engine of a half-card slot is the half less its own start's overhead; one that
+    finds a little less free starts a little smaller; one that finds much less, does not."""
+    from vllm_untwisted.manager import NoRoom
+    from vllm_untwisted.engine import EngineConfig
+    store, m = manager_with(tmp_path, slots=[lambda s: s.add_share_slot("half", [CARD], 0.5)])
+    [half] = m.slots()
+    cfg = EngineConfig(name="c", options={"model": "m"})
+    m.free_now = lambda: {CARD: 15.5}
+    util, before = m._headroom(cfg, half)
+    assert util == pytest.approx((7.965 - 0.6) / 15.93, abs=0.002) and before == {CARD: 15.5}
+    m.free_now = lambda: {CARD: 7.4}                   # the other half, and its overhead
+    smaller, _ = m._headroom(cfg, half)
+    assert smaller < util and smaller * 15.93 == pytest.approx(7.4 - 0.6, abs=0.02)
+    m.free_now = lambda: {CARD: 4.0}                   # something else holds most of it
+    with pytest.raises(NoRoom, match="has 4.0 GiB free now"):
+        m._headroom(cfg, half)
+
+
+def test_what_a_start_costs_its_card_is_learned(tmp_path):
+    from types import SimpleNamespace
+    store, m = manager_with(tmp_path)
+    m._learn_overhead(SimpleNamespace(free_before={CARD: 15.5}), {"memory_free_gib": "15.02"})
+    assert store.observation(f"overhead:{CARD}")["gib"] == 0.48
+    m._learn_overhead(SimpleNamespace(free_before={CARD: 15.5}), {"memory_free_gib": "15.2"})
+    assert store.observation(f"overhead:{CARD}")["gib"] == 0.48      # the larger is kept
+
+
+async def test_slots_are_made_edited_and_removed_over_the_api(api):
+    c, app, sample = api
+    r = await c.post("/api/slots", json={"name": "half", "devices": [CARD], "share": 0.5})
+    assert r.status_code == 201, r.text
+    assert (r.json()["vram_gib"], r.json()["gpus"]) == (7.96, [0])
+    app.state.store.saw_device("GPU-big", "RTX 4090", 23.6, 7)
+    bad = await c.post("/api/slots", json={"name": "odd", "devices": [CARD, "GPU-big"]})
+    assert bad.status_code == 422 and "alike" in bad.json()["detail"]
+    gone = await c.post("/api/slots", json={"name": "big", "devices": ["GPU-big"]})
+    assert gone.json()["unusable"].startswith("RTX 4090")
+    r = await c.patch("/api/slots/half", json={"name": "quarter", "share": 0.25})
+    assert (r.json()["name"], r.json()["vram_gib"]) == ("quarter", 3.98)
+    assert (await c.delete("/api/slots/quarter")).status_code == 204

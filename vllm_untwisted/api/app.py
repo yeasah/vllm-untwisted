@@ -54,6 +54,7 @@ from vllm_untwisted.api.models import (
     RenameIn,
     DownloadIn,
     EvaluateIn,
+    SlotPatch,
     DevicePatch,
     WatchResetIn,
     SelectIn,
@@ -366,6 +367,10 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
         if key.startswith("vram:"):
             app.state.watch.restore(key.removeprefix("vram:"), doc)
     app.state.sampler = devices.sample
+    # What the cards have free now, for placing an engine on a share of one (`_headroom`):
+    # only where the manager knows its cards by UUID -- tests' stand-in cards are not.
+    if any(g.uuid for g in app.state.manager.gpus):
+        app.state.manager.free_now = lambda: {x.uuid: x.free_gib for x in app.state.sampler()}
 
     # Engine output goes straight onto the stream, with the engine it came from.
     app.state.manager.log_sinks.append(
@@ -455,7 +460,10 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
 
     def _slot_out(slot) -> SlotOut:
         return SlotOut(id=slot.id, name=slot.name, gpus=list(slot.gpus),
-                       vram_gib=slot.vram_gib, description=slot.description)
+                       vram_gib=slot.vram_gib, description=slot.description,
+                       devices=list(slot.devices), share=slot.share, unusable=slot.unusable,
+                       engines=sum(1 for e in app.state.manager.live()
+                                   if e.slot.id == slot.id))
 
     def _intent_out(intent) -> IntentOut:
         config = (app.state.store.get(intent.configuration_id)
@@ -486,26 +494,75 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
 
     @api.get("/slots", response_model=list[SlotOut])
     def list_slots() -> list[SlotOut]:
-        return [_slot_out(s) for s in app.state.store.slots()]
+        return [_slot_out(s) for s in app.state.manager.all_slots()]
+
+    def _like_cards(devices: list[str]) -> None:
+        """The cards a slot shares must be known, and alike: an engine across unlike cards
+        is a different problem, here and in the engine."""
+        known = app.state.store.devices()
+        unknown = [d for d in devices if d not in known]
+        if unknown:
+            raise HTTPException(404, f"no device {unknown[0]!r}")
+        sizes = [known[d].get("total_gib") or 0 for d in devices]
+        if max(sizes) > min(sizes) * 1.03:
+            raise HTTPException(422, "a slot's cards must be alike in size: "
+                                + ", ".join(f"{known[d].get('name')} {known[d].get('total_gib')} GiB"
+                                            for d in devices))
 
     @api.post("/slots", response_model=SlotOut, status_code=201)
     def create_slot(body: SlotIn) -> SlotOut:
+        store = app.state.store
         try:
-            sid = app.state.store.add_slot(body.name, body.gpus, body.vram_gib,
+            if body.devices is not None:
+                _like_cards(body.devices)
+                sid = store.add_share_slot(body.name, body.devices,
+                                           body.share if body.share is not None else 1.0,
                                            body.description)
+            elif body.gpus is not None and body.vram_gib is not None:
+                sid = store.add_slot(body.name, body.gpus, body.vram_gib, body.description)
+            else:
+                raise HTTPException(422, "a slot is a share of some cards (devices, share)")
         except ValueError as exc:
             raise HTTPException(409 if "already exists" in str(exc) else 422,
                                 str(exc)) from exc
-        return _slot_out(app.state.store.get_slot(sid))
+        _slots_changed()
+        return _slot_out(app.state.manager.resolve(store.get_slot(sid)))
 
     @api.get("/slots/{ref}", response_model=SlotOut)
     def get_slot(ref: str) -> SlotOut:
-        return _slot_out(_or_404(app.state.store.get_slot(ref), "slot", ref))
+        return _slot_out(app.state.manager.resolve(
+            _or_404(app.state.store.get_slot(ref), "slot", ref)))
+
+    @api.patch("/slots/{ref}", response_model=SlotOut)
+    def patch_slot(ref: str, body: SlotPatch) -> SlotOut:
+        """Rename a slot, describe it, or change what it is a share of. A new share is a
+        new budget: what was fitted to the old one is stale, and refitted."""
+        store = app.state.store
+        slot = _or_404(store.get_slot(ref), "slot", ref)
+        if body.devices is not None:
+            _like_cards(body.devices)
+        try:
+            store.update_slot(slot.id, name=body.name, devices=body.devices, share=body.share,
+                              description=body.description)
+        except ValueError as exc:
+            raise HTTPException(409 if "already exists" in str(exc) else 422,
+                                str(exc)) from exc
+        _slots_changed()
+        return _slot_out(app.state.manager.resolve(store.get_slot(slot.id)))
 
     @api.delete("/slots/{ref}", status_code=204)
     def delete_slot(ref: str) -> None:
-        _or_404(app.state.store.get_slot(ref), "slot", ref)
+        """Not while an engine runs in it: stopping that is a separate decision."""
+        slot = _or_404(app.state.store.get_slot(ref), "slot", ref)
+        running = [e.id for e in app.state.manager.live() if e.slot.id == slot.id]
+        if running:
+            raise HTTPException(409, f"{slot.name!r} has an engine running ({running[0]}); "
+                                f"stop it first")
         app.state.store.delete_slot(ref)
+        _slots_changed()
+
+    def _slots_changed() -> None:
+        app.state.events.publish("slots.changed")
 
     @api.get("/intents", response_model=list[IntentOut])
     def list_intents() -> list[IntentOut]:

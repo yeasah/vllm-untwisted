@@ -251,12 +251,20 @@ class RunRecord:
 @dataclass(frozen=True, slots=True)
 class Slot:
     """A fixed budget: these GPUs, this much VRAM on each. What a configuration is fitted
-    against, and what an engine runs in."""
+    against, and what an engine runs in -- as many engines as the cards hold.
+
+    Defined as a share of some cards, named by UUID (`devices`, `share`), it is resolved
+    against the cards present to `gpus` (today's indices) and `vram_gib` (the share of each
+    card's space) by the manager; one defined the old way names indices and GiB directly."""
     id: str
     name: str
     gpus: tuple[int, ...]
     vram_gib: float
     description: str | None = None
+    devices: tuple[str, ...] = ()
+    share: float | None = None
+    #: Why it cannot be used now -- a card it names is not here -- or None.
+    unusable: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -365,6 +373,13 @@ class ConfigEntry:
     @property
     def is_draft(self) -> bool:
         return self.status == DRAFT
+
+
+def _check_share(devices: list[str], share: float) -> None:
+    if not devices or len(set(devices)) != len(devices):
+        raise ValueError("a slot is a share of one or more distinct cards")
+    if not 0 < share <= 1:
+        raise ValueError(f"a slot's share of its cards is above 0 and at most 1, not {share}")
 
 
 class Store:
@@ -599,9 +614,60 @@ class Store:
         self.db.execute("DELETE FROM slots WHERE id = ?", (slot.id,))
         self.db.commit()
 
+    @_locked
+    def add_share_slot(self, name: str, devices: list[str], share: float,
+                       description: str | None = None) -> str:
+        """A slot as a share of some cards, named by UUID: resolved to today's indices and
+        a budget when an engine is placed (`Manager.slots`)."""
+        ids.check_name(name)
+        _check_share(devices, share)
+        sid = ids.mint(ids.SLOT)
+        now = _now()
+        try:
+            self.db.execute("INSERT INTO slots VALUES (?,?,?,?,?,?)",
+                            (sid, name, description,
+                             json.dumps({"devices": list(devices), "share": share}), now, now))
+        except sqlite3.IntegrityError:
+            raise ValueError(f"a slot named {name!r} already exists") from None
+        self.db.commit()
+        return sid
+
+    @_locked
+    def update_slot(self, ref: str, *, name: str | None = None,
+                    devices: list[str] | None = None, share: float | None = None,
+                    description: str | None = None) -> None:
+        """Rename a slot, describe it, or change what it is a share of -- which changes its
+        budget, and so stales what was fitted to it."""
+        row = self._by_id_or_name("slots", ref)
+        if row is None:
+            raise KeyError(f"no slot {ref!r}")
+        doc = json.loads(row["doc"])
+        if devices is not None or share is not None:
+            devices = list(devices if devices is not None else doc.get("devices") or [])
+            share = share if share is not None else doc.get("share")
+            if not devices or share is None:
+                raise ValueError("a slot defined by index is changed by defining it anew, "
+                                 "as a share of its cards")
+            _check_share(devices, share)
+            doc = {"devices": devices, "share": share}
+        if name is not None:
+            ids.check_name(name)
+        try:
+            self.db.execute("UPDATE slots SET name = ?, description = ?, doc = ?, "
+                            "updated_at = ? WHERE id = ?",
+                            (name or row["name"],
+                             description if description is not None else row["description"],
+                             json.dumps(doc), _now(), row["id"]))
+        except sqlite3.IntegrityError:
+            raise ValueError(f"a slot named {name!r} already exists") from None
+        self.db.commit()
+
     @staticmethod
     def _slot(row: sqlite3.Row) -> Slot:
         doc = json.loads(row["doc"])
+        if "devices" in doc:
+            return Slot(row["id"], row["name"], (), 0.0, row["description"],
+                        tuple(doc["devices"]), float(doc["share"]))
         return Slot(row["id"], row["name"], tuple(doc["gpus"]), float(doc["vram_gib"]),
                     row["description"])
 

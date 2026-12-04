@@ -120,18 +120,37 @@ class EngineOut(BaseModel):
 
 
 class SlotIn(BaseModel):
+    """A slot: a share of some like cards, named by UUID (`devices`, `share`) -- or, as
+    before slots named cards, by index and GiB a card (`gpus`, `vram_gib`)."""
     name: str
-    gpus: list[int]
-    vram_gib: float
+    devices: list[str] | None = None
+    share: float | None = None
+    gpus: list[int] | None = None
+    vram_gib: float | None = None
+    description: str | None = None
+
+
+class SlotPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str | None = None
+    devices: list[str] | None = None
+    share: float | None = None
     description: str | None = None
 
 
 class SlotOut(BaseModel):
     id: str
     name: str
+    #: Today's indices, and the budget on each card -- the share of its space.
     gpus: list[int]
     vram_gib: float
     description: str | None
+    devices: list[str] = []
+    share: float | None = None
+    #: Why it cannot be used now, if it cannot.
+    unusable: str | None = None
+    #: Engines running in it now.
+    engines: int = 0
 
 
 class ModeIn(BaseModel):

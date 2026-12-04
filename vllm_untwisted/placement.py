@@ -7,8 +7,9 @@ the two apart is what lets either be replaced: a runtime scheduler that places e
 cards itself would replace this module, and nothing above it names a card.
 
 The rule for coexisting is arithmetic on the definitions: on every GPU, the budgets of the
-slots using it must fit within the card. So a two-card slot excludes everything on either
-card, and two half-card slots can share one.
+engines using it must fit within the card. So a two-card slot excludes everything on either
+card, and two half-card engines can share one -- of one slot or two: a slot is a template of
+resource use, placed as many times as its cards hold (`docs/design.md`, "Slots, revisited").
 """
 
 from __future__ import annotations
@@ -120,10 +121,16 @@ def options(need: Need, slots: Sequence[Slot], occupied: Sequence[Slot],
         if fits(need, slot, gpus) is not None:
             continue
         keep: list[Slot] = []
+        displaced: list[str] = []
         for other in occupied:
-            if other.id != slot.id and coexist([*keep, other, slot], gpus):
+            # Another engine in the same slot is an instance like any other: it stays if
+            # the cards hold both. By position, not by value -- two engines of one slot
+            # are equal slots, and only one of them may have to stop.
+            if coexist([*keep, other, slot], gpus):
                 keep.append(other)
-        displaced = tuple(o.id for o in occupied if o not in keep)
+            else:
+                displaced.append(other.id)
+        displaced = tuple(displaced)
         found.append(Option(slot, displaced))
     return sorted(found, key=lambda o: (len(o.displaced), len(o.slot.gpus), o.slot.vram_gib))
 
@@ -134,7 +141,7 @@ def reasons(need: Need, slots: Sequence[Slot], gpus: Sequence[Gpu]) -> list[str]
 
 
 def utilization_for(slot: Slot, gpus: Sequence[Gpu],
-                    slots: Sequence[Slot] = ()) -> float | None:
+                    slots: Sequence[Slot] = (), overhead_gib: float = 0.0) -> float | None:
     """The `gpu_memory_utilization` that confines an engine to its slot's budget, for a
     configuration that does not set its own -- or None, to leave vLLM's default.
 
@@ -147,10 +154,18 @@ def utilization_for(slot: Slot, gpus: Sequence[Gpu],
     the first as missing free memory."""
     if slot.id == WHOLE_BOX or not gpus:
         return None
-    if not any(other.id != slot.id and set(other.gpus) & set(slot.gpus) for other in slots):
-        return None
     totals = {g.index: g.total_gib for g in gpus}
     card = min(totals[i] for i in slot.gpus if i in totals)
+    if slot.share is not None:
+        # A share of a card's space: the whole card is vLLM's default, anything less a
+        # fraction of its total -- less what an engine's own start costs that its budget
+        # does not (`overhead_gib`), so that every engine of a shared card, the first as
+        # much as the last, is the same size, and what a fit measured holds for each.
+        if slot.vram_gib >= card - EPSILON_GIB:
+            return None
+        return math.floor(min((slot.vram_gib - overhead_gib) / card, 0.99) * 1000) / 1000
+    if not any(other.id != slot.id and set(other.gpus) & set(slot.gpus) for other in slots):
+        return None
     return math.floor(min(slot.vram_gib / card, 0.99) * 1000) / 1000
 
 

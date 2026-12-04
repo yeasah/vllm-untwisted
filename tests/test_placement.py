@@ -47,8 +47,19 @@ def test_coexistence_is_per_card_budgets():
 
 def test_free_and_smallest_first():
     opts = placement.options(Need(1, None), ALL, occupied=[HALF_A], gpus=TWO_CARDS)
-    assert [o.slot.name for o in opts if o.free] == ["auxiliary", "secondary-2", "card-1"]
-    assert opts[-1].slot.name == "secondary-1" and opts[-1].displaced == ("slot_a",)
+    # A slot is a template: secondary-1, with one engine in it, takes another beside it.
+    assert [o.slot.name for o in opts] == ["auxiliary", "secondary-1", "secondary-2", "card-1"]
+    assert all(o.free for o in opts)
+    full = placement.options(Need(1, None), ALL, occupied=[HALF_A, HALF_B], gpus=TWO_CARDS)
+    assert len({o.slot.name: o.displaced for o in full}["secondary-1"]) == 1   # one of two
+
+
+def test_a_slot_is_placed_as_many_times_as_its_cards_hold():
+    quarter = Slot("slot_q", "quarter", (0,), 3.9)
+    one = placement.options(Need(1, None), [quarter], occupied=[quarter] * 3, gpus=TWO_CARDS)
+    assert one[0].free                                   # a fourth quarter fits
+    full = placement.options(Need(1, None), [quarter], occupied=[quarter] * 4, gpus=TWO_CARDS)
+    assert not full[0].free                              # a fifth does not
 
 
 def test_displacement_is_only_what_conflicts():
