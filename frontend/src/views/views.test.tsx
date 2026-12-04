@@ -95,17 +95,17 @@ describe("intents, deleted", () => {
     fireEvent.click(screen.getByText("ok"));
     fireEvent.click(await screen.findByText("delete"));
     fireEvent.click(screen.getAllByText("delete").at(-1)!);
-    expect(await screen.findByText("No intents yet.")).toBeTruthy();
+    expect(await screen.findByText("No models yet.")).toBeTruthy();
   });
 });
 
 describe("intents, made elsewhere", () => {
-  it("makes new intents from the Intents page, with none yet or many", async () => {
+  it("makes new models from the Models page, with none yet or many", async () => {
     serve("/api/intents", []);
     render(<Intents />);
-    const add = await screen.findByText("Add new intent");
+    const add = await screen.findByText("Add new model");
     expect(add.getAttribute("href")).toBe("#/new");
-    expect(screen.getByText("No intents yet.")).toBeTruthy();
+    expect(screen.getByText("No models yet.")).toBeTruthy();
   });
 
   it("follows an intent made on the new intent page or the CLI without a reload", async () => {

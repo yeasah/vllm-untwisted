@@ -87,7 +87,7 @@ export function FitView() {
     } catch (e) { setError((e as Error).message); setAsked(false); }
   };
 
-  if (!id) return <p className="quiet">No intent to fit: choose one on the Intents page.</p>;
+  if (!id) return <p className="quiet">Nothing to fit: choose a model on the Models page.</p>;
   if (!intent) return error ? <p className="error">{error}</p> : <p className="quiet">Loading…</p>;
   const req = intent.requirements as Parameters<typeof quantOf>[0] & {
     at_least: { context: number; sequences: number };
@@ -102,7 +102,7 @@ export function FitView() {
         <div className="cardhead">
           <h2><span className="mono">{intent.handle}</span>
             {intent.name !== intent.handle && <span className="quiet"> {intent.name}</span>}</h2>
-          <a className="quietlink" href="#/intents">← all intents</a>
+          <a className="quietlink" href="#/models">← all models</a>
         </div>
         {req && (
           <p>{intent.model} · {quantOf(req)} · at least {req.at_least.context.toLocaleString()} context

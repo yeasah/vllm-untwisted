@@ -47,8 +47,8 @@ export function Intents() {
   return (
     <div className="cards">
       <div className="row">
-        <a className="button primary" href="#/new">Add new intent</a>
-        {!intents.length && <span className="quiet">No intents yet.</span>}
+        <a className="button primary" href="#/new">Add new model</a>
+        {!intents.length && <span className="quiet">No models yet.</span>}
       </div>
       {intents.map((i) => {
         const req = i.requirements as Requirements | null;

@@ -110,7 +110,7 @@ describe("guide", () => {
     expect(screen.queryByText("vision", { selector: "label" })).toBeNull();         // no vision tower
     const handle = screen.getByPlaceholderText("e.g. coder");
     fireEvent.change(handle, { target: { value: "coder" } });
-    fireEvent.click(screen.getByText("Create intent"));
+    fireEvent.click(screen.getByText("Create it"));
     await waitFor(() => expect(created.length).toBe(1));
     expect(created[0]).toMatchObject({ handle: "coder", name: "coder" });
   });
@@ -134,7 +134,7 @@ describe("guide, before and around a survey", () => {
     const handle = screen.getByPlaceholderText("e.g. coder");
     fireEvent.change(handle, { target: { value: "my coder" } });
     expect(screen.getByText(/letters, digits/)).toBeTruthy();
-    expect((screen.getByText("Create intent") as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByText("Create it") as HTMLButtonElement).disabled).toBe(true);
     fireEvent.change(handle, { target: { value: "my-coder" } });
     expect(screen.queryByText(/letters, digits/)).toBeNull();
   });
@@ -156,7 +156,7 @@ describe("guide defaults", () => {
     const seqs = screen.getByText(/^Most requests at once/).closest("label")!.querySelector("input")!;
     expect(seqs.value).toBe("4");
     fireEvent.change(screen.getByPlaceholderText("e.g. coder"), { target: { value: "coder" } });
-    fireEvent.click(screen.getByText("Create intent"));
+    fireEvent.click(screen.getByText("Create it"));
     await waitFor(() => expect(created.length).toBe(1));
     const req = created[0].requirements as { features: { tools: boolean; reasoning: boolean };
                                              at_least: { sequences: number } };
@@ -246,7 +246,7 @@ describe("guide, choosing the quant by evals", () => {
     fireEvent.click(await screen.findByText("58K tok"));
     await waitFor(() => expect(evaluated.at(-1)!.quants).toEqual(["EXL3@3.0bpw"]));
     fireEvent.change(screen.getByPlaceholderText("e.g. coder"), { target: { value: "coder" } });
-    fireEvent.click(screen.getByText("Create intent"));
+    fireEvent.click(screen.getByText("Create it"));
     await waitFor(() => expect(created.length).toBe(1));
     expect(created[0].requirements).toMatchObject({ quant: "EXL3", revision: "3.0bpw", select: null });
   });
@@ -360,7 +360,7 @@ describe("guide, modes", () => {
     fireEvent.change(batch, { target: { value: "2" } });
     expect(await screen.findByText(/about 1.0 GiB of VRAM for 2 adapters in one batch/)).toBeTruthy();
     fireEvent.change(screen.getByPlaceholderText("e.g. coder"), { target: { value: "coder" } });
-    fireEvent.click(screen.getByText("Create intent"));
+    fireEvent.click(screen.getByText("Create it"));
     await waitFor(() => expect(created.length).toBe(1));
     const made = created[0] as unknown as { modes: unknown; requirements: { at_least: { loras: number } } };
     expect(made.modes).toEqual([{ mode: "mode_fast" }, { mode: "mode_deep" }]);
@@ -522,7 +522,7 @@ describe("guide, keeping and editing", () => {
     const { created } = setup();
     await surveyed();
     fireEvent.change(screen.getByPlaceholderText("e.g. coder"), { target: { value: "coder" } });
-    fireEvent.click(screen.getByText("Create intent"));
+    fireEvent.click(screen.getByText("Create it"));
     await waitFor(() => expect(created.length).toBe(1));
     expect(await screen.findByText(/Created coder/)).toBeTruthy();
     expect((screen.getByPlaceholderText("e.g. coder") as HTMLInputElement).value).toBe("");

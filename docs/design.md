@@ -2143,6 +2143,14 @@ first step, said as it goes (`survey.planning`, `fit.planning`, then `fit.planne
 slots), and cancelled like the rest. Before, the request planned and only then answered: a
 button spinning for minutes, nothing on any page, nothing for cancel to stop.
 
+Recorded 2026-12-04, from the user: **the interface uses its own words**, the code and API keep
+theirs. The navigation, in the order a box is set up after the page saying how it goes:
+**Dashboard** (the engines page: cards, host RAM, engines, stopping them), **GPUs** (the slots
+page: cards first, slots made of them), **Models** (intents: what a client sees in `/v1/models`
+-- the catalogue editor, when it comes, is the Catalog), **Storage**. The former routes still
+land (`#/engines`, `#/slots`, `#/intents`, `#/guide`). The CLI, the API and these documents say
+intent and slot, as before.
+
 The draft the guide keeps is already the whole intent, so panes change how it is edited, not what
 is kept. Built in the order the backend allows: the quant rule and fit across candidates first
 (the Quality pane binds to them), then the panes over what exists, then each pane's new needs.

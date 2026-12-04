@@ -11,24 +11,32 @@ import { Slots } from "./views/Slots";
 import { Storage } from "./views/Storage";
 
 const VIEWS = {
-  engines: { title: "Engines", view: Engines },
-  intents: { title: "Intents", view: Intents },
-  slots: { title: "Slots", view: Slots },
+  // In the order a box is set up -- the cards, then what runs on them -- after the page
+  // that says how it is going. The interface's words, not the code's: an intent is what
+  // a client sees as a model, slots are made of GPUs, and the engines page is more.
+  dashboard: { title: "Dashboard", view: Engines },
+  gpus: { title: "GPUs", view: Slots },
+  models: { title: "Models", view: Intents },
   storage: { title: "Storage", view: Storage },
-  // How an intent is made: reached from the Intents page, not the navigation.
-  new: { title: "New intent", view: Guide, hidden: true, under: "intents" },
+  // How an intent is made: reached from the Models page, not the navigation.
+  new: { title: "New model", view: Guide, hidden: true, under: "models" },
   // Always about one intent: reached from it, or from making it -- not from the navigation.
-  fit: { title: "Fit", view: FitView, hidden: true, under: "intents" },
+  fit: { title: "Fit", view: FitView, hidden: true, under: "models" },
   // An intent opened to change it: the guide's own draft is left as it was.
-  edit: { title: "Edit", view: EditIntent, hidden: true, under: "intents" },
-  engine: { title: "Engine", view: EngineView, hidden: true, under: "engines" },
+  edit: { title: "Edit", view: EditIntent, hidden: true, under: "models" },
+  engine: { title: "Engine", view: EngineView, hidden: true, under: "dashboard" },
 } as const;
 type ViewName = keyof typeof VIEWS;
 
+/** Routes as they were named, before the interface's own words. */
+const FORMER: Record<string, ViewName> = {
+  guide: "new", engines: "dashboard", slots: "gpus", intents: "models",
+};
+
 function current(): ViewName {
   const name = window.location.hash.replace(/^#\/?/, "").split("/")[0];
-  if (name === "guide") return "new";     // where it was, bookmarked
-  return name in VIEWS ? (name as ViewName) : "engines";
+  if (name in FORMER) return FORMER[name];     // where it was, bookmarked
+  return name in VIEWS ? (name as ViewName) : "dashboard";
 }
 
 export function App() {

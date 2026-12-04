@@ -61,8 +61,8 @@ export function EngineView() {
     if (follow && box.current) box.current.scrollTop = box.current.scrollHeight;
   }, [log, follow]);
 
-  if (!id) return <p className="quiet">No engine: choose one on the Engines page.</p>;
-  if (!engine) return <p className="quiet">{gone ? "That engine is not running." : "Loading…"} <a className="quietlink" href="#/engines">← engines</a></p>;
+  if (!id) return <p className="quiet">No engine: choose one on the Dashboard.</p>;
+  if (!engine) return <p className="quiet">{gone ? "That engine is not running." : "Loading…"} <a className="quietlink" href="#/dashboard">← dashboard</a></p>;
   const f = engine.facts ?? {};
   const num = (k: string) => (f[k] != null && f[k] !== "" ? Number(String(f[k]).replace(/,/g, "")) : null);
   const launched = (engine.launched ?? {}) as Record<string, unknown>;
@@ -83,7 +83,7 @@ export function EngineView() {
             <span className="mono">{engine.id}</span> <span className={`state ${engine.state}`}>{status}</span>
             {gone && <span className="quiet"> -- no longer running</span>}
             {engine.paging && <span className="paging" title={engine.paging}> ⚠ paged to host RAM</span>}</h2>
-          <a className="quietlink" href="#/engines">← engines</a>
+          <a className="quietlink" href="#/dashboard">← dashboard</a>
         </div>
         <p>
           {engine.intent ? <>Serves <b className="mono">{engine.intent}</b>

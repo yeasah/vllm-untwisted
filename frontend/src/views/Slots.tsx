@@ -46,7 +46,7 @@ export function Slots() {
             This box runs under <b>WSL</b>. When engines together ask for more of a card than it has,
             Windows pages the excess to host RAM instead of failing: everything keeps running, but slower --
             possibly much slower, and without saying so unless something watches. The plugin logs when an
-            engine is being paged, and the Engines page shows it.
+            engine is being paged, and the Dashboard shows it.
           </p>
         ) : (
           <p>

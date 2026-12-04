@@ -539,7 +539,7 @@ export function Guide({ edit = false }: { edit?: boolean }) {
         try { sessionStorage.setItem(FIT_NOW, intent.id); } catch { /* the page offers Fit */ }
         window.location.hash = `#/fit/${encodeURIComponent(intent.id)}`;
       } else {
-        window.location.hash = "#/intents";      // made or saved: back where it began
+        window.location.hash = "#/models";      // made or saved: back where it began
       }
     } catch (e) {
       setKeepError((e as Error).message);
@@ -620,7 +620,7 @@ export function Guide({ edit = false }: { edit?: boolean }) {
   if (edit && !draft.editing) {
     return (
       <p className="quiet">
-        Nothing is being edited: choose <b>edit</b> on an intent, on the <a href="#/intents">Intents</a> page.
+        Nothing is being edited: choose <b>edit</b> on a model, on the <a href="#/models">Models</a> page.
         {saved && ` ${saved.edited ? "Saved" : "Created"} ${saved.handle}.`}
       </p>
     );
@@ -629,12 +629,12 @@ export function Guide({ edit = false }: { edit?: boolean }) {
     <div className="guide">
       {error && <p className="error">{error}</p>}
       {saved && (
-        <p className="note">{saved.edited ? "Saved" : "Created"} {saved.handle}. <a href="#/intents">See intents</a>
+        <p className="note">{saved.edited ? "Saved" : "Created"} {saved.handle}. <a href="#/models">See models</a>
           <button className="add" onClick={() => setSaved(null)}>×</button></p>
       )}
       <div className="cardhead">
-        <h2>{draft.editing ? `Editing ${draft.name || draft.handle}` : "New intent"}</h2>
-        <a className="quietlink" href="#/intents">← intents</a>
+        <h2>{draft.editing ? `Editing ${draft.name || draft.handle}` : "New model"}</h2>
+        <a className="quietlink" href="#/models">← models</a>
       </div>
       {draft.editing && <p className="note">Saving changes it in place.</p>}
       <nav className="tabs panetabs">
@@ -898,7 +898,7 @@ export function Guide({ edit = false }: { edit?: boolean }) {
         <h2>Explore</h2>
         <p className="quiet">
           What all of the above can be in a slot. One engine start, measured, and every other setting
-          predicted from it, so you can see whether the intent is achievable, what it would get, and,
+          predicted from it, so you can see whether it is achievable, what it would get, and,
           if it is not, what it would have to give up and where. A fit does the same with more starts,
           and keeps what holds.
         </p>
@@ -977,7 +977,7 @@ export function Guide({ edit = false }: { edit?: boolean }) {
               Chosen by hand: {pinned.point.quant ? `${pinned.point.quant}, ` : ""}
               {kvLabel(pinned.point.kv_cache_dtype)} at {k(pinned.point.context)} --
               the other KV types are ruled out and the context floor set to it
-              {pinned.point.quant ? "; the intent will name that quant exactly" : ""}.
+              {pinned.point.quant ? "; it will name that quant exactly" : ""}.
               <button onClick={unpin}>unpin</button>
             </p>
           )}
@@ -1045,11 +1045,11 @@ export function Guide({ edit = false }: { edit?: boolean }) {
               <input value={name} onChange={(e) => update({ name: e.target.value })} placeholder={handle || "the handle"} />
             </label>
             <Act disabled={!handle || !!handleProblem} run={() => save(false)}>
-              {draft.editing ? "Save changes" : "Create intent"}</Act>
+              {draft.editing ? "Save changes" : "Create it"}</Act>
             <Act disabled={!handle || !!handleProblem} run={() => save(true)}>
               {draft.editing ? "Save and refit" : "Create and fit"}</Act>
             {draft.editing && (
-              <button className="add" onClick={() => { reset(); window.location.hash = "#/intents"; }}>
+              <button className="add" onClick={() => { reset(); window.location.hash = "#/models"; }}>
                 stop editing</button>
             )}
           </div>
