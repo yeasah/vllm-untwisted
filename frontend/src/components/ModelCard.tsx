@@ -46,5 +46,20 @@ export function render(markdown: string, repo: string): string {
     a.setAttribute("target", "_blank");
     a.setAttribute("rel", "noopener noreferrer");
   }
+  // GitHub's alerts, which cards use: a quote whose first line is `[!NOTE]` and the like.
+  for (const quote of root.querySelectorAll("blockquote")) {
+    const first = quote.querySelector("p");
+    const text = first?.firstChild;
+    const m = text?.nodeType === 3 ? /^\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*/i.exec(text.textContent ?? "") : null;
+    if (!m || !first || !text) continue;
+    text.textContent = (text.textContent ?? "").slice(m[0].length);
+    if (!first.textContent?.trim()) first.remove();
+    const kind = m[1].toLowerCase();
+    quote.classList.add("alert", `alert-${kind}`);
+    const title = doc.createElement("p");
+    title.className = "alert-title";
+    title.textContent = kind[0].toUpperCase() + kind.slice(1);
+    quote.prepend(title);
+  }
   return root.innerHTML;
 }

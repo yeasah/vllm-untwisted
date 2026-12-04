@@ -82,7 +82,8 @@ class Requirements:
     #: fitting did before priorities: the most precise KV within the bounds.
     prefer: tuple[str, ...] = ("kv_precision",)
     #: A rule choosing the quant, rather than `quant` and `revision` exactly: None for exact.
-    #: `{"by": "bits", "min_bits": 4.0}` -- the quant's revisions at that rate or more -- or
+    #: `{"by": "bits", "min_bits": 4.0}` -- the quant's revisions at that rate or more, any
+    #: rate with none -- or
     #: `{"by": "evals", "family": "exl3", "use": "agentic", "limits": [...], "rank_by":
     #: "kld"}` -- every evaluated quant of a family within the limits, each limit a metric
     #: with `at_least`, `at_most` or `no_worse_than` a member's label. `rank_by` is what
@@ -213,8 +214,9 @@ def _check_select(req: Requirements) -> None:
         raise ValueError("quants narrows a rule to some of the family's quants: a list of "
                          "them, by name or id")
     if by == "bits":
-        if not isinstance(sel.get("min_bits"), (int, float)) or sel["min_bits"] <= 0:
-            raise ValueError("choosing by bits needs a min_bits above zero")
+        floor = sel.get("min_bits", 0)
+        if isinstance(floor, bool) or not isinstance(floor, (int, float)) or floor < 0:
+            raise ValueError("min_bits is a bit rate, or 0 -- or left out -- for any")
         return
     if not sel.get("family"):
         raise ValueError("choosing by evals stays within one family: name it")

@@ -60,7 +60,7 @@ interface Draft {
 const FRESH: Draft = {
   model: "", quant: "", revision: "", features: { tools: true, reasoning: true, vision: false },
   offloadGib: 16, slot: "", surveyId: null, handle: "", name: "", pinned: null, offloadVision: true,
-  quantMode: "evals", minBits: 4, chart: "kld", surveyKey: null, lines: null, modes: [], pane: "model",
+  quantMode: "evals", minBits: 0, chart: "kld", surveyKey: null, lines: null, modes: [], pane: "model",
   rule: { family: "", use: "agentic", rank_by: "kld", limits: [] },
   bounds: {
     at_least: { context: 32768, sequences: 4, kv_reserve: 1, loras: 1 },
@@ -106,7 +106,9 @@ export function Guide() {
     api.catalogue().then(setCatalogue).catch((e) => setError(e.message));
     api.box().then((b) => {
       setBox(b);
-      setDraft((d) => ({ ...d, slot: d.slot || (b.slots[0]?.id ? b.slots[0].name : "") }));
+      // A slot remembered from before -- another store, one since removed -- is not one to offer.
+      const names = b.slots.map((s) => (s.id ? s.name : ""));
+      setDraft((d) => ({ ...d, slot: names.includes(d.slot) ? d.slot : names[0] ?? "" }));
     }).catch((e) => setError(e.message));
   }, []);
 
@@ -162,15 +164,31 @@ export function Guide() {
     api.quants(model).then((found) => {
       setLadders(found);
       const families = [...new Set(found.map((l) => l.family).filter((f): f is string => !!f))];
-      setDraft((d) => (families.includes(d.rule.family) ? d : {
-        ...d, lines: null,
-        rule: { ...d.rule, family: families.includes("exl3") ? "exl3" : families[0] ?? "", limits: [] },
-      }));
+      // A draft restored from before may name another model's lines, or a bit-rate floor no
+      // revision here has: kept only what still means something.
+      const rates = new Set(found.flatMap((l) => l.revisions.map((r) => r.bits)));
+      setDraft((d) => {
+        const family = families.includes(d.rule.family) ? d.rule.family
+          : families.includes("exl3") ? "exl3" : families[0] ?? "";
+        const ids = found.filter((l) => l.family === family).map((l) => l.id);
+        const lines = d.lines?.filter((id) => ids.includes(id)) ?? null;
+        return {
+          ...d, lines: lines?.length ? lines : null,
+          minBits: d.minBits && !rates.has(d.minBits) ? 0 : d.minBits,
+          rule: family === d.rule.family ? d.rule : { ...d.rule, family, limits: [] },
+        };
+      });
     }).catch((e) => setError(e.message));
     // A rule by evals where there is an eval set, else by bits.
     api.evals(model).then((e) => {
       setEvals(e);
       if (!e.available) setDraft((d) => (d.quantMode === "evals" ? { ...d, quantMode: "bits" } : d));
+      // Limits "no worse than" a member this set does not have mean nothing here.
+      const labels = new Set((e.checkpoints ?? []).map((m) => m.label));
+      setDraft((d) => {
+        const limits = d.rule.limits.filter((l) => !l.no_worse_than || labels.has(l.no_worse_than));
+        return limits.length === d.rule.limits.length ? d : { ...d, rule: { ...d.rule, limits } };
+      });
     }).catch(() => {
       setEvals({ available: false, model, why: "the eval set could not be read" });
       setDraft((d) => (d.quantMode === "evals" ? { ...d, quantMode: "bits" } : d));
@@ -263,10 +281,9 @@ export function Guide() {
     const at = pinnedQuant ? pinnedQuant.split("@") : null;
     // Broad: the family's every quant, whatever the floor, limits or lines -- each of which
     // an evaluation applies as it stands.
-    const lowest = Math.min(...familyLadders.flatMap((l) => l.revisions.map((r) => r.bits ?? Infinity)), minBits);
     const { quants: _lines, ...whole } = (select ?? {}) as Select & { quants?: string[] };
     const rule_ = select && broad
-      ? (select.by === "bits" ? { ...whole, min_bits: lowest } : { ...whole, limits: [] }) as Select
+      ? (select.by === "bits" ? { ...whole, min_bits: 0 } : { ...whole, limits: [] }) as Select
       : select;
     return {
       quant: at ? at[0] : exact ? quant : top?.quant ?? familyLadders[0]?.name ?? quant,
@@ -507,9 +524,20 @@ export function Guide() {
               return (
                 <li key={m.id}>
                   <button className={m.name === model ? "on" : ""} onClick={() => {
-                    // What it is for, as its publisher positions it: where the KLD mix starts.
-                    update({ model: m.name, quant: "", revision: "", modes: [],
-                             rule: { ...rule, use: m.use === "agentic" ? "agentic" : "chat" } });
+                    if (m.name === model) return;
+                    // Everything chosen of another model's quants, modes and evals goes: none
+                    // of it means anything here. What it is for starts where its publisher
+                    // positions it -- where the KLD mix starts.
+                    setDraft((d) => ({
+                      ...d, model: m.name, quant: "", revision: "", modes: [], lines: null,
+                      minBits: 0, pinned: null, quantMode: "evals", chart: "kld",
+                      rule: { family: "", use: m.use === "agentic" ? "agentic" : "chat", rank_by: "kld", limits: [] },
+                      bounds: { ...d.bounds, prefer: d.bounds.prefer.includes("quality") ? d.bounds.prefer
+                                                     : ["quality", ...d.bounds.prefer] },
+                    }));
+                    setSurvey(null);
+                    setEvaluation(null);
+                    setProgress([]);
                   }}>
                     <b>{m.name.split("/")[1] ?? m.name}</b>
                     <span className="quiet"> {m.name.split("/")[0]}</span>
@@ -584,10 +612,9 @@ export function Guide() {
 
       {modes.length > 0 && pane("modes", <>
         <h2>Modes</h2>
-        <Modes modes={modes} loras={loras} chosen={draft.modes}
-               onChange={(m) => update({ modes: m })} batch={bounds.at_least.loras ?? 1}
-               refused={moe ? loras?.refused[quantMode === "exact"
-                 ? ladders.find((l) => l.name === quant)?.family ?? "" : rule.family] ?? null : null} />
+        <Modes modes={modes} entries={entry?.entries ?? {}} loras={loras} chosen={draft.modes}
+               onChange={(m) => update({ modes: m })} batch={bounds.at_least.loras ?? 1} moe={moe}
+               family={quantMode === "exact" ? ladders.find((l) => l.name === quant)?.family ?? "" : rule.family} />
       </>)}
 
       {pane("quality", <>

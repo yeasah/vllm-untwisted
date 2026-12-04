@@ -89,6 +89,8 @@ export interface CatalogueModel {
     quant: { id: string; name: string; repo: string; revisions?: string }[];
     mode?: CatalogueEntry[];
     lora?: CatalogueEntry[];
+    chat_template?: CatalogueEntry[];
+    sampling?: CatalogueEntry[];
   };
 }
 
@@ -107,10 +109,15 @@ export interface CatalogueEntry {
 /** A base model's LoRAs, ranks read ahead, and what LoRA costs it (`GET /api/loras`). */
 export interface Loras {
   loras: { id: string; name: string; repo: string; rank: number | null; downloaded: boolean;
-           error: string | null }[];
+           error: string | null; routed_experts?: boolean;
+           /** Why this adapter cannot be served, by quant family. */
+           refused?: Record<string, string> }[];
   ranks: number[];
   bytes_per_rank: Record<string, number> | null;
+  /** Why no adapter can be served, by quant family. */
   refused: Record<string, string>;
+  /** Buffers a family's LoRA never allocates. */
+  declined?: Record<string, string[]>;
 }
 
 export interface Revisions {

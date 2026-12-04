@@ -327,11 +327,14 @@ first entries. See [docs/design.md](docs/design.md) ("System knowledge").
 **Known serving gaps** (from the user, 2026-12-03) -- catalogue entries that parse but do not
 serve, the first "cannot" entries the format has to hold:
 
-- **LoRA on an EXL3 MoE model** is refused by the plugin: vLLM wraps every expert whatever an
-  adapter targets, and the plugin's expert kernel does not fit vLLM's LoRA interface. Closing
-  it is a large piece of plugin work. Written as code for now (`adapters.EXL3_MOE_REFUSED`,
-  offered to the guide by `/api/loras`); a fit or start is not refused by untwisted itself,
-  only by the plugin at startup.
+- **LoRA on an EXL3 MoE model's routed experts** is refused by the plugin. Until plugin
+  8ae811c (2026-12-03) it refused LoRA on every EXL3 MoE model, since vLLM wraps the experts
+  whatever an adapter targets; since, it declines the experts -- no buffers for them -- and
+  refuses only an adapter with routed-expert weights, which none in the catalogue has. The
+  plugin's version is a constant, so the probe reads which it is from its source
+  (`probe.CAPABILITIES`, `capability.lora_exl3_moe`) -- the first capability entry, and the
+  shape the rest want. Written as code for now (`adapters.routed_experts`, `/api/loras`); a
+  fit or start is not refused by untwisted itself, only by the plugin at startup.
 - **External draft models** (`spec_models` with a `model`) fail on the target's quantized
   embeddings -- long-standing, and drafts have not been a priority. Harmless today: nothing
   renders `spec_models`. Whoever first does must consult this gap rather than offer them.

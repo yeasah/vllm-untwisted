@@ -1203,7 +1203,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
             rank = found.get("r")
             targets = found.get("target_modules")
             return {**out, "rank": rank if isinstance(rank, int) else None,
-                    "targets": targets if isinstance(targets, (list, str)) else None}
+                    "targets": targets if isinstance(targets, (list, str)) else None,
+                    "routed_experts": adapters.routed_experts(found)}
 
         found = await asyncio.gather(*(one(e) for e in loras))
         try:
@@ -1212,10 +1213,20 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
                                                 facts.layer_kinds(found_facts))
         except HTTPException:
             elements = None
+        # On an EXL3 MoE model, what the plugin can do decides (`probe.CAPABILITIES`): an
+        # older build takes no LoRA there at all; a newer one declines the routed experts --
+        # so they cost no buffers -- and refuses only adapters that adapt them.
+        moe = bool(elements and elements["experts"])
+        software = await fp.software(DEFAULT_LAUNCHER)
+        experts_declined = software.get("capability.lora_exl3_moe") == "yes"
+        for lora in found:
+            lora["refused"] = ({"exl3": adapters.EXL3_ROUTED_REFUSED}
+                               if moe and experts_declined and lora.get("routed_experts") else {})
         return {"loras": list(found), "ranks": list(adapters.RANKS),
-                # A family's own limit, beside the cost: an EXL3 MoE cannot take one.
                 "refused": {"exl3": adapters.EXL3_MOE_REFUSED}
-                if elements and elements["experts"] else {},
+                if moe and not experts_declined else {},
+                # Buffers a family's LoRA never allocates, left out of its cost.
+                "declined": {"exl3": ["experts"]} if moe and experts_declined else {},
                 "bytes_per_rank": None if elements is None
                 else {k: v * adapters.BUFFER_BYTES for k, v in elements.items()}}
 
@@ -1256,14 +1267,15 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
                 if not keeps(lad["id"], lad["name"]):
                     continue
                 revisions = [r["revision"] for r in lad["revisions"]]
-                chosen = selection.by_bits(lad["id"], lad["name"], revisions, sel["min_bits"])
+                chosen = selection.by_bits(lad["id"], lad["name"], revisions,
+                                           sel.get("min_bits", 0))
                 found += chosen
                 left += [(f"{lad['name']}@{r}", f"{selection.bits_of(r):g} bits")
                          for r in revisions if selection.bits_of(r) is not None
                          and r not in {c.revision for c in chosen}]
             found.sort(key=lambda c: -c.quality)
             return found, left, None if found else (
-                f"no {what} has {sel['min_bits']:g} bits or more")
+                f"no {what} has {sel.get('min_bits', 0):g} bits or more")
         evalset, why, members = await _eval_members(base)
         if evalset is None:
             raise HTTPException(422, f"choosing by evals needs an eval set: {why}")

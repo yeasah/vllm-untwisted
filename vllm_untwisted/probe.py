@@ -102,9 +102,34 @@ def image(manifest: Path) -> dict[str, str]:
     return {k: v for k, v in out.items() if isinstance(v, str)}
 
 
+#: What the plugin can do that its version does not say -- it is a constant -- found in its
+#: source without importing it (which would import torch): a name, a file, and what having
+#: it means. Removed once every supported image has it.
+CAPABILITIES = {
+    # 2026-12-03, plugin 8ae811c: LoRA on EXL3 MoE models, routed experts excepted.
+    "capability.lora_exl3_moe": ("vllm_exl3_plugin", "stock_compat.py", "def _lora_moe_on_exl3"),
+}
+
+
+def capabilities() -> dict[str, str]:
+    import importlib.util
+    out = {}
+    for key, (package, name, marker) in CAPABILITIES.items():
+        try:
+            spec = importlib.util.find_spec(package)
+        except (ImportError, ValueError):
+            spec = None
+        roots = list(spec.submodule_search_locations or []) if spec else []
+        text = next(((Path(r) / name).read_text(errors="replace") for r in roots
+                     if (Path(r) / name).is_file()), None)
+        if text is not None:
+            out[key] = "yes" if marker in text else "no"
+    return out
+
+
 def main(argv: list[str]) -> None:
     request = json.loads(argv[1])
-    out = {"python": platform.python_version()} | packages(request["packages"])
+    out = {"python": platform.python_version()} | packages(request["packages"]) | capabilities()
     if request.get("manifest"):
         out |= image(Path(request["manifest"]))
     json.dump(out, sys.stdout)

@@ -1994,6 +1994,13 @@ What each pane is, and what it needs underneath:
   again, enough that 8K of context no longer fit on a 5060 Ti. An EXL3 MoE takes no LoRA at all
   -- the plugin refuses it, since vLLM would wrap the experts -- so the guide offers none there.
   Surveys now measure with the chosen modes' adapters, as fits always did.
+  *Revised the same day*: plugin 8ae811c serves LoRA on EXL3 MoE models everywhere but the
+  routed experts, which it declines -- they cost no buffers -- refusing only an adapter that
+  adapts them. Which plugin an engine runs is probed from its source, so an older image still
+  refuses all. The pane is laid out as Model is: the list says what each mode is made of (a
+  LoRA and its rank, a chat template, sampling, a reasoning default), and the one in focus shows
+  each part -- a LoRA's card, a template's card or name, the sampling values -- with each
+  part's description under the part, never as the whole mode's.
 - **Quality.** What is known, simply put -- "the available quants keep 81-97% of facts" with
   evals, "1.5 to 6.0 bpw" without -- with a way into the full picture: explorable charts and the
   technical account, as the model cards present them. Then the preference: which metric matters
@@ -2032,6 +2039,13 @@ markdown and sanitized -- it is someone else's HTML -- with relative links and i
 at the hub. What a model can do is now known from the model, not from a quant. Explore holds
 the slot, the survey, the priorities, the grid and keeping it; a compromise there also offers
 the pane that holds its bound.
+
+A draft is kept for the browser tab, so it can outlive what it named: a slot removed, another
+store's, another model's eval members and quant lines. **What it names is checked against what
+exists when that is read** -- a slot not offered falls to the first, a limit no worse than a
+member the set lacks is dropped, lines and a bit-rate floor the model has not are cleared --
+and choosing another model starts its quality choices afresh. A rule by bit rate starts at any
+rate: the lowest rung would mean the same, and look alarming.
 
 The draft the guide keeps is already the whole intent, so panes change how it is edited, not what
 is kept. Built in the order the backend allows: the quant rule and fit across candidates first

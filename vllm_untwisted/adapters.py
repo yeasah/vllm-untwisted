@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -191,7 +192,24 @@ def buffer_elements(config: dict, kinds: dict[str, int] | None = None) -> dict[s
 BUFFER_BYTES = 2
 
 
-#: Why an EXL3 MoE model cannot take an adapter (the plugin's docs/lora.md).
-EXL3_MOE_REFUSED = ("LoRA is refused on EXL3 MoE models: the plugin's expert kernel does not "
-                    "fit vLLM's LoRA interface, and vLLM wraps the experts whatever an adapter "
-                    "targets")
+#: Why an EXL3 MoE model cannot take an adapter, with a plugin from before 8ae811c
+#: (`probe.CAPABILITIES`): vLLM wraps the experts whatever an adapter targets.
+EXL3_MOE_REFUSED = ("LoRA is refused on EXL3 MoE models by this plugin build: its expert kernel "
+                    "does not fit vLLM's LoRA interface, and vLLM wraps the experts whatever an "
+                    "adapter targets. A plugin from 2026-12-03 on serves adapters everywhere but "
+                    "the routed experts")
+#: Why one adapter cannot be served on an EXL3 MoE model by a plugin that serves the rest.
+EXL3_ROUTED_REFUSED = ("it adapts the routed experts, which EXL3 cannot take a LoRA on; the "
+                       "plugin refuses it rather than drop those deltas")
+
+_ROUTED = re.compile(r"(?<!shared_)(?<!shared\.)experts", re.I)
+
+
+def routed_experts(config: dict) -> bool:
+    """Whether an adapter adapts an MoE model's routed experts, from its config: per-expert
+    modules in `target_modules`, or fused 3D expert parameters in `target_parameters` (how
+    PEFT reaches transformers 5's Qwen3.5-family experts). A shared expert is not routed."""
+    targets = config.get("target_modules") or []
+    targets = [targets] if isinstance(targets, str) else list(targets)
+    targets += list(config.get("target_parameters") or [])
+    return any(_ROUTED.search(str(t)) for t in targets)

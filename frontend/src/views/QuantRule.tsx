@@ -99,6 +99,7 @@ export function QuantRule({ mode, onMode, families, ladders, lines, onLines, min
         <div className="row">
           <label>At least
             <select value={minBits} onChange={(e) => onMinBits(Number(e.target.value))}>
+              <option value={0}>any bit rate</option>
               {bits.map((b) => <option key={b} value={b}>{b.toFixed(2)} bpw</option>)}
             </select>
           </label>

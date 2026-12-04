@@ -355,3 +355,13 @@ async def test_the_configurations_own_lora_sizing_is_kept(manager, endpoint, sto
     await endpoint.post("/v1/chat/completions", json=chat("alpha"))
     config = handed(manager)
     assert (config["max_loras"], config["max_lora_rank"]) == (3, 64)
+
+
+def test_an_adapter_of_the_routed_experts_is_told_from_one_of_the_shared_expert():
+    assert not adapters.routed_experts({"target_modules": ["q_proj", "v_proj"]})
+    assert not adapters.routed_experts({"target_modules": ["mlp.shared_expert.gate_proj"]})
+    assert adapters.routed_experts({"target_modules": ["mlp.experts.0.gate_proj"]})
+    assert adapters.routed_experts({"target_modules": r".*\.(q_proj|experts\.\d+\.up_proj)"})
+    # PEFT reaches transformers 5's fused 3D experts as parameters.
+    assert adapters.routed_experts({"target_modules": ["q_proj"],
+                                    "target_parameters": ["mlp.experts.gate_up_proj"]})

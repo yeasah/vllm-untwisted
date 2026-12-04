@@ -852,12 +852,12 @@ def _assess_rule(then: Requirements, req: Requirements, kept: dict | None,
     if now["by"] == "bits":
         if req.quant != then.quant:
             stale_.append("the intent's quant has changed")
-        elif (kept.get("quality") or 0) < now["min_bits"]:
+        elif (kept.get("quality") or 0) < now.get("min_bits", 0):
             stale_.append(f"{kept['quant']}@{kept['revision']} has fewer than "
                           f"{now['min_bits']:g} bits")
-        elif now["min_bits"] < was["min_bits"]:
-            better.append(f"the bits needed fell from {was['min_bits']:g} to "
-                          f"{now['min_bits']:g}")
+        elif now.get("min_bits", 0) < was.get("min_bits", 0):
+            better.append(f"the bits needed fell from {was.get('min_bits', 0):g} to "
+                          f"{now.get('min_bits', 0):g}")
         return
     scored = selection.from_scores(kept.get("scores") or {})
     for limit in now.get("limits") or []:

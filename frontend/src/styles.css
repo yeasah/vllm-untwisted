@@ -142,3 +142,13 @@ section.pane[hidden] { display: none; }
 .keep h3 { margin: 0 0 4px; font-size: 14px; }
 .modeldetail { min-width: 0; }
 .modelcard .readme { overflow-wrap: anywhere; }
+.readme blockquote.alert { border-left: 4px solid var(--accent); margin: 8px 0; padding: 2px 12px; background: var(--card); border-radius: 4px; }
+.readme blockquote.alert-tip { border-left-color: var(--ok); }
+.readme blockquote.alert-warning, .readme blockquote.alert-caution { border-left-color: var(--warn); }
+.readme .alert-title { font-weight: 600; margin: 4px 0; }
+.modeitem { border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; cursor: pointer; }
+.modeitem.on { border-color: var(--accent); background: var(--bg); }
+.modeitem label.mode { display: inline-flex; gap: 6px; align-items: center; }
+.badges i.refused { color: var(--warn); border-color: var(--warn); }
+table.params { width: auto; border-collapse: collapse; margin: 4px 0 8px; font-variant-numeric: tabular-nums; }
+table.params th { text-align: left; font-weight: 400; color: var(--muted); padding: 1px 12px 1px 0; }

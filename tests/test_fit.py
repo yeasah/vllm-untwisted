@@ -3,6 +3,7 @@ what is cleaned up -- against the fake engine, whose KV cache scales with its dt
 a real one's does, and which refuses a context it cannot hold the way vLLM 0.34 does."""
 
 import asyncio
+import os
 import dataclasses
 import contextlib
 import sys
@@ -981,3 +982,33 @@ async def test_a_model_card_is_read_through_the_hub(box, monkeypatch):
     monkeypatch.setattr(templates, "run", hub)
     r = (await c.get("/api/readme", params={"repo": "Org/M"})).json()
     assert r["text"].startswith("# M")
+
+
+async def test_an_exl3_moe_takes_loras_as_the_plugin_built_allows(box, monkeypatch):
+    """An older plugin takes no LoRA on an EXL3 MoE model; a newer one declines the routed
+    experts -- they cost nothing -- and refuses only an adapter that adapts them."""
+    c, store, app = box
+    from vllm_untwisted import fingerprint
+
+    async def moe(*a, **kw):
+        f = facts(weights=20.0, experts=15.0, layers=4, max_pos=262144)
+        f["config"].update(num_experts=8, num_experts_per_tok=2, hidden_size=64,
+                           num_attention_heads=4, moe_intermediate_size=32, vocab_size=100)
+        return f
+    monkeypatch.setattr(F, "gather", moe)
+    cfg = Path(os.environ["HF_HUB_CACHE"]) / "models--org--wide-lora/snapshots/abc123/adapter_config.json"
+
+    async def plugin(has):
+        async def software(launcher, **kw):
+            return {"capability.lora_exl3_moe": has} if has else {}
+        monkeypatch.setattr(fingerprint, "software", software)
+        return (await c.get("/api/loras", params={"model": "Org/M"})).json()
+
+    old = await plugin(None)
+    assert "refused on EXL3 MoE" in old["refused"]["exl3"] and old["declined"] == {}
+    new = await plugin("yes")
+    assert new["refused"] == {} and new["declined"] == {"exl3": ["experts"]}
+    assert new["loras"][0]["refused"] == {}                        # attention only: served
+    cfg.write_text('{"r": 24, "target_modules": ["q_proj", "experts.0.up_proj"]}')
+    routed = await plugin("yes")
+    assert "routed experts" in routed["loras"][0]["refused"]["exl3"]

@@ -268,9 +268,12 @@ describe("guide, a rule across the family", () => {
     ]);
     await opened();
     fireEvent.click((await screen.findByText("by bit rate")).querySelector("input")!);
-    await waitFor(() => expect(selects.at(-1)!.select).toEqual({ by: "bits", family: "exl3", min_bits: 4 }));
+    // Any rate to start with: the lowest rung would mean the same, and look alarming.
+    await waitFor(() => expect(selects.at(-1)!.select).toEqual({ by: "bits", family: "exl3", min_bits: 0 }));
     const bits = screen.getByText(/^At least$/).closest("label")!.querySelector("select")!;
-    expect([...bits.options].map((o) => o.value)).toEqual(["3", "4"]);
+    expect([...bits.options].map((o) => o.value)).toEqual(["0", "3", "4"]);
+    fireEvent.change(bits, { target: { value: "4" } });
+    await waitFor(() => expect(selects.at(-1)!.select).toMatchObject({ min_bits: 4 }));
     // Advanced: one quant line only.
     fireEvent.click(screen.getByText(/^EXL3-SC/).closest("label")!.querySelector("input")!);
     await waitFor(() => expect(selects.at(-1)!.select).toMatchObject({ quants: ["cat_q"] }));
@@ -336,8 +339,9 @@ describe("guide, modes", () => {
   it("says a LoRA mode's rank and cost, surveys with it, and keeps it on the intent", async () => {
     const { surveyed_, created } = withModes();
     await opened();
-    expect(await screen.findByText(/LoRA Fast, rank 24, not downloaded/)).toBeTruthy();
-    fireEvent.click(screen.getByText("Fast").closest("label")!.querySelector("input")!);
+    expect(await screen.findByText(/A LoRA adapter \(Fast\) of rank 24, not downloaded yet/)).toBeTruthy();
+    expect(screen.getByText("LoRA r24")).toBeTruthy();
+    fireEvent.click(screen.getByText("Fast", { selector: ".modeitem b" }).closest("label")!.querySelector("input")!);
     // Rank 24 is reserved as 32: 32 x 16 MiB.
     expect(await screen.findByText(/Largest rank 24, so vLLM reserves rank 32. LoRA buffers take about 0.50 GiB/)).toBeTruthy();
     const button = await screen.findByText("Survey this slot");
@@ -360,10 +364,10 @@ describe("guide, modes", () => {
   it("offers no LoRA mode where the quants cannot take one", async () => {
     withModes({ experts: 128, experts_per_token: 8 });
     await opened();
-    const fast = (await screen.findByText("Fast")).closest("label")!.querySelector("input")!;
+    const fast = (await screen.findByText("Fast", { selector: ".modeitem b" })).closest("label")!.querySelector("input")!;
     await waitFor(() => expect(fast.disabled).toBe(true));
-    expect(screen.getByText(/LoRA is refused on EXL3 MoE models/)).toBeTruthy();
-    expect(screen.getByText("Instruct").closest("label")!.querySelector("input")!.disabled).toBe(false);
+    expect(screen.getByText(/Not with these quants: LoRA is refused on EXL3 MoE models/)).toBeTruthy();
+    expect(screen.getByText("Instruct", { selector: ".modeitem b" }).closest("label")!.querySelector("input")!.disabled).toBe(false);
   });
 });
 
@@ -404,5 +408,83 @@ describe("model card", () => {
     expect(html).toContain('src="https://huggingface.co/Org/M/resolve/main/fig.png"');
     expect(html).toContain('href="https://huggingface.co/Org/M/blob/main/config.json"');
     expect(html).toMatch(/href="https:\/\/example.com"[^>]*target="_blank"/);
+  });
+});
+
+describe("model card alerts", () => {
+  it("renders a [!Note] quote as a note", async () => {
+    const { render: card } = await import("../components/ModelCard");
+    const html = card("> [!Note]\n> Weights in the Transformers format.", "Org/M");
+    expect(html).toContain('class="alert alert-note"');
+    expect(html).toContain('<p class="alert-title">Note</p>');
+    expect(html).not.toContain("[!Note]");
+  });
+});
+
+describe("guide, a draft from before", () => {
+  it("forgets a slot that no longer exists", async () => {
+    sessionStorage.setItem("untwisted.guide", JSON.stringify({ slot: "Half_GPU" }));
+    const { surveyed_ } = setupEvals();
+    render(<Guide />);
+    await chooseModel();
+    const slot = (await screen.findByText(/^Slot/)).closest("label")!.querySelector("select")!;
+    await waitFor(() => expect(slot.value).toBe("card0"));
+    const button = await screen.findByText("Survey this slot");
+    await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(button);
+    await waitFor(() => expect(surveyed_.length).toBe(1));
+    expect((surveyed_[0] as unknown as { slot: string }).slot).toBe("card0");
+  });
+
+  it("drops what another model's data chose, and starts a new model afresh", async () => {
+    sessionStorage.setItem("untwisted.guide", JSON.stringify({
+      model: "Org/M", quantMode: "evals", minBits: 5.5, lines: ["cat_elsewhere"],
+      rule: { family: "exl3", use: "agentic", rank_by: "kld",
+              limits: [{ metric: "kld", no_worse_than: "ref:gone/X@Q4" },
+                       { metric: "retention", at_least: 0.9 }] } }));
+    const { selects } = setupEvals();
+    render(<Guide />);
+    await waitFor(() => expect(selects.length).toBeGreaterThan(0));
+    await waitFor(() => expect(selects.at(-1)!.select).toEqual(
+      { by: "evals", family: "exl3", use: "agentic", rank_by: "kld",
+        limits: [{ metric: "retention", at_least: 0.9 }] }));
+    const saved = JSON.parse(sessionStorage.getItem("untwisted.guide")!);
+    expect([saved.minBits, saved.lines]).toEqual([0, null]);
+  });
+});
+
+describe("guide, a mode in focus", () => {
+  it("shows a sampling mode's values, and refuses an adapter of the routed experts", async () => {
+    setupEvals();
+    serve("/api/catalogue", [{ id: "cat_m", name: "Org/M", entries: {
+      quant: [{ id: "cat_q", name: "EXL3", repo: "org/m" }],
+      mode: [{ id: "mode_grains", name: "grains", lora: "lora_g" },
+             { id: "mode_inst", name: "Instruct", sampling: "s1", implicit: "sampling" }],
+      lora: [{ id: "lora_g", name: "grains", repo: "org/grains" }],
+      sampling: [{ id: "s1", name: "Instruct", temperature: 0.7, top_p: 0.8, top_k: 20 }] } }]);
+    serve("/api/loras?model=Org%2FM", {
+      loras: [{ id: "lora_g", name: "grains", repo: "org/grains", rank: 64, downloaded: true, error: null,
+                refused: { exl3: "it adapts the routed experts" } }],
+      ranks: [1, 8, 16, 32, 64], bytes_per_rank: { attention: 2 ** 20, experts: 100 * 2 ** 20 },
+      refused: {}, declined: { exl3: ["experts"] } });
+    serve("/api/facts?repo=Org%2FM&revision=main", { summary: {
+      architecture: "M", experts: 128, experts_per_token: 8, max_position_embeddings: 262144,
+      weights_gib: 20, vision_gib: 0, params: { total: 3e10, active: 3e9 } } });
+    render(<Guide />);
+    await chooseModel();
+    const grains = (await screen.findByText("grains", { selector: ".modeitem b" })).closest("label")!.querySelector("input")!;
+    await waitFor(() => expect(grains.disabled).toBe(true));
+    expect(screen.getByText(/Not with these quants: it adapts the routed experts/)).toBeTruthy();
+    fireEvent.click(screen.getByText("Instruct", { selector: ".modeitem b" }).closest(".modeitem")!);
+    expect(await screen.findByText("temperature")).toBeTruthy();
+    expect(screen.getByText("0.7")).toBeTruthy();
+  });
+
+  it("leaves out of a LoRA's cost what the family never allocates", async () => {
+    const { loraBytes } = await import("./Modes");
+    const loras = { loras: [], ranks: [1, 8, 16, 32], refused: {},
+                    bytes_per_rank: { attention: 10, experts: 1000 }, declined: { exl3: ["experts"] } };
+    expect(loraBytes(loras, 16, 1, "exl3")).toBe(16 * 10);
+    expect(loraBytes(loras, 16, 1, "fp8")).toBe(16 * 1010);
   });
 });
