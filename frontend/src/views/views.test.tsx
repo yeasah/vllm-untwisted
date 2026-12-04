@@ -154,7 +154,7 @@ describe("slots", () => {
     expect(made.devices).toEqual(["GPU-b"]);
     expect(made.share).toBeCloseTo(1 / 3);
     // The space for the appliance: all but the most seen used otherwise.
-    fireEvent.click(screen.getAllByText(/all but the most seen used otherwise/)[0]);
+    fireEvent.click(screen.getAllByText(/use observed safe/)[0]);
     await vi.waitFor(() => expect(sent.some((x) => x.path === "/api/devices/GPU-a")).toBe(true));
     expect((sent.find((x) => x.path === "/api/devices/GPU-a")!.body as { capacity_gib: number }).capacity_gib)
       .toBe(12.4);
@@ -203,5 +203,51 @@ describe("a card's bands", () => {
       ...watch, max_unexpected_gib: 0.45, p95_unexpected_gib: 0.42 } } }));
     await vi.waitFor(() => expect(screen.queryByText(/danger [\d.]+ GiB/)).toBeNull());
     expect(screen.queryByText(/caution [\d.]+ GiB/)).toBeNull();
+  });
+});
+
+describe("a card's space, as a pointer", () => {
+  it("moves with the arrow keys, and at the end is all of the card", async () => {
+    const { Slots } = await import("./Slots");
+    const watch = { total_gib: 15.93, used_gib: 0.4, free_gib: 15.5, min_free_gib: 15.5, max_free_gib: 15.5,
+                    unexpected_gib: 0.4, max_unexpected_gib: 0.4, since: 1764800000, samples: 3 };
+    serve("/api/devices", { wsl: false, devices: [{ uuid: "GPU-a", name: "RTX", total_gib: 15.93,
+      capacity_gib: 12.0, present: true, index: 0, watch }] });
+    serve("/api/slots", []);
+    const set: (number | null)[] = [];
+    const previous = globalThis.fetch;
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (init?.method === "PATCH") {
+        set.push(JSON.parse(String(init.body)).capacity_gib);
+        return new Response("{}", { status: 200 });
+      }
+      return previous(path, init);
+    });
+    render(<Slots />);
+    const pointer = await screen.findByRole("slider");
+    expect(pointer.getAttribute("aria-valuetext")).toBe("12.0 GiB");
+    fireEvent.keyDown(pointer, { key: "ArrowLeft" });
+    await vi.waitFor(() => expect(set).toEqual([11.9]));
+  });
+
+  it("dragged or nudged to the end, is all of the card again", async () => {
+    const { Slots } = await import("./Slots");
+    const watch = { total_gib: 15.93, used_gib: 0.4, free_gib: 15.5, min_free_gib: 15.5, max_free_gib: 15.5,
+                    unexpected_gib: 0.4, max_unexpected_gib: 0.4, since: 1764800000, samples: 3 };
+    serve("/api/devices", { wsl: false, devices: [{ uuid: "GPU-a", name: "RTX", total_gib: 15.93,
+      capacity_gib: 15.8, present: true, index: 0, watch }] });
+    serve("/api/slots", []);
+    const set: (number | null)[] = [];
+    const previous = globalThis.fetch;
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (init?.method === "PATCH") {
+        set.push(JSON.parse(String(init.body)).capacity_gib);
+        return new Response("{}", { status: 200 });
+      }
+      return previous(path, init);
+    });
+    render(<Slots />);
+    fireEvent.keyDown(await screen.findByRole("slider"), { key: "ArrowRight" });
+    await vi.waitFor(() => expect(set).toEqual([null]));
   });
 });

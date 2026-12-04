@@ -3,7 +3,7 @@
 // and the most used that our engines' budgets do not account for -- and how much of it is
 // counted as the appliance's to share out, chosen against that. A slot is a share of that
 // space on one or more like cards, and runs as many engines as the cards hold.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type Device, type SlotInfo, type Watched } from "../api/client";
 import { useEvents } from "../api/events";
 
@@ -82,7 +82,12 @@ export function Slots() {
  * (unusable), held most of the time (caution: up to the 95th percentile), and held at its
  * worst (danger) -- each band only where it is wide enough to mean something. The space
  * counted as the appliance's is a line on the same scale, and what else holds it now a tick. */
-function Bands({ watch: w, total, space }: { watch: Watched; total: number; space: number | null }) {
+function Bands({ watch: w, total, space, onSpace }: {
+  watch: Watched;
+  total: number;
+  space: number | null;
+  onSpace: (gib: number | null) => void;
+}) {
   const at = (v: number) => `${Math.max(0, Math.min(100, (v / total) * 100))}%`;
   const always = w.min_unexpected_gib ?? 0;
   const usually = Math.max(w.p95_unexpected_gib ?? w.max_unexpected_gib, always);
@@ -98,6 +103,7 @@ function Bands({ watch: w, total, space }: { watch: Watched; total: number; spac
   ].filter((b): b is { cls: string; from: number; to: number; label: string } => !!b);
   return (
     <>
+      <SpacePointer total={total} space={space} onSpace={onSpace} />
       <div className="vram">
         {bands.map((b) => (
           <div key={b.cls} className={`seg ${b.cls}`} title={b.label}
@@ -105,12 +111,52 @@ function Bands({ watch: w, total, space }: { watch: Watched; total: number; spac
         ))}
         <div className="now" title={`held now by something else: ${gib(w.unexpected_gib)}`}
              style={{ left: at(total - w.unexpected_gib) }} />
-        {space != null && <div className="space" title={`the appliance's space: ${gib(space)}`} style={{ left: at(space) }} />}
+        <div className="space" title={`the appliance's space: ${gib(space ?? total)}`}
+             style={{ left: at(space ?? total) }} />
       </div>
       <p className="legend">
         {bands.map((b) => <span key={b.cls} className="key"><i className={`seg ${b.cls}`} />{b.label}</span>)}
       </p>
     </>
+  );
+}
+
+/** The appliance's space on the card's scale: a pointer above the bar, dragged to a new
+ * place -- or nudged with the arrow keys -- in 0.1 GiB steps. Let go, and it is set; dragged
+ * to the end, it is all of the card again. */
+function SpacePointer({ total, space, onSpace }: {
+  total: number;
+  space: number | null;
+  onSpace: (gib: number | null) => void;
+}) {
+  const track = useRef<HTMLDivElement>(null);
+  const [dragging, setDragging] = useState<number | null>(null);
+  const shown = dragging ?? space ?? total;
+  const at = (v: number) => `${Math.max(0, Math.min(100, (v / total) * 100))}%`;
+  const snap = (v: number) => Math.min(Math.max(Math.round(v * 10) / 10, 0.1), Math.floor(total * 10) / 10);
+  const commit = (v: number) => onSpace(v >= Math.floor(total * 10) / 10 ? null : v);
+  const from = (e: React.PointerEvent) => {
+    const box = track.current?.getBoundingClientRect();
+    return box && box.width ? snap(((e.clientX - box.left) / box.width) * total) : shown;
+  };
+  return (
+    <div className="pointertrack" ref={track}>
+      <div className={`pointer ${dragging != null ? "on" : ""}`} style={{ left: at(shown) }}
+           role="slider" tabIndex={0} aria-label="the appliance's space on this card"
+           aria-valuemin={0.1} aria-valuemax={total} aria-valuenow={shown}
+           aria-valuetext={`${shown.toFixed(1)} GiB`}
+           onPointerDown={(e) => { e.currentTarget.setPointerCapture?.(e.pointerId); setDragging(from(e)); }}
+           onPointerMove={(e) => { if (dragging != null) setDragging(from(e)); }}
+           onPointerUp={() => { if (dragging != null) commit(dragging); setDragging(null); }}
+           onPointerCancel={() => setDragging(null)}
+           onKeyDown={(e) => {
+             const by = e.key === "ArrowRight" || e.key === "ArrowUp" ? 0.1
+               : e.key === "ArrowLeft" || e.key === "ArrowDown" ? -0.1 : 0;
+             if (by) { e.preventDefault(); commit(snap(shown + by)); }
+           }}>
+        <span className="pointerlabel">{shown.toFixed(1)} GiB</span>
+      </div>
+    </div>
   );
 }
 
@@ -129,7 +175,7 @@ function Card({ device: d, onChange }: { device: Device; onChange: () => void })
       </h2>
       {w && total > 0 && (
         <>
-          <Bands watch={w} total={total} space={d.capacity_gib} />
+          <Bands watch={w} total={total} space={d.capacity_gib} onSpace={set} />
           <p className="quiet">
             Now {gib(w.used_gib)} used, {gib(w.free_gib)} free. Since {new Date(w.since * 1000).toLocaleString()}:
             free between {gib(w.min_free_gib)} and {gib(w.max_free_gib)}; at most {gib(w.max_unexpected_gib)} used
@@ -152,7 +198,7 @@ function Card({ device: d, onChange }: { device: Device; onChange: () => void })
         {w && w.max_unexpected_gib > 0 && (
           <button onClick={() => set(Math.floor((total - w.max_unexpected_gib) * 10) / 10)}
                   title="the card, less the most anything but the appliance's engines has held since the reset">
-            all but the most seen used otherwise ({gib(total - w.max_unexpected_gib)})</button>
+            use observed safe ({gib(total - w.max_unexpected_gib)})</button>
         )}
         {d.capacity_gib != null && <button onClick={() => set(null)}>all of it</button>}
       </div>

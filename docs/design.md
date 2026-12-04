@@ -302,6 +302,14 @@ quarter-card slot: 0.242 each once learned, 6.9 GiB of the card between them aga
 quarters' 7.96. The engines page shows when, under WSL, the plugin says Windows is paging an
 engine's VRAM.
 
+Each card is drawn on one scale: observed safe from the left, and from the right what something
+else has always held (unusable), held most of the time (caution, to the 95th percentile of a
+0.1 GiB histogram) and held at its worst (danger), each only where it is at least 0.1 GiB; the
+appliance's space is a pointer above it, dragged or nudged with the arrow keys, and "use observed
+safe" sets it to the safe band. No easier way into caution or danger is offered: past observed
+safe is the person's own call. **Open**: whether the caution band belongs only on WSL, where
+getting it wrong slows rather than fails -- the user will look at a shared non-WSL box first.
+
 ### Sleep is an optimization over shutdown, not a premise
 
 vLLM's sleep mode is the obvious way to make a switch cheaper: release the memory,

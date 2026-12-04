@@ -170,3 +170,10 @@ table.params th { text-align: left; font-weight: 400; color: var(--muted); paddi
 .vram .now { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--bad); }
 .legend .key i.seg { display: inline-block; position: static; width: 10px; height: 10px; border-radius: 2px; }
 p.legend { display: flex; flex-wrap: wrap; gap: 14px; margin: 2px 0; font-size: 12px; }
+.pointertrack { position: relative; height: 16px; margin-top: 8px; }
+.pointer { position: absolute; bottom: 0; width: 0; height: 0; transform: translateX(-7px); cursor: ew-resize;
+  border-left: 7px solid transparent; border-right: 7px solid transparent; border-top: 10px solid var(--fg); }
+.pointer:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.pointer .pointerlabel { position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); font-size: 11px;
+  color: var(--muted); white-space: nowrap; display: none; }
+.pointer.on .pointerlabel, .pointer:hover .pointerlabel, .pointer:focus .pointerlabel { display: block; }
