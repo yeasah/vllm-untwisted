@@ -350,6 +350,7 @@ export const api = {
   createIntent: (body: { name: string; handle: string; model: string; requirements: Requirements;
                          modes?: { mode: string }[] }) =>
     call<Intent>("POST", "/api/intents", body),
-  fit: (intent: string, slot: string | null) =>
-    call<unknown>("POST", `/api/intents/${encodeURIComponent(intent)}/fit`, { slot }),
+  fit: (intent: string, slot: string | null,
+        options: { exclude_slots?: string[]; limit?: number | null; confirms?: number | null } = {}) =>
+    call<unknown>("POST", `/api/intents/${encodeURIComponent(intent)}/fit`, { slot, ...options }),
 };

@@ -783,6 +783,9 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
             _one_at_a_time()
             intent = _or_404(store.get_intent(ref), "intent", ref)
             plan = await _plan(intent, body.slot)
+            plan = [p for p in plan if not {p[0].id, p[0].name} & set(body.exclude_slots)]
+            if not plan:
+                raise HTTPException(422, "every slot is left out: nothing to fit")
             _clear_trials()
             task = asyncio.create_task(_fit(intent, plan, body), name=f"fit {intent.name}")
             app.state.fitting = task
@@ -831,6 +834,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
                     publish=bus.publish, limit=body.limit, moe=moe,
                     max_context=max_context, survey=body.survey, quants=quants,
                     kv_bytes=_kv_bytes(checkpoint), fetch=_fetch_weights,
+                    confirms=fit.CONFIRMS if body.confirms is None else body.confirms,
                     bandwidth=lambda slot=slot, repo=quant.doc["repo"], revision=revision:
                         fit.box_link(store, (slot.gpus or (0,))[0],
                                      snapshot(repo, revision), DEFAULT_LAUNCHER))
@@ -1132,11 +1136,14 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
             slot = slots.get(f.slot_id)
             config = store.get(f.config_id) if f.config_id else None
             judged = fit.assess(f, intent, slot, lora_rank=rank)
+            # A slot where nothing fit holds nothing to go stale: what still says something
+            # is whether a refit might find something now.
+            stale = judged.stale if f.config_id else []
             out.append({"slot": slot.name if slot else (f.doc.get("slot") or {}).get("name"),
                         "slot_id": f.slot_id or None, "tier": f.tier,
                         "config": config.name if config else None,
                         "config_id": f.config_id, "fitted_at": f.fitted_at,
-                        "stale": judged.stale, "improvable": judged.improvable,
+                        "stale": stale, "improvable": judged.improvable,
                         "need_tokens": f.doc.get("need_tokens"),
                         "measured": f.doc.get("measured"),
                         "kept": f.doc.get("kept"),

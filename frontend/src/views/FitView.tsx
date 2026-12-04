@@ -26,7 +26,10 @@ export function FitView() {
   }, []);
   const [intent, setIntent] = useState<Intent | null>(null);
   const [slots, setSlots] = useState<SlotInfo[]>([]);
-  const [slot, setSlot] = useState("");
+  // Advanced: slots left out of "every slot", and what a slot may spend.
+  const [excluded, setExcluded] = useState<string[]>([]);
+  const [limit, setLimit] = useState("");
+  const [confirms, setConfirms] = useState("");
   const [events, setEvents] = useState<FitEvent[]>([]);
   // The fit running now, whichever intent's: one at a time on the manager.
   const [running, setRunning] = useState<{ intent: string; name: string } | null>(null);
@@ -55,7 +58,11 @@ export function FitView() {
   const start = async () => {
     setError(null);
     try {
-      await api.fit(id!, slot || null);
+      await api.fit(id!, null, {
+        exclude_slots: excluded,
+        limit: limit.trim() ? Number(limit) : null,
+        confirms: confirms.trim() ? Number(confirms) : null,
+      });
     } catch (e) { setError((e as Error).message); }
   };
 
@@ -74,19 +81,13 @@ export function FitView() {
         <div className="cardhead">
           <h2><span className="mono">{intent.handle}</span>
             {intent.name !== intent.handle && <span className="quiet"> {intent.name}</span>}</h2>
-          <a href="#/intents">all intents</a>
+          <a className="quietlink" href="#/intents">← all intents</a>
         </div>
         {req && (
           <p>{intent.model} · {quantOf(req)} · at least {req.at_least.context.toLocaleString()} context
             ×{req.at_least.sequences}{intent.modes?.length ? ` · modes ${intent.modes.map((m) => m.as).join(", ")}` : ""}</p>
         )}
         <div className="row">
-          <label>Where
-            <select value={slot} onChange={(e) => setSlot(e.target.value)} disabled={!!running}>
-              <option value="">every slot</option>
-              {slots.map((s) => <option key={s.id} value={s.name}>{s.name}</option>)}
-            </select>
-          </label>
           {mine ? (
             <button onClick={() => api.cancelFit().catch((e) => setError(e.message))}>Cancel the fit</button>
           ) : (
@@ -96,6 +97,37 @@ export function FitView() {
           )}
           {other && <span className="quiet">a fit of {other} is running: one at a time</span>}
         </div>
+        <details className="advanced">
+          <summary>
+            Advanced{excluded.length ? ` -- leaving out ${excluded.join(", ")}` : ""}
+            {limit || confirms ? " -- starts capped" : ""}
+          </summary>
+          <p className="quiet">
+            A fit tries every slot that could hold it -- one whose weights alone would not fit is passed
+            over without a start. Leave a slot out here only to keep it out of this fit.
+          </p>
+          <div className="row">
+            <span className="quiet">Slots:</span>
+            {slots.map((s) => (
+              <label key={s.id} className="check">
+                <input type="checkbox" checked={!excluded.includes(s.name)} disabled={!!running}
+                       onChange={(e) => setExcluded(e.target.checked ? excluded.filter((x) => x !== s.name)
+                                                                     : [...excluded, s.name])} />
+                {s.name}
+              </label>
+            ))}
+          </div>
+          <div className="row">
+            <label>Most starts to find a first fit, a slot
+              <input value={limit} placeholder="every candidate" onChange={(e) => setLimit(e.target.value)} />
+              <span className="hint">each KV type it could use, most precise first, until one holds</span>
+            </label>
+            <label>Most starts confirming what it predicts, a slot
+              <input value={confirms} placeholder="2" onChange={(e) => setConfirms(e.target.value)} />
+              <span className="hint">0 keeps the first that holds, unconfirmed choices left unmade</span>
+            </label>
+          </div>
+        </details>
         {!req && <p className="warn">It states no requirements: nothing to fit.</p>}
         {error && <p className="error">{error}</p>}
       </section>

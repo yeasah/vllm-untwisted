@@ -273,6 +273,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                    max_context: int | None = None, survey: bool = False,
                    quants: Sequence[QuantOption] | None = None,
                    kv_bytes: Callable[[str], float] | None = None,
+                   confirms: int = CONFIRMS,
                    fetch: Callable[[str, str, Callable[[], None]], Awaitable[str | None]]
                    | None = None
                    ) -> SlotResult:
@@ -542,9 +543,9 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
             return result
 
         # 3. The best, confirmed by starting it, until a measured point is best.
-        confirms = 0
-        while top is not None and not top.measured and confirms < CONFIRMS:
-            confirms += 1
+        spent = 0
+        while top is not None and not top.measured and spent < confirms:
+            spent += 1
             cand = by_quant[top.quant][top.kv_cache_dtype]
             need = replace(req, context=top.context)
             config = cand.config.with_options(max_model_len=top.context)

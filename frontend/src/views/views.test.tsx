@@ -54,10 +54,19 @@ describe("intents", () => {
     expect(await screen.findByText(/at most 3% slower/)).toBeTruthy();
     expect(screen.getByText(/never 4-bit nvfp4/)).toBeTruthy();
     act(() => screen.getByText("coder").click());
-    expect(await screen.findByText("card0: nothing fits")).toBeTruthy();
-    expect(screen.getByText(/would fit with at most 5% slower/)).toBeTruthy();
+    // Opened, a line a slot -- the detail is the fit page's.
+    expect(await screen.findByText(/card0: nothing fits/)).toBeTruthy();
+    expect(screen.queryByText("256K")).toBeNull();
+    // On the fit page: the grid and the compromises.
+    const { FitView } = await import("./FitView");
+    window.location.hash = "#/fit/int_1";
+    serve("/api/slots", []);
+    serve("/api/fit", null);
+    render(<FitView />);
+    expect(await screen.findByText(/would fit with at most 5% slower/)).toBeTruthy();
     expect(screen.getByText("11%").className).toContain("measured");
     expect(screen.getByText("256K")).toBeTruthy();
+    window.location.hash = "";
   });
 });
 
@@ -299,10 +308,12 @@ describe("intents, operated on", () => {
     fireEvent.click(screen.getByText("plain").closest("label")!.querySelector("input")!);
     await vi.waitFor(() => expect(sent.at(-1)).toEqual({ path: "/api/intents/int_1",
       body: { modes: [{ mode: "mode_small" }, { mode: "mode_plain" }] } }));
-    fireEvent.click(screen.getByText("rename"));
-    fireEvent.change(screen.getByDisplayValue("Coder"), { target: { value: "Coder Two" } });
+    // The handle -- what clients send -- changed, the old one kept working beside it.
+    fireEvent.change(screen.getByDisplayValue("coder"), { target: { value: "coder2" } });
+    fireEvent.click(screen.getByText(/keep coder working too/).querySelector("input")!);
     fireEvent.click(screen.getByText("save"));
-    await vi.waitFor(() => expect(sent.at(-1)).toEqual({ path: "/api/intents/int_1", body: { name: "Coder Two" } }));
+    await vi.waitFor(() => expect(sent.at(-1)).toEqual({ path: "/api/intents/int_1",
+      body: { handle: "coder2", keep_old: "alias" } }));
   });
 
   it("shows a fit read back part way through, follows it, and cancels it", async () => {
@@ -328,6 +339,31 @@ describe("intents, operated on", () => {
     expect(await screen.findByText(/fits nicely/)).toBeTruthy();
     fireEvent.click(screen.getByText("Cancel the fit"));
     await vi.waitFor(() => expect(posted).toContain("/api/fit/cancel"));
+    window.location.hash = "";
+  });
+});
+
+describe("a fit, told what to leave out", () => {
+  it("sends the slots left out and the starts allowed", async () => {
+    const { FitView } = await import("./FitView");
+    window.location.hash = "#/fit/int_1";
+    serve("/api/intents", [{ id: "int_1", name: "Coder", handle: "coder", model: "Org/M", modes: [], runs: [],
+      former_handles: [], requirements: { quant: "EXL3", revision: "4.0bpw",
+        at_least: { context: 32768, sequences: 1 } } }]);
+    serve("/api/slots", [{ id: "s1", name: "half", unusable: null }, { id: "s2", name: "whole", unusable: null }]);
+    serve("/api/intents/int_1/fits", []);
+    serve("/api/fit", null);
+    const posted: unknown[] = [];
+    const previous = globalThis.fetch;
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (init?.method === "POST") { posted.push(JSON.parse(String(init.body))); return new Response("{}"); }
+      return previous(path, init);
+    });
+    render(<FitView />);
+    fireEvent.click((await screen.findByText("half")).closest("label")!.querySelector("input")!);
+    fireEvent.change(screen.getByPlaceholderText("2"), { target: { value: "0" } });
+    fireEvent.click(screen.getByRole("button", { name: "Fit" }));
+    await vi.waitFor(() => expect(posted).toEqual([{ slot: null, exclude_slots: ["half"], limit: null, confirms: 0 }]));
     window.location.hash = "";
   });
 });

@@ -184,3 +184,18 @@ ol.attempts li.fits { color: var(--ok); }
 ol.attempts li.short, ol.attempts li.failed { color: var(--muted); }
 .modesedit { border-top: 1px solid var(--line); margin-top: 6px; padding-top: 4px; }
 .fitview { display: grid; gap: 14px; }
+/* A link that does what a button does -- go somewhere -- looks like one. */
+a.button { display: inline-block; padding: 2px 10px; border: 1px solid var(--line); border-radius: 6px;
+  background: var(--card); color: var(--fg); text-decoration: none; }
+a.button:hover { border-color: var(--accent); color: var(--accent); }
+a.quietlink { color: var(--muted); text-decoration: none; font-size: 13px; }
+a.quietlink:hover { color: var(--accent); }
+.expander { cursor: pointer; display: flex; align-items: baseline; gap: 6px; }
+.expander .chevron { color: var(--muted); font-size: 12px; width: 12px; }
+.expander:hover .chevron { color: var(--accent); }
+.identity { border-top: 1px solid var(--line); margin-top: 6px; padding-top: 4px; }
+.fitsummary { display: flex; flex-wrap: wrap; gap: 14px; align-items: baseline; margin-top: 6px; }
+.fitsummary .fitted { color: var(--ok); }
+.fitsummary .stale { color: var(--warn); }
+.fitsummary .none { color: var(--muted); }
+details.advanced input:not([type=checkbox]) { width: 130px; }

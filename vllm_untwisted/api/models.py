@@ -321,8 +321,12 @@ class SelectIn(BaseModel):
 class FitIn(BaseModel):
     #: One slot, by name or id; every slot if left out.
     slot: str | None = None
-    #: Try at most this many candidates a slot.
+    #: Slots, by name or id, to leave out of "every slot".
+    exclude_slots: list[str] = Field(default_factory=list)
+    #: Try at most this many candidates a slot for its first measurement.
     limit: int | None = None
+    #: Starts a slot may spend confirming predictions, beyond its first measurement.
+    confirms: int | None = None
     #: Measure one point a slot and predict the rest, keeping nothing: what the slot can
     #: do, as `fit.points` events.
     survey: bool = False

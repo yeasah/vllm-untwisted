@@ -1180,3 +1180,22 @@ async def test_a_fit_in_progress_or_done_can_be_read_back_whole(box):
     assert types[0] == "fit.started" and types[-1] == "fit.done" and "fit.attempt" in types
     [f] = (await c.get("/api/intents/Coder/fits")).json()
     assert "lora_rank" in f and "max_loras" in f
+
+
+async def test_a_fit_leaves_out_the_slots_it_is_told_to_and_spends_no_more_than_allowed(box):
+    c, store, app = box
+    events = await run_fit(c, app, exclude_slots=["card1"], confirms=0)
+    slots = {e.data["slot"] for e in events if e.type == "fit.slot"}
+    assert slots == {"card0"}
+    assert not any(e.data.get("choice") for e in events if e.type == "fit.attempt")
+    r = await c.post("/api/intents/Coder/fit", json={"exclude_slots": ["card0", "card1"]})
+    assert r.status_code == 422
+
+
+async def test_a_slot_where_nothing_fit_is_not_called_stale(box, monkeypatch):
+    c, store, app = box
+    monkeypatch.setenv("FAKE_KV_TOKENS", "1000")
+    await run_fit(c, app, slot="card0")
+    store.update_intent("Coder", model="Org/M", modes=[("Wide", None)])   # LoRA, since
+    [f] = (await c.get("/api/intents/Coder/fits")).json()
+    assert f["config"] is None and f["stale"] == []

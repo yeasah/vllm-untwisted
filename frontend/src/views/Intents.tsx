@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, type CatalogueEntry, type Fit, type Intent, type Loras } from "../api/client";
 import { useEvents } from "../api/events";
 import { PointGrid } from "../components/PointGrid";
+import { handleIssue } from "./Guide";
 import { bucket } from "./Modes";
 import { kvLabel } from "../names";
 
@@ -43,17 +44,18 @@ export function Intents() {
         return (
           <section key={i.id} className="card">
             <div className="cardhead">
-              <h2 onClick={() => setOpen(open === i.id ? null : i.id)}>
+              <h2 className="expander" onClick={() => setOpen(open === i.id ? null : i.id)}
+                  title={open === i.id ? "fold it" : "its handle, name, modes and fits"}>
+                <span className="chevron">{open === i.id ? "▾" : "▸"}</span>
                 <span className="mono">{i.handle}</span>
                 {i.name !== i.handle && <span className="quiet"> {i.name}</span>}
               </h2>
               <span className="ops">
-                {req && <a href={`#/fit/${encodeURIComponent(i.id)}`}>fit</a>}
+                {req && <a className="button" href={`#/fit/${encodeURIComponent(i.id)}`}>fit</a>}
                 {req && i.model && (
-                  <button className="add" onClick={() => editInGuide(i)}
+                  <button onClick={() => editInGuide(i)}
                           title="open it in the guide, every choice as it stands">edit</button>
                 )}
-                <Rename intent={i} onRenamed={load} />
                 <Delete intent={i} onDeleted={load} />
               </span>
             </div>
@@ -73,8 +75,9 @@ export function Intents() {
                 ? i.runs.map((r) => `${r.configuration}${r.slot ? ` in ${r.slot}` : " (by hand)"}`).join(", ")
                 : req ? "not fitted" : "nothing to run"}
             </p>
+            {open === i.id && <Identity intent={i} onChanged={load} />}
             {open === i.id && i.model && <ModesEdit intent={i} onChanged={load} />}
-            {open === i.id && <Fits intent={i.id} />}
+            {open === i.id && <FitSummary intent={i.id} />}
           </section>
         );
       })}
@@ -88,22 +91,65 @@ export function editInGuide(intent: Intent) {
   window.location.hash = "#/guide";
 }
 
-/** A new name -- what it is called, not the handle clients send: nothing fitted changes. */
-function Rename({ intent, onRenamed }: { intent: Intent; onRenamed: () => void }) {
-  const [name, setName] = useState<string | null>(null);
+/** What clients send for it, and what it is called: neither changes what was fitted. A
+ * new handle retires the old one -- a client still sending it is told what it became --
+ * unless it is kept working beside the new as an alias. */
+function Identity({ intent, onChanged }: { intent: Intent; onChanged: () => void }) {
+  const [handle, setHandle] = useState(intent.handle);
+  const [name, setName] = useState(intent.name);
+  const [alias, setAlias] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  if (name === null) return <button className="add" onClick={() => setName(intent.name)}>rename</button>;
-  const save = () => api.patchIntent(intent.id, { name: name.trim() })
-    .then(() => { setName(null); setError(null); onRenamed(); })
-    .catch((e) => setError(e.message));
+  useEffect(() => { setHandle(intent.handle); setName(intent.name); }, [intent.handle, intent.name]);
+  const problem = handle !== intent.handle ? handleIssue(handle) : null;
+  const changed = handle.trim() !== intent.handle || name.trim() !== intent.name;
+  const save = () => api.patchIntent(intent.id, {
+    ...(handle.trim() !== intent.handle ? { handle: handle.trim(), keep_old: alias ? "alias" : "retired" } : {}),
+    ...(name.trim() !== intent.name ? { name: name.trim() } : {}),
+  }).then(() => { setError(null); onChanged(); }).catch((e) => setError(e.message));
   return (
-    <span className="confirm">
-      <input value={name} autoFocus onChange={(e) => setName(e.target.value)}
-             onKeyDown={(e) => { if (e.key === "Enter") save(); if (e.key === "Escape") setName(null); }} />
-      <button disabled={!name.trim()} onClick={save}>save</button>
-      <button onClick={() => { setName(null); setError(null); }}>cancel</button>
-      {error && <span className="error"> {error}</span>}
-    </span>
+    <div className="identity">
+      <div className="row">
+        <label>Handle clients send
+          <input value={handle} onChange={(e) => setHandle(e.target.value)} />
+          {problem && <span className="hint warn">{problem}</span>}
+        </label>
+        <label>Name
+          <input value={name} onChange={(e) => setName(e.target.value)} />
+        </label>
+        {handle.trim() !== intent.handle && (
+          <label className="check">
+            <input type="checkbox" checked={alias} onChange={(e) => setAlias(e.target.checked)} />
+            keep {intent.handle} working too
+          </label>
+        )}
+        <button disabled={!changed || !!problem || !handle.trim()} onClick={save}>save</button>
+      </div>
+      {(intent.former_handles ?? []).length > 0 && (
+        <p className="quiet">Also answers to: {intent.former_handles!.map((h) => `${h.handle} (${h.kind})`).join(", ")}</p>
+      )}
+      {error && <p className="error">{error}</p>}
+    </div>
+  );
+}
+
+/** Where it has been fitted, in a line a slot: the detail is the fit page's. */
+function FitSummary({ intent }: { intent: string }) {
+  const [fits, setFits] = useState<Fit[] | null>(null);
+  const load = useCallback(() => { api.fits(intent).then(setFits).catch(() => setFits([])); }, [intent]);
+  useEffect(load, [load]);
+  useEvents("fit.done", ({ data }) => data.intent === intent && load());
+  if (!fits) return null;
+  return (
+    <p className="fitsummary">
+      {fits.length === 0 ? <span className="quiet">Never fitted. </span> : fits.map((f) => (
+        <span key={f.slot_id ?? f.slot} className={f.config ? (f.stale.length ? "stale" : "fitted") : "none"}
+              title={[...f.stale.map((s) => `stale: ${s}`), ...f.improvable.map((s) => `a refit might do better: ${s}`)].join("\n") || undefined}>
+          {f.slot}: {f.config ? (f.stale.length ? "stale" : "fitted") : "nothing fits"}
+          {f.improvable.length > 0 ? " ·  could improve" : ""}
+        </span>
+      ))}
+      <a className="quietlink" href={`#/fit/${encodeURIComponent(intent)}`}>details on its fit page →</a>
+    </p>
   );
 }
 
