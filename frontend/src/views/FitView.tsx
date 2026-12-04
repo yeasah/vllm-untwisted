@@ -158,6 +158,12 @@ export function FitView() {
       {events.length > 0 && (
         <section className="card">
           <h2>{mine ? "Fitting…" : "The last fit"}</h2>
+          {(() => {
+            // Planning first -- which can read every quant's facts -- said until it is done.
+            const planning = [...events].reverse().find((e) => e.type === "fit.planning");
+            return mine && planning && !events.some((e) => e.type === "fit.planned")
+              ? <p className="quiet"><span className="spinner" /> {String(planning.data.detail)}…</p> : null;
+          })()}
           {slotNames.map((name) => <SlotProgress key={name} slot={name} events={events.filter((e) => e.data.slot === name)} />)}
           {events.filter((e) => e.type === "fit.done").map((e, i) => (
             <p key={i} className={e.data.error ? "error" : "quiet"}>

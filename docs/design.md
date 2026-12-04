@@ -2131,6 +2131,18 @@ member the set lacks is dropped, lines and a bit-rate floor the model has not ar
 and choosing another model starts its quality choices afresh. A rule by bit rate starts at any
 rate: the lowest rung would mean the same, and look alarming.
 
+Recorded 2026-12-04, from the user: the guide is how an intent is made, so it is not a place in
+the navigation: the Intents page offers **Add new intent** (`#/new`; `#/guide` still lands
+there), and "guide" is no longer a word the interface uses. A pane that needs what the model's
+own checkpoint says -- Use, for its longest context -- **waits for it** rather than offering a
+guess that changes under the pointer. Keeping it never waits on a survey: going straight to a
+fit needs only a handle. And **a survey or fit exists from the moment it is asked for**:
+planning one -- a rule's every quant, each one's facts read, a few at a time -- can take minutes
+when the facts are read afresh (38 quants for a family rule on a 27B), so it is the task's own
+first step, said as it goes (`survey.planning`, `fit.planning`, then `fit.planned` with the
+slots), and cancelled like the rest. Before, the request planned and only then answered: a
+button spinning for minutes, nothing on any page, nothing for cancel to stop.
+
 The draft the guide keeps is already the whole intent, so panes change how it is edited, not what
 is kept. Built in the order the backend allows: the quant rule and fit across candidates first
 (the Quality pane binds to them), then the panes over what exists, then each pane's new needs.

@@ -278,7 +278,7 @@ async def _watch_fit(client: httpx.AsyncClient, args) -> int:
             return _fail(r)
         started = r.json()
         intent_id = started["intent"]
-        print(f"fitting {started['name']} to {', '.join(started['slots'])}")
+        print(f"fitting {started['name']}")
         event = None
         async for line in lines:
             if line.startswith("event: "):
@@ -288,6 +288,12 @@ async def _watch_fit(client: httpx.AsyncClient, args) -> int:
                 continue
             data = json.loads(line.removeprefix("data: "))
             if data.get("intent") != intent_id:
+                continue
+            if event == "fit.planning":
+                print(f"  {data['detail']}")
+                continue
+            if event == "fit.planned":
+                print(f"to {', '.join(data['slots']) or 'no slot'}")
                 continue
             if event == "fit.attempt":
                 head = (f"{data['slot']} trim: KV {data['kv_cache_dtype']}, "

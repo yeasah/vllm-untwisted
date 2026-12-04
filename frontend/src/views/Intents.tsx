@@ -44,9 +44,12 @@ export function Intents() {
 
   if (error) return <p className="error">{error}</p>;
   if (!intents) return <p className="quiet">Loading…</p>;
-  if (!intents.length) return <p className="quiet">No intents yet.</p>;
   return (
     <div className="cards">
+      <div className="row">
+        <a className="button" href="#/new">Add new intent</a>
+        {!intents.length && <span className="quiet">No intents yet.</span>}
+      </div>
       {intents.map((i) => {
         const req = i.requirements as Requirements | null;
         return (
@@ -66,7 +69,7 @@ export function Intents() {
                 )}
                 {req && i.model && (
                   <button onClick={() => editInGuide(i)}
-                          title="open it in the guide, every choice as it stands">edit</button>
+                          title="every choice as it stands, to change any of it">edit</button>
                 )}
                 <Delete intent={i} onDeleted={load} />
               </span>

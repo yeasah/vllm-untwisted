@@ -400,6 +400,8 @@ async def stop_engines(app: FastAPI, engine_id: str | None = None, *,
 
 #: The context a survey measures at, at most (`start_survey`).
 SURVEY_CONTEXT = 8192
+#: Checkpoints whose facts a plan reads at once: each read afresh is a process.
+FACTS_AT_ONCE = 4
 
 
 def create_app(store: Store | None = None, manager: Manager | None = None) -> FastAPI:
@@ -823,15 +825,26 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
         async with app.state.fit_lock:
             _one_at_a_time()
             intent = _or_404(store.get_intent(ref), "intent", ref)
-            plan = await _plan(intent, body.slot)
-            plan = [p for p in plan if not {p[0].id, p[0].name} & set(body.exclude_slots)]
-            if not plan:
+            # What can be said wrong at once is; planning -- which can read every quant's
+            # facts from the hub -- is the fit's own first step, said as it goes and
+            # cancelled as the rest of it is.
+            slots = _slots_for(body.slot)
+            if not [s for s in slots if not {s.id, s.name} & set(body.exclude_slots)]:
                 raise HTTPException(422, "every slot is left out: nothing to fit")
             _clear_trials()
-            task = asyncio.create_task(_fit(intent, plan, body), name=f"fit {intent.name}")
+            task = asyncio.create_task(_fit(intent, body), name=f"fit {intent.name}")
             app.state.fitting = task
-        return {"intent": intent.id, "name": intent.name,
-                "slots": [s.name for s, _, _ in plan]}
+        return {"intent": intent.id, "name": intent.name}
+
+    def _slots_for(slot_ref: str | None):
+        """The slots a fit or survey of `slot_ref` covers -- all, for None -- or a 404."""
+        slots = app.state.manager.slots()
+        if slot_ref is None:
+            return slots
+        found = [s for s in slots if slot_ref in (s.id, s.name)]
+        if not found:
+            raise HTTPException(404, f"no slot {slot_ref!r}")
+        return found
 
     def _one_at_a_time() -> None:
         if app.state.shutting_down:
@@ -846,14 +859,18 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
             with contextlib.suppress(Exception):
                 app.state.store.delete(leftover)
 
-    async def _fit(intent, plan, body: FitIn) -> None:
+    async def _fit(intent, body: FitIn) -> None:
         bus: EventBus = app.state.events
-        bus.publish("fit.started", intent=intent.id, name=intent.name,
-                    slots=[s.name for s, _, _ in plan])
+        bus.publish("fit.started", intent=intent.id, name=intent.name, slots=None)
         found = []
         cancelled = False
         store = app.state.store
         try:
+            plan = await _plan(intent, body.slot, say=lambda detail: bus.publish(
+                "fit.planning", intent=intent.id, name=intent.name, detail=detail))
+            plan = [p for p in plan if not {p[0].id, p[0].name} & set(body.exclude_slots)]
+            bus.publish("fit.planned", intent=intent.id, name=intent.name,
+                        slots=[s.name for s, _, _ in plan])
             for slot, cands, why in plan:
                 if why is not None:
                     bus.publish("fit.slot", intent=intent.id, name=intent.name,
@@ -910,7 +927,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
         except Exception as exc:
             log.exception("fit of %s failed", intent.name)
             bus.publish("fit.done", intent=intent.id, name=intent.name, fitted=found,
-                        error=str(exc))
+                        error=exc.detail if isinstance(exc, HTTPException) else str(exc))
             return
         finally:
             if cancelled:
@@ -918,10 +935,12 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
                             cancelled=True)
         bus.publish("fit.done", intent=intent.id, name=intent.name, fitted=found)
 
-    async def _plan(intent, slot_ref: str | None):
-        """Each slot's candidates -- or with a quant chosen by a rule, its quants."""
+    async def _plan(intent, slot_ref: str | None, say=lambda detail: None):
+        """Each slot's candidates -- or with a quant chosen by a rule, its quants. `say`
+        is told each step, for what can take minutes: reading every quant's facts."""
         if intent.requirements is not None and intent.requirements.select:
-            return await _quant_plan(intent, slot_ref)
+            return await _quant_plan(intent, slot_ref, say)
+        say("reading the checkpoint")
         return await _rendered(intent, slot_ref)
 
     def _measured_first(intent, quants):
@@ -994,24 +1013,31 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
                               req, context=min(req.context, SURVEY_CONTEXT),
                               kv_reserve=1.0))
         slot_ref = body.slot or manager.slots()[0].id or None
-        [plan] = await _plan(stand_in, slot_ref)
-        slot = plan[0]
+        [slot] = _slots_for(slot_ref) if slot_ref else manager.slots()[:1]
         _clear_trials()
+        # Returned at once, the survey under way: planning it -- choosing the quants a
+        # rule allows, reading each one's facts -- can take minutes, said as it goes, and
+        # a cancel stops it like the start that follows.
         app.state.surveys[sid] = {"id": sid, "state": "running", "model": model.name,
                                   "slot": slot.name, "requirements": req.to_doc(),
-                                  "attempts": [], "error": None}
-        task = asyncio.create_task(_survey(stand_in, plan), name=f"survey {model.name}")
+                                  "attempts": [], "error": None, "planning": None}
+        task = asyncio.create_task(_survey(stand_in, slot_ref), name=f"survey {model.name}")
         app.state.fitting = task
         app.state.events.publish("survey.started", id=sid, model=model.name, slot=slot.name)
         return {"id": sid, "slot": slot.name, "model": model.name}
 
-    async def _survey(stand_in, plan) -> None:
+    async def _survey(stand_in, slot_ref: str | None) -> None:
         bus: EventBus = app.state.events
         survey = app.state.surveys[stand_in.id]
-        slot, cands, why = plan
         store = app.state.store
-        quants = cands if stand_in.requirements.select else None
+
+        def say(detail: str) -> None:
+            survey["planning"] = detail
+            bus.publish("survey.planning", id=stand_in.id, detail=detail)
         try:
+            [(slot, cands, why)] = await _plan(stand_in, slot_ref, say)
+            survey["planning"] = None
+            quants = cands if stand_in.requirements.select else None
             if why is not None:
                 raise ValueError(f"nothing renders for {slot.name}: {why}")
             quant, revision = _measured_first(stand_in, quants)
@@ -1043,7 +1069,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
             survey.update(state="cancelled")
             raise
         except Exception as exc:
-            survey.update(state="failed", error=str(exc))
+            survey.update(state="failed",
+                          error=exc.detail if isinstance(exc, HTTPException) else str(exc))
         finally:
             bus.publish("survey.done", id=stand_in.id, state=survey["state"],
                         error=survey["error"])
@@ -1581,7 +1608,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
         return {"choices": [_choice_out(c) for c in found],
                 "left": [{"label": label, "why": w} for label, w in left], "why": why}
 
-    async def _quant_plan(intent, slot_ref: str | None):
+    async def _quant_plan(intent, slot_ref: str | None, say=lambda detail: None):
         """Every slot's quants for an intent whose quant is chosen by a rule: each allowed
         quant rendered there, the one to measure first, and the rest as it differs from
         that one (`choose.rebase`) -- or why none renders."""
@@ -1589,19 +1616,26 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
         store, manager = app.state.store, app.state.manager
         req = intent.requirements
         model = store.get_entry(intent.model_id)
+        say("choosing the quants the rule allows")
         choices = await _choices(intent)
-        found = {}
-        for c in choices:
-            quant = store.get_entry(c.quant_id)
-            try:
-                found[c.key] = await _facts(quant.doc["repo"], c.revision)
-            except HTTPException:
-                continue
-        slots = manager.slots()
-        if slot_ref is not None:
-            slots = [s for s in slots if slot_ref in (s.id, s.name)]
-            if not slots:
-                raise HTTPException(404, f"no slot {slot_ref!r}")
+        # Each one's facts, a few at a time: read afresh -- the first time, or after the
+        # plugin changes -- each is a process and a trip to the hub.
+        found, done = {}, 0
+        gate = asyncio.Semaphore(FACTS_AT_ONCE)
+
+        async def read(c):
+            nonlocal done
+            async with gate:
+                try:
+                    found[c.key] = await _facts(store.get_entry(c.quant_id).doc["repo"],
+                                                c.revision)
+                except HTTPException:
+                    pass
+            done += 1
+            say(f"read the facts of {done} of {len(choices)} quants")
+        say(f"reading the facts of {len(choices)} quants")
+        await asyncio.gather(*(read(c) for c in choices))
+        slots = _slots_for(slot_ref)
         out = []
         for slot in slots:
             rendered = []

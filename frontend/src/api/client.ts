@@ -201,6 +201,8 @@ export interface Survey {
   compromises?: Compromise[];
   /** With a quant rule: the quants it surveyed (`Choice.to_doc`). */
   quants?: Choice[];
+  /** What it is doing before its start: choosing quants, reading their facts. */
+  planning?: string | null;
 }
 
 export interface Choice {

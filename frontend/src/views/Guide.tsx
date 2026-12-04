@@ -141,7 +141,8 @@ export function Guide({ edit = false }: { edit?: boolean }) {
   const [box, setBox] = useState<Box | null>(null);
   const slots: BoxSlot[] = box?.slots ?? [];
   /** Each catalogue model's own checkpoint, summarized: what it is before any quant. */
-  const [modelFacts, setModelFacts] = useState<Record<string, FactsSummary>>({});
+  // Each model's own checkpoint, as read: null for one the hub would not describe.
+  const [modelFacts, setModelFacts] = useState<Record<string, FactsSummary | null>>({});
   const [revisions, setRevisions] = useState<Revisions | null>(null);
   const [sizes, setSizes] = useState<Record<string, FactsSummary>>({});
   const [facts, setFacts] = useState<FactsSummary | null>(null);
@@ -300,14 +301,25 @@ export function Guide({ edit = false }: { edit?: boolean }) {
         const f = await api.facts(m.name, "main");
         setModelFacts((all) => ({ ...all, [m.name]: f.summary }));
       } catch {
-        /* a model the hub will not describe: its list entry says less */
+        // A model the hub will not describe: its list entry says less.
+        setModelFacts((all) => ({ ...all, [m.name]: all[m.name] ?? null }));
       }
       return next();
     };
     next();
     next();
   }, [catalogue]);
-  const base = modelFacts[model];
+  // The model chosen, at once: not after the rest of the list.
+  useEffect(() => {
+    if (!model || model in modelFacts) return;
+    api.facts(model, "main").then((f) => setModelFacts((all) => ({ ...all, [model]: f.summary })))
+      .catch(() => setModelFacts((all) => ({ ...all, [model]: all[model] ?? null })));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [model]);
+  const base = modelFacts[model] ?? null;
+  // Until the model's own facts are read, what it takes is not known: the pane that offers
+  // it waits, rather than offering a guess that changes under the pointer.
+  const known = !model || model in modelFacts;
   const params = base?.params ?? null;
 
   const moe = !!(facts ?? base)?.experts;
@@ -317,7 +329,7 @@ export function Guide({ edit = false }: { edit?: boolean }) {
   // Whether it sees images is the model's own: its checkpoint, not whichever quant was
   // last looked at -- which, a moment after choosing another model, is still the old one's.
   const multimodal = ((base ?? facts)?.vision_gib ?? 0) > 0;
-  const maxContext = facts?.max_position_embeddings ?? 131072;
+  const maxContext = base?.max_position_embeddings ?? facts?.max_position_embeddings ?? 131072;
   const cached = revisions?.revisions.find((r) => r.revision === revision)?.cached ?? false;
   // What a model can do: parsers from the catalogue, a vision tower from the checkpoint.
   const offered = {
@@ -430,6 +442,10 @@ export function Guide({ edit = false }: { edit?: boolean }) {
       : data.outcome === "downloading" ? `${what}: ${data.detail}`
       : `${what}: ${data.outcome} -- ${data.detail}`]);
   });
+  useEvents("survey.planning", ({ data }) => {
+    if (data.id !== surveyId.current) return;
+    setSurvey((sv) => sv && { ...sv, planning: String(data.detail) });
+  });
   useEvents("survey.done", ({ data }) => {
     if (data.id !== surveyId.current) return;
     api.survey(String(data.id)).then(setSurvey).catch((e) => setError(e.message));
@@ -522,8 +538,8 @@ export function Guide({ edit = false }: { edit?: boolean }) {
         // and says there how it goes, or why it could not.
         try { sessionStorage.setItem(FIT_NOW, intent.id); } catch { /* the page offers Fit */ }
         window.location.hash = `#/fit/${encodeURIComponent(intent.id)}`;
-      } else if (edit) {
-        window.location.hash = "#/intents";      // saved: back where the edit began
+      } else {
+        window.location.hash = "#/intents";      // made or saved: back where it began
       }
     } catch (e) {
       setKeepError((e as Error).message);
@@ -616,7 +632,11 @@ export function Guide({ edit = false }: { edit?: boolean }) {
         <p className="note">{saved.edited ? "Saved" : "Created"} {saved.handle}. <a href="#/intents">See intents</a>
           <button className="add" onClick={() => setSaved(null)}>×</button></p>
       )}
-      {draft.editing && <p className="note">Editing {draft.name || draft.handle}: saving changes it in place.</p>}
+      <div className="cardhead">
+        <h2>{draft.editing ? `Editing ${draft.name || draft.handle}` : "New intent"}</h2>
+        <a className="quietlink" href="#/intents">← intents</a>
+      </div>
+      {draft.editing && <p className="note">Saving changes it in place.</p>}
       <nav className="tabs panetabs">
         {PANES.map((p, i) => (
           <button key={p.id} className={i === at ? "on" : ""} disabled={!model && p.id !== "model"}
@@ -690,6 +710,7 @@ export function Guide({ edit = false }: { edit?: boolean }) {
           What you know first about how it will be used. These shape what quality means and how
           much memory each session takes.
         </p>
+        {!known ? <p className="quiet"><span className="spinner" aria-hidden />reading {model}…</p> : <>
         <div className="row">
           <label>Used for
             <select value={rule.use} onChange={(e) => update({ rule: { ...rule, use: e.target.value as Rule["use"] } })}>
@@ -719,6 +740,7 @@ export function Guide({ edit = false }: { edit?: boolean }) {
             ))}
           </div>
         )}
+        </>}
       </>)}
 
       {modes.length > 0 && pane("modes", <>
@@ -936,6 +958,9 @@ export function Guide({ edit = false }: { edit?: boolean }) {
             </span>
           </div>
         )}
+        {survey?.state === "running" && progress.length === 0 && (
+          <p className="quiet">{survey.planning ? `${survey.planning}…` : "starting…"}</p>
+        )}
         {progress.length > 0 && <pre className="progress">{progress.join("\n")}</pre>}
         {surveyStale && (
           <p className="warn">The survey was of another quant choice or other modes; survey again for these.</p>
@@ -995,9 +1020,13 @@ export function Guide({ edit = false }: { edit?: boolean }) {
             </>
           )}
         </div>
-        {/* Editing, it can be saved without a survey: one change need not cost a start. */}
-        <div className={`keep ${evaluation?.choice || draft.editing ? "" : "inert"}`}>
+        {/* Never waiting on a survey: one need not be run -- the way straight to fitting
+            above wants a handle -- and editing, one change need not cost a start. */}
+        <div className="keep">
           <h3>{draft.editing ? `Save over ${draft.name || draft.handle}` : "Keep it"}</h3>
+          {!draft.editing && !evaluation?.choice && (
+            <p className="quiet">Not surveyed: kept as chosen above, for a fit to find what holds.</p>
+          )}
           <div className="row">
             <label>Handle clients send
               <input value={handle} onChange={(e) => update({ handle: e.target.value })} placeholder="e.g. coder" />

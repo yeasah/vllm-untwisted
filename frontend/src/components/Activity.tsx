@@ -19,7 +19,7 @@ export function Activity() {
   useEvents("survey.started", load);
   useEvents("survey.done", load);
   if (!running) return null;
-  const where = running.kind === "fit" && running.intent ? `#/fit/${encodeURIComponent(running.intent)}` : "#/guide";
+  const where = running.kind === "fit" && running.intent ? `#/fit/${encodeURIComponent(running.intent)}` : "#/new";
   return (
     <span className="activity">
       <span className="spinner" aria-hidden />

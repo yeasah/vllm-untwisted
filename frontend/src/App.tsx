@@ -13,19 +13,21 @@ import { Storage } from "./views/Storage";
 const VIEWS = {
   engines: { title: "Engines", view: Engines },
   intents: { title: "Intents", view: Intents },
-  guide: { title: "Guide", view: Guide },
   slots: { title: "Slots", view: Slots },
   storage: { title: "Storage", view: Storage },
-  // Always about one intent: reached from it, or from the guide -- not from the navigation.
-  fit: { title: "Fit", view: FitView, hidden: true },
+  // How an intent is made: reached from the Intents page, not the navigation.
+  new: { title: "New intent", view: Guide, hidden: true, under: "intents" },
+  // Always about one intent: reached from it, or from making it -- not from the navigation.
+  fit: { title: "Fit", view: FitView, hidden: true, under: "intents" },
   // An intent opened to change it: the guide's own draft is left as it was.
-  edit: { title: "Edit", view: EditIntent, hidden: true },
-  engine: { title: "Engine", view: EngineView, hidden: true },
+  edit: { title: "Edit", view: EditIntent, hidden: true, under: "intents" },
+  engine: { title: "Engine", view: EngineView, hidden: true, under: "engines" },
 } as const;
 type ViewName = keyof typeof VIEWS;
 
 function current(): ViewName {
   const name = window.location.hash.replace(/^#\/?/, "").split("/")[0];
+  if (name === "guide") return "new";     // where it was, bookmarked
   return name in VIEWS ? (name as ViewName) : "engines";
 }
 
@@ -44,7 +46,8 @@ export function App() {
         <span className="brand">untwisted</span>
         <nav>
           {(Object.keys(VIEWS) as ViewName[]).filter((name) => !("hidden" in VIEWS[name])).map((name) => (
-            <a key={name} href={`#/${name}`} className={name === view ? "active" : ""}>
+            <a key={name} href={`#/${name}`}
+               className={name === view || ("under" in VIEWS[view] && VIEWS[view].under === name) ? "active" : ""}>
               {VIEWS[name].title}
             </a>
           ))}
@@ -56,8 +59,8 @@ export function App() {
         </span>
       </header>
       <main>
-        {/* Every view stays mounted, hidden when not shown: a survey started in the guide
-            is still the guide's when someone looks at the engines and comes back. */}
+        {/* Every view stays mounted, hidden when not shown: a survey started making an
+            intent is still that page's when someone looks at the engines and comes back. */}
         {(Object.keys(VIEWS) as ViewName[]).map((name) => {
           const View = VIEWS[name].view;
           return <div key={name} hidden={name !== view}><View /></div>;

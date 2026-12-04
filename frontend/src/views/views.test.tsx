@@ -100,7 +100,15 @@ describe("intents, deleted", () => {
 });
 
 describe("intents, made elsewhere", () => {
-  it("follows an intent made by the guide or the CLI without a reload", async () => {
+  it("makes new intents from the Intents page, with none yet or many", async () => {
+    serve("/api/intents", []);
+    render(<Intents />);
+    const add = await screen.findByText("Add new intent");
+    expect(add.getAttribute("href")).toBe("#/new");
+    expect(screen.getByText("No intents yet.")).toBeTruthy();
+  });
+
+  it("follows an intent made on the new intent page or the CLI without a reload", async () => {
     const one = (id: string, handle: string) => ({
       id, name: handle, handle, configuration_id: null, configuration: null, description: null,
       idle_release_minutes: null, origin: "authored", former_handles: [], model: null,

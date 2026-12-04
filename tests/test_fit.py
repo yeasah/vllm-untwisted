@@ -1267,3 +1267,40 @@ async def test_each_start_keeps_the_file_and_command_it_was_started_with(box):
     a = f["attempts"][0]
     assert "max_model_len: 200000" in a["config_yaml"] and "CUDA_VISIBLE_DEVICES" in a["config_yaml"]
     assert "--config config.yaml" in a["command"] and "--host 127.0.0.1" in a["command"]
+
+
+async def test_a_survey_planning_for_ever_is_said_and_can_be_cancelled(box, monkeypatch):
+    """Reading every quant's facts can take minutes: the survey exists from the first, says
+    what it is reading, and a cancel stops it there -- not a start that never answers."""
+    c, store, app = box
+
+    async def hung(*a, **kw):
+        await asyncio.sleep(3600)
+    monkeypatch.setattr(F, "gather", hung)
+    async with app.state.events.subscribe() as queue:
+        body = {"model": "Org/M", "slot": "card0", "requirements": {
+            "quant": "EXL3", "revision": "4.0bpw", "at_least": {"context": 100_000}}}
+        r = await asyncio.wait_for(c.post("/api/surveys", json=body), 5)
+        assert r.status_code == 202, r.text
+        sid = r.json()["id"]
+        await asyncio.sleep(0.1)
+        assert (await c.get(f"/api/surveys/{sid}")).json()["planning"] == "reading the checkpoint"
+        assert (await c.get("/api/activity")).json()["running"]["kind"] == "survey"
+        assert (await c.post("/api/fit/cancel")).json() == {"cancelled": True}
+        types = []
+        while not queue.empty():
+            types.append(queue.get_nowait().type)
+    assert (await c.get(f"/api/surveys/{sid}")).json()["state"] == "cancelled"
+    assert types.index("survey.started") < types.index("survey.planning") < types.index("survey.done")
+
+
+async def test_a_fit_whose_plan_fails_says_so_when_it_ends(box, monkeypatch):
+    c, store, app = box
+
+    async def broken(*a, **kw):
+        raise HTTPException(502, "the hub is down")
+    from fastapi import HTTPException
+    monkeypatch.setattr(F, "gather", broken)
+    events = await run_fit(c, app, slot="card0")
+    done = [e.data for e in events if e.type == "fit.done"]
+    assert done and "the hub is down" in done[-1]["error"]

@@ -593,3 +593,55 @@ describe("explore, skipped", () => {
     window.location.hash = "";
   });
 });
+
+describe("guide, waiting rather than guessing", () => {
+  it("offers contexts only once the model's own facts say how long it goes", async () => {
+    setup();
+    let answer: (r: Response) => void = () => {};
+    const previous = globalThis.fetch;
+    vi.stubGlobal("fetch", (path: string, init?: RequestInit) => (path === "/api/facts?repo=Org%2FM&revision=main"
+      ? new Promise<Response>((r) => { answer = r; }) : previous(path, init)));
+    render(<Guide />);
+    await chooseModel();
+    fireEvent.click(screen.getByText("2 · Use"));
+    expect(await screen.findByText(/reading Org\/M/)).toBeTruthy();
+    expect(screen.queryByText(/^At least this context/)).toBeNull();
+    await act(async () => answer(new Response(JSON.stringify({ summary: {
+      architecture: "M", experts: null, experts_per_token: null, max_position_embeddings: 1048576,
+      weights_gib: 4, vision_gib: 0 } }))));
+    const select = (await screen.findByText(/^At least this context/)).closest("label")!.querySelector("select")!;
+    expect([...select.options].map((o) => Number(o.value))).toContain(1048576);
+  });
+
+  it("takes a handle, and goes straight to fitting, without a survey", async () => {
+    const { created } = setup();
+    render(<Guide />);
+    await chooseModel();
+    fireEvent.click(screen.getByText(/· Explore$/));
+    const handle = screen.getByPlaceholderText("e.g. coder");
+    expect(handle.closest(".inert")).toBeNull();
+    fireEvent.change(handle, { target: { value: "coder" } });
+    fireEvent.click(screen.getByText("Create it and go straight to fitting"));
+    await waitFor(() => expect(created.length).toBe(1));
+    expect(window.location.hash).toBe("#/fit/int_new");
+  });
+
+  it("says what a survey is doing before its start", async () => {
+    setup();
+    serve("/api/surveys/int_s", { id: "int_s", state: "running", model: "Org/M", slot: "card0",
+                                  error: null, attempts: [], planning: null });
+    render(<Guide />);
+    await chooseModel();
+    fireEvent.click(await screen.findByText("choose one quant exactly instead"));
+    const quant = (await screen.findByText(/^Quant/)).closest("label")!.querySelector("select")!;
+    await waitFor(() => expect([...quant.options].some((o) => o.value === "EXL3")).toBe(true));
+    fireEvent.change(quant, { target: { value: "EXL3" } });
+    expect(await screen.findByText(/18.7 GiB of weights/)).toBeTruthy();
+    fireEvent.click(screen.getByText(/· Explore$/));
+    fireEvent.click(await screen.findByText("Survey this slot"));
+    expect(await screen.findByText("cancel")).toBeTruthy();
+    expect(screen.getByText("starting…")).toBeTruthy();
+    act(() => FakeSource.last!.emit("survey.planning", { id: "int_s", detail: "read the facts of 2 of 9 quants" }));
+    expect(await screen.findByText("read the facts of 2 of 9 quants…")).toBeTruthy();
+  });
+});
