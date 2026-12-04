@@ -1,0 +1,154 @@
+// Fitting one intent (`#/fit/<intent id>`): reached from an intent's "fit", or from the
+// guide's "create and fit" -- never from the navigation, since it is always about one
+// intent. What the intent asks, a fit started or cancelled, the fit's progress slot by slot
+// as it happens -- read back whole for a page opened part way through (`GET /api/fit`) --
+// and what each slot's fit found.
+import { useCallback, useEffect, useState } from "react";
+import { api, type Intent, type Point, type SlotInfo } from "../api/client";
+import { useEvents } from "../api/events";
+import { PointGrid } from "../components/PointGrid";
+import { k, kvLabel } from "../names";
+import { Fits, quantOf } from "./Intents";
+
+interface FitEvent { type: string; data: Record<string, unknown> }
+
+function intentId(): string | null {
+  const parts = window.location.hash.replace(/^#\/?/, "").split("/");
+  return parts[0] === "fit" && parts[1] ? decodeURIComponent(parts[1]) : null;
+}
+
+export function FitView() {
+  const [id, setId] = useState<string | null>(intentId);
+  useEffect(() => {
+    const onHash = () => setId(intentId());
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+  const [intent, setIntent] = useState<Intent | null>(null);
+  const [slots, setSlots] = useState<SlotInfo[]>([]);
+  const [slot, setSlot] = useState("");
+  const [events, setEvents] = useState<FitEvent[]>([]);
+  // The fit running now, whichever intent's: one at a time on the manager.
+  const [running, setRunning] = useState<{ intent: string; name: string } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [refresh, setRefresh] = useState(0);
+
+  const load = useCallback(() => {
+    if (!id) return;
+    setError(null);
+    api.intents().then((all) => setIntent(all.find((i) => i.id === id) ?? null)).catch((e) => setError(e.message));
+    api.slotList().then((s) => setSlots(s.filter((x) => !x.unusable))).catch(() => {});
+    api.currentFit().then((log) => {
+      setRunning(log && log.state === "running" ? { intent: log.intent, name: log.name } : null);
+      setEvents(log && log.intent === id ? log.events : []);
+    }).catch(() => {});
+  }, [id]);
+  useEffect(load, [load]);
+
+  useEvents("fit.", ({ type, data }) => {
+    if (type === "fit.started") setRunning({ intent: String(data.intent), name: String(data.name) });
+    if (type === "fit.done") { setRunning(null); setRefresh((r) => r + 1); }
+    if (data.intent !== id) return;
+    setEvents((evs) => (type === "fit.started" ? [{ type, data }] : [...evs, { type, data }]));
+  });
+
+  const start = async () => {
+    setError(null);
+    try {
+      await api.fit(id!, slot || null);
+    } catch (e) { setError((e as Error).message); }
+  };
+
+  if (!id) return <p className="quiet">No intent to fit: choose one on the Intents page.</p>;
+  if (!intent) return error ? <p className="error">{error}</p> : <p className="quiet">Loading…</p>;
+  const req = intent.requirements as Parameters<typeof quantOf>[0] & {
+    at_least: { context: number; sequences: number };
+  } | null;
+  const mine = running?.intent === id;
+  const other = running && !mine ? running.name : null;
+  const slotNames = [...new Set(events.filter((e) => e.data.slot).map((e) => String(e.data.slot)))];
+
+  return (
+    <div className="fitview">
+      <section className="card">
+        <div className="cardhead">
+          <h2><span className="mono">{intent.handle}</span>
+            {intent.name !== intent.handle && <span className="quiet"> {intent.name}</span>}</h2>
+          <a href="#/intents">all intents</a>
+        </div>
+        {req && (
+          <p>{intent.model} · {quantOf(req)} · at least {req.at_least.context.toLocaleString()} context
+            ×{req.at_least.sequences}{intent.modes?.length ? ` · modes ${intent.modes.map((m) => m.as).join(", ")}` : ""}</p>
+        )}
+        <div className="row">
+          <label>Where
+            <select value={slot} onChange={(e) => setSlot(e.target.value)} disabled={!!running}>
+              <option value="">every slot</option>
+              {slots.map((s) => <option key={s.id} value={s.name}>{s.name}</option>)}
+            </select>
+          </label>
+          {mine ? (
+            <button onClick={() => api.cancelFit().catch((e) => setError(e.message))}>Cancel the fit</button>
+          ) : (
+            <button disabled={!!other || !req} onClick={start}>
+              {events.length ? "Fit again" : "Fit"}
+            </button>
+          )}
+          {other && <span className="quiet">a fit of {other} is running: one at a time</span>}
+        </div>
+        {!req && <p className="warn">It states no requirements: nothing to fit.</p>}
+        {error && <p className="error">{error}</p>}
+      </section>
+
+      {events.length > 0 && (
+        <section className="card">
+          <h2>{mine ? "Fitting…" : "The last fit"}</h2>
+          {slotNames.map((name) => <SlotProgress key={name} slot={name} events={events.filter((e) => e.data.slot === name)} />)}
+          {events.filter((e) => e.type === "fit.done").map((e, i) => (
+            <p key={i} className={e.data.error ? "error" : "quiet"}>
+              {e.data.cancelled ? "Cancelled." : e.data.error ? `Failed: ${String(e.data.error)}`
+                : (e.data.fitted as string[] | undefined)?.length ? `Kept ${(e.data.fitted as string[]).join(", ")}.`
+                : "Nothing kept."}
+            </p>
+          ))}
+        </section>
+      )}
+
+      <section className="card">
+        <h2>What fitting has found</h2>
+        <Fits key={refresh} intent={id} />
+      </section>
+    </div>
+  );
+}
+
+/** One slot of a fit as it goes: each start and what it found, the grid it predicts, and
+ * how the slot ended. */
+function SlotProgress({ slot, events }: { slot: string; events: FitEvent[] }) {
+  // A start is said twice -- starting, then how it went: the latest word on each.
+  const attempts = new Map<number, Record<string, unknown>>();
+  for (const e of events) if (e.type === "fit.attempt") attempts.set(Number(e.data.n), e.data);
+  const points = [...events].reverse().find((e) => e.type === "fit.points")?.data.points as Point[] | undefined;
+  const ended = [...events].reverse().find((e) => e.type === "fit.slot")?.data;
+  return (
+    <div className="fit">
+      <h3>{slot}{ended ? `: ${ended.outcome === "fits" ? `kept ${String(ended.config)}` : String(ended.outcome)}` : "…"}</h3>
+      {ended?.detail && ended.outcome !== "fits" ? <p className="quiet">{String(ended.detail)}</p> : null}
+      <ol className="attempts">
+        {[...attempts.values()].map((a) => (
+          <li key={String(a.n)} className={String(a.outcome)}>
+            {a.quant ? `${String(a.quant)} · ` : ""}{kvLabel(String(a.kv_cache_dtype))} KV
+            {a.context ? ` at ${k(Number(a.context))}` : ""}: <b>{String(a.outcome)}</b>
+            {a.detail ? ` -- ${String(a.detail)}` : ""}
+          </li>
+        ))}
+      </ol>
+      {points && points.length > 0 && (
+        <details>
+          <summary>what it predicts from that</summary>
+          <PointGrid points={points.filter((p) => !p.quant || p.quant === points.find((x) => x.measured)?.quant)} />
+        </details>
+      )}
+    </div>
+  );
+}

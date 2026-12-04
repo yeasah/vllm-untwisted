@@ -273,6 +273,23 @@ def _paging(app: FastAPI, engine_id: str, line: str) -> None:
     app.state.events.publish("engine.paging", id=engine_id, paging=engine.paging, line=text)
 
 
+def _record_fit(app: FastAPI, event) -> None:
+    """Keep an intent's fit as it goes: from `fit.started` to `fit.done`, every `fit.*`
+    event of that intent. A survey's starts are a stand-in's, never started this way."""
+    if event.type == "fit.started":
+        app.state.fit_log = {"intent": event.data.get("intent"), "name": event.data.get("name"),
+                             "slots": event.data.get("slots"), "state": "running",
+                             "started_at": time.time(), "events": []}
+    log = app.state.fit_log
+    if log is None or not event.type.startswith("fit.") \
+            or event.data.get("intent") != log["intent"]:
+        return
+    log["events"].append({"type": event.type, "data": event.data})
+    if event.type == "fit.done":
+        log["state"] = ("cancelled" if event.data.get("cancelled")
+                        else "failed" if event.data.get("error") else "done")
+
+
 def engine_event(engine: Engine, **extra) -> dict:
     """Everything a client needs about an engine's state, on the event itself. A client
     that has to fetch the details afterwards is polling, and polling is the signal that
@@ -355,6 +372,10 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
         log.warning("catalogue: %s", warning)
     app.state.manager = manager or Manager(app.state.store)
     app.state.events = EventBus()
+    #: The last fit of an intent, as it went: its events, kept so a page opened part way
+    #: through -- or reloaded -- shows what has happened, not just what happens next.
+    app.state.fit_log = None
+    app.state.events.taps.append(lambda event: _record_fit(app, event))
     for orphan in app.state.manager.reclaimed_orphans:
         # Loud on purpose: an engine outliving its manager means the manager died badly,
         # and that is worth knowing about when the next thing goes wrong.
@@ -1087,6 +1108,12 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
             raise HTTPException(404, f"no survey {sid!r} (surveys last as long as the manager)")
         return survey
 
+    @api.get("/fit")
+    def current_fit() -> dict | None:
+        """The fit running now, or the last one: its intent, its state, and every event of
+        it so far -- what a page opened part way through starts from."""
+        return app.state.fit_log
+
     @api.post("/fit/cancel")
     async def fit_cancel() -> dict:
         """Stop the fit in progress, and the trial it is running. What it already kept
@@ -1113,6 +1140,9 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
                         "need_tokens": f.doc.get("need_tokens"),
                         "measured": f.doc.get("measured"),
                         "kept": f.doc.get("kept"),
+                        # What a change of modes is judged against (`fit.lora_outgrown`).
+                        "lora_rank": f.doc.get("lora_rank"),
+                        "max_loras": f.doc.get("max_loras"),
                         "attempts": f.doc.get("attempts", []),
                         "points": f.doc.get("points", []),
                         "compromises": f.doc.get("compromises", [])})

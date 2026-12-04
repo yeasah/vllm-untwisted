@@ -52,6 +52,8 @@ interface Draft {
   chart: Metric;
   /** What the survey was of: a change to any of it needs another. */
   surveyKey: string | null;
+  /** The intent being edited, if this draft is one -- saved over it rather than anew. */
+  editing: string | null;
 }
 
 // Tools and reasoning on: they cost nothing, and most harnesses assume both (offered only
@@ -60,13 +62,41 @@ interface Draft {
 const FRESH: Draft = {
   model: "", quant: "", revision: "", features: { tools: true, reasoning: true, vision: false },
   offloadGib: 16, slot: "", surveyId: null, handle: "", name: "", pinned: null, offloadVision: true,
-  quantMode: "evals", minBits: 0, chart: "kld", surveyKey: null, lines: null, modes: [], pane: "model",
+  quantMode: "evals", minBits: 0, chart: "kld", surveyKey: null, lines: null, modes: [], pane: "model", editing: null,
   rule: { family: "", use: "agentic", rank_by: "kld", limits: [] },
   bounds: {
     at_least: { context: 32768, sequences: 4, kv_reserve: 1, loras: 1 },
     at_most: { slowdown: 0.1 }, exclude: {}, prefer: ["quality", "kv_precision"],
   },
 };
+
+/** A draft from an intent as it stands, for editing it. */
+export function draftOf(intent: {
+  id: string; name: string; handle: string; model?: string | null;
+  modes?: { id: string }[] | null; requirements?: unknown;
+}): Draft {
+  const req = (intent.requirements ?? {}) as Record<string, any>;
+  const sel = req.select as Record<string, any> | null | undefined;
+  return {
+    ...FRESH,
+    model: intent.model ?? "", name: intent.name, handle: intent.handle, editing: intent.id,
+    quant: req.quant ?? "", revision: req.revision ?? "",
+    quantMode: sel ? (sel.by === "bits" ? "bits" : "evals") : "exact",
+    minBits: sel?.min_bits ?? 0, lines: sel?.quants ?? null,
+    rule: { family: sel?.family ?? "", use: sel?.use ?? "agentic", rank_by: sel?.rank_by ?? "kld",
+            limits: sel?.limits ?? [] },
+    features: { tools: !!req.features?.tools, reasoning: !!req.features?.reasoning,
+                vision: !!req.features?.vision },
+    offloadGib: req.offload?.gib || FRESH.offloadGib,
+    offloadVision: (req.offload?.families ?? []).includes("vision") || !req.features?.vision,
+    bounds: {
+      at_least: { ...FRESH.bounds.at_least, ...(req.at_least ?? {}) },
+      at_most: { ...FRESH.bounds.at_most, ...(req.at_most ?? {}) },
+      exclude: req.exclude ?? {}, prefer: req.prefer ?? FRESH.bounds.prefer,
+    },
+    modes: (intent.modes ?? []).map((m) => m.id),
+  };
+}
 
 /** The guide's draft, kept for the browser tab: a reload resumes it, survey and all. */
 function loadDraft(): Draft {
@@ -451,21 +481,45 @@ export function Guide() {
   const unpin = () => setDraft((d) => (d.pinned ? { ...d, bounds: d.pinned.before, pinned: null } : d));
 
   // -- keeping it as an intent -----------------------------------------------------------
-  const [saved, setSaved] = useState<string | null>(null);
+  const [saved, setSaved] = useState<{ handle: string; edited: boolean } | null>(null);
   const [keepError, setKeepError] = useState<string | null>(null);
   const handleProblem = handleIssue(handle);
+  /** Create the intent -- or, editing, save over it -- and start the guide afresh: what was
+   * kept is on the Intents page, and editing it again is how to come back to it. With a fit,
+   * on to the fit's own page. */
   const save = async (andFit: boolean) => {
     setKeepError(null);
     try {
-      const intent = await api.createIntent({ name: name.trim() || handle, handle, model,
-                                             requirements: requirements(),
-                                             modes: draft.modes.map((mode) => ({ mode })) });
-      setSaved(intent.handle);
-      if (andFit) await api.fit(intent.id, slot || null);
+      const body = { name: name.trim() || handle, requirements: requirements(),
+                     modes: draft.modes.map((mode) => ({ mode })) };
+      const intent = draft.editing
+        ? await api.patchIntent(draft.editing, { ...body, handle, model })
+        : await api.createIntent({ ...body, handle, model });
+      setSaved({ handle: intent.handle, edited: !!draft.editing });
+      reset();
+      if (andFit) {
+        await api.fit(intent.id, slot || null);
+        window.location.hash = `#/fit/${encodeURIComponent(intent.id)}`;
+      }
     } catch (e) {
       setKeepError((e as Error).message);
     }
   };
+
+  // An intent opened from the Intents page: every choice as it stands, to change any of it.
+  useEffect(() => {
+    const open = (e: Event) => {
+      const intent = (e as CustomEvent).detail;
+      setDraft({ ...draftOf(intent), slot });
+      setSurvey(null);
+      setEvaluation(null);
+      setProgress([]);
+      setSaved(null);
+      surveyId.current = null;
+    };
+    window.addEventListener("untwisted:edit-intent", open);
+    return () => window.removeEventListener("untwisted:edit-intent", open);
+  });
 
   const contextChoices = useMemo(
     () => CONTEXTS.filter((c) => c <= maxContext).concat(CONTEXTS.includes(maxContext) ? [] : [maxContext]),
@@ -521,6 +575,11 @@ export function Guide() {
   return (
     <div className="guide">
       {error && <p className="error">{error}</p>}
+      {saved && (
+        <p className="note">{saved.edited ? "Saved" : "Created"} {saved.handle}. <a href="#/intents">See intents</a>
+          <button className="add" onClick={() => setSaved(null)}>×</button></p>
+      )}
+      {draft.editing && <p className="note">Editing {draft.name || draft.handle}: saving changes it in place.</p>}
       <nav className="tabs panetabs">
         {PANES.map((p, i) => (
           <button key={p.id} className={i === at ? "on" : ""} disabled={!model && p.id !== "model"}
@@ -883,8 +942,9 @@ export function Guide() {
             </>
           )}
         </div>
-        <div className={`keep ${evaluation?.choice ? "" : "inert"}`}>
-          <h3>Keep it</h3>
+        {/* Editing, it can be saved without a survey: one change need not cost a start. */}
+        <div className={`keep ${evaluation?.choice || draft.editing ? "" : "inert"}`}>
+          <h3>{draft.editing ? `Save over ${draft.name || draft.handle}` : "Keep it"}</h3>
           <div className="row">
             <label>Handle clients send
               <input value={handle} onChange={(e) => update({ handle: e.target.value })} placeholder="e.g. coder" />
@@ -893,11 +953,13 @@ export function Guide() {
             <label>Name (optional)
               <input value={name} onChange={(e) => update({ name: e.target.value })} placeholder={handle || "the handle"} />
             </label>
-            <button disabled={!handle || !!handleProblem} onClick={() => save(false)}>Create intent</button>
-            <button disabled={!handle || !!handleProblem} onClick={() => save(true)}>Create and fit</button>
+            <button disabled={!handle || !!handleProblem} onClick={() => save(false)}>
+              {draft.editing ? "Save changes" : "Create intent"}</button>
+            <button disabled={!handle || !!handleProblem} onClick={() => save(true)}>
+              {draft.editing ? "Save and refit" : "Create and fit"}</button>
+            {draft.editing && <button className="add" onClick={reset}>stop editing</button>}
           </div>
           {keepError && <p className="error">{keepError}</p>}
-          {saved && <p className="note">Created {saved}. <a href="#/intents">See intents</a></p>}
         </div>
       </>)}
     </div>

@@ -264,3 +264,70 @@ describe("a card, with our own starts over budget", () => {
     expect(await screen.findByText(/went up to 4.6 GiB over their budgets/)).toBeTruthy();
   });
 });
+
+describe("intents, operated on", () => {
+  const coder = { id: "int_1", name: "Coder", handle: "coder", configuration_id: null, configuration: null,
+    description: null, idle_release_minutes: null, origin: "authored", former_handles: [], model: "Org/M",
+    modes: [{ id: "mode_small", mode: "small", as: "small" }], runs: [],
+    requirements: { quant: "EXL3", revision: "4.0bpw", at_least: { context: 32768, sequences: 1, kv_reserve: 1 },
+      at_most: { slowdown: 0.1 }, exclude: {}, prefer: [], features: {}, offload: { gib: 0, families: [] } } };
+
+  it("fits, renames, and turns on only the modes its fit still holds for", async () => {
+    serve("/api/intents", [coder]);
+    serve("/api/catalogue", [{ id: "cat_m", name: "Org/M", entries: { quant: [], mode: [
+      { id: "mode_small", name: "small", lora: "lora_s" }, { id: "mode_big", name: "big", lora: "lora_b" },
+      { id: "mode_plain", name: "plain", sampling: "s" }] } }]);
+    serve("/api/loras?model=Org%2FM", { loras: [
+      { id: "lora_s", name: "s", repo: "o/s", rank: 16, downloaded: true, error: null },
+      { id: "lora_b", name: "b", repo: "o/b", rank: 64, downloaded: true, error: null }],
+      ranks: [1, 8, 16, 32, 64], bytes_per_rank: null, refused: {} });
+    serve("/api/intents/int_1/fits", [{ slot: "card0", slot_id: "s", tier: 2, config: "c", config_id: "cfg",
+      fitted_at: "now", stale: [], improvable: [], need_tokens: 1, measured: null, attempts: [], points: [],
+      compromises: [], lora_rank: 16, max_loras: 1 }]);
+    const sent: { path: string; body: unknown }[] = [];
+    const previous = globalThis.fetch;
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (init?.method === "PATCH") { sent.push({ path, body: JSON.parse(String(init.body)) }); return new Response("{}"); }
+      return previous(path, init);
+    });
+    render(<Intents />);
+    expect((await screen.findByText("fit")).getAttribute("href")).toBe("#/fit/int_1");
+    act(() => screen.getByText("coder").click());
+    const big = (await screen.findByText("big")).closest("label")!.querySelector("input")!;
+    await vi.waitFor(() => expect(big.disabled).toBe(true));       // rank 64 over the fitted 16
+    expect(screen.getByText("big").closest("label")!.title).toMatch(/fitted for rank 16; it needs 64/);
+    fireEvent.click(screen.getByText("plain").closest("label")!.querySelector("input")!);
+    await vi.waitFor(() => expect(sent.at(-1)).toEqual({ path: "/api/intents/int_1",
+      body: { modes: [{ mode: "mode_small" }, { mode: "mode_plain" }] } }));
+    fireEvent.click(screen.getByText("rename"));
+    fireEvent.change(screen.getByDisplayValue("Coder"), { target: { value: "Coder Two" } });
+    fireEvent.click(screen.getByText("save"));
+    await vi.waitFor(() => expect(sent.at(-1)).toEqual({ path: "/api/intents/int_1", body: { name: "Coder Two" } }));
+  });
+
+  it("shows a fit read back part way through, follows it, and cancels it", async () => {
+    const { FitView } = await import("./FitView");
+    window.location.hash = "#/fit/int_1";
+    serve("/api/intents", [coder]);
+    serve("/api/slots", []);
+    serve("/api/intents/int_1/fits", []);
+    serve("/api/fit", { intent: "int_1", name: "Coder", state: "running", events: [
+      { type: "fit.started", data: { intent: "int_1", slots: ["card0"] } },
+      { type: "fit.attempt", data: { intent: "int_1", slot: "card0", n: 1, kv_cache_dtype: "auto",
+                                     outcome: "short", detail: "vLLM refused 65,536" } }] });
+    const posted: string[] = [];
+    const previous = globalThis.fetch;
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (init?.method === "POST") { posted.push(path); return new Response("{}"); }
+      return previous(path, init);
+    });
+    render(<FitView />);
+    expect(await screen.findByText(/vLLM refused 65,536/)).toBeTruthy();
+    act(() => FakeSource.last!.emit("fit.attempt", { intent: "int_1", slot: "card0", n: 2,
+      kv_cache_dtype: "fp8", outcome: "fits", detail: "fits nicely" }));
+    expect(await screen.findByText(/fits nicely/)).toBeTruthy();
+    fireEvent.click(screen.getByText("Cancel the fit"));
+    await vi.waitFor(() => expect(posted).toContain("/api/fit/cancel"));
+    window.location.hash = "";
+  });
+});

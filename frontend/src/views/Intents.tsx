@@ -1,9 +1,10 @@
 // What clients can ask for, what each needs, and what fitting found -- fits fetched when an
 // intent is opened, and again whenever a fit of it finishes.
 import { useCallback, useEffect, useState } from "react";
-import { api, type Fit, type Intent } from "../api/client";
+import { api, type CatalogueEntry, type Fit, type Intent, type Loras } from "../api/client";
 import { useEvents } from "../api/events";
 import { PointGrid } from "../components/PointGrid";
+import { bucket } from "./Modes";
 import { kvLabel } from "../names";
 
 interface Requirements {
@@ -46,7 +47,15 @@ export function Intents() {
                 <span className="mono">{i.handle}</span>
                 {i.name !== i.handle && <span className="quiet"> {i.name}</span>}
               </h2>
-              <Delete intent={i} onDeleted={load} />
+              <span className="ops">
+                {req && <a href={`#/fit/${encodeURIComponent(i.id)}`}>fit</a>}
+                {req && i.model && (
+                  <button className="add" onClick={() => editInGuide(i)}
+                          title="open it in the guide, every choice as it stands">edit</button>
+                )}
+                <Rename intent={i} onRenamed={load} />
+                <Delete intent={i} onDeleted={load} />
+              </span>
             </div>
             {req && (
               <p>
@@ -64,10 +73,91 @@ export function Intents() {
                 ? i.runs.map((r) => `${r.configuration}${r.slot ? ` in ${r.slot}` : " (by hand)"}`).join(", ")
                 : req ? "not fitted" : "nothing to run"}
             </p>
+            {open === i.id && i.model && <ModesEdit intent={i} onChanged={load} />}
             {open === i.id && <Fits intent={i.id} />}
           </section>
         );
       })}
+    </div>
+  );
+}
+
+/** Open an intent in the guide, to change any of it: the guide is told, and shown. */
+export function editInGuide(intent: Intent) {
+  window.dispatchEvent(new CustomEvent("untwisted:edit-intent", { detail: intent }));
+  window.location.hash = "#/guide";
+}
+
+/** A new name -- what it is called, not the handle clients send: nothing fitted changes. */
+function Rename({ intent, onRenamed }: { intent: Intent; onRenamed: () => void }) {
+  const [name, setName] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  if (name === null) return <button className="add" onClick={() => setName(intent.name)}>rename</button>;
+  const save = () => api.patchIntent(intent.id, { name: name.trim() })
+    .then(() => { setName(null); setError(null); onRenamed(); })
+    .catch((e) => setError(e.message));
+  return (
+    <span className="confirm">
+      <input value={name} autoFocus onChange={(e) => setName(e.target.value)}
+             onKeyDown={(e) => { if (e.key === "Enter") save(); if (e.key === "Escape") setName(null); }} />
+      <button disabled={!name.trim()} onClick={save}>save</button>
+      <button onClick={() => { setName(null); setError(null); }}>cancel</button>
+      {error && <span className="error"> {error}</span>}
+    </span>
+  );
+}
+
+/** The intent's modes, each on or off -- the changes that leave what was fitted standing.
+ * A mode's adapters take VRAM only through the largest rank and how many share a batch
+ * (`fit.lora_outgrown`), so one that needs a larger rank than a fit was measured with, or
+ * LoRA where the fit had none, would stale it: offered only through an edit and a refit. */
+function ModesEdit({ intent, onChanged }: { intent: Intent; onChanged: () => void }) {
+  const [modes, setModes] = useState<CatalogueEntry[]>([]);
+  const [loras, setLoras] = useState<Loras | null>(null);
+  const [fits, setFits] = useState<Fit[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    api.catalogue().then((c) => setModes(c.find((m) => m.name === intent.model)?.entries.mode ?? []))
+      .catch(() => {});
+    api.loras(intent.model!).then(setLoras).catch(() => {});
+    api.fits(intent.id).then(setFits).catch(() => {});
+  }, [intent.id, intent.model]);
+  if (!modes.length) return null;
+  const on = new Set((intent.modes ?? []).map((m) => m.id));
+  const rank = (m: CatalogueEntry) => loras?.loras.find((l) => l.id === m.lora)?.rank ?? null;
+  const fitted = fits.filter((f) => f.config_id);
+  /** Why turning a mode on would stale a fit, or null. */
+  const staling = (m: CatalogueEntry): string | null => {
+    if (!m.lora || !fitted.length) return null;
+    const r = rank(m);
+    for (const f of fitted) {
+      if (f.lora_rank == null) return `${f.slot} was fitted without LoRA`;
+      if (r == null) return "its adapter's rank is not known yet";
+      if (bucket(loras!.ranks, r) > f.lora_rank) return `${f.slot} was fitted for rank ${f.lora_rank}; it needs ${bucket(loras!.ranks, r)}`;
+    }
+    return null;
+  };
+  const toggle = (m: CatalogueEntry, want: boolean) => {
+    const next = want ? [...on, m.id] : [...on].filter((x) => x !== m.id);
+    api.patchIntent(intent.id, { modes: next.map((mode) => ({ mode })) })
+      .then(() => { setError(null); onChanged(); }).catch((e) => setError(e.message));
+  };
+  return (
+    <div className="modesedit">
+      <p className="quiet">Modes -- changes here keep its fits; one that would not is offered through edit and a refit.</p>
+      <div className="row">
+        {modes.map((m) => {
+          const why = on.has(m.id) ? null : staling(m);
+          return (
+            <label key={m.id} className="check" title={why ? `would stale its fit: ${why}` : undefined}>
+              <input type="checkbox" checked={on.has(m.id)} disabled={!!why}
+                     onChange={(e) => toggle(m, e.target.checked)} />
+              {m.name}{m.lora && rank(m) != null ? <span className="quiet"> r{rank(m)}</span> : null}
+            </label>
+          );
+        })}
+      </div>
+      {error && <p className="error">{error}</p>}
     </div>
   );
 }
@@ -90,7 +180,7 @@ function Delete({ intent, onDeleted }: { intent: Intent; onDeleted: () => void }
   );
 }
 
-function Fits({ intent }: { intent: string }) {
+export function Fits({ intent }: { intent: string }) {
   const [fits, setFits] = useState<Fit[] | null>(null);
   const load = useCallback(() => {
     api.fits(intent).then(setFits).catch(() => setFits([]));

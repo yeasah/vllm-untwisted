@@ -177,3 +177,10 @@ p.legend { display: flex; flex-wrap: wrap; gap: 14px; margin: 2px 0; font-size: 
 .pointer .pointerlabel { position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); font-size: 11px;
   color: var(--muted); white-space: nowrap; display: none; }
 .pointer.on .pointerlabel, .pointer:hover .pointerlabel, .pointer:focus .pointerlabel { display: block; }
+.ops { display: inline-flex; gap: 8px; align-items: center; }
+.ops a { font-size: 13px; }
+ol.attempts { margin: 4px 0; padding-left: 22px; font-size: 13px; }
+ol.attempts li.fits { color: var(--ok); }
+ol.attempts li.short, ol.attempts li.failed { color: var(--muted); }
+.modesedit { border-top: 1px solid var(--line); margin-top: 6px; padding-top: 4px; }
+.fitview { display: grid; gap: 14px; }

@@ -516,3 +516,46 @@ describe("guide, another model", () => {
     await waitFor(() => expect(screen.queryByText("vision", { selector: "label" })).toBeNull());
   });
 });
+
+describe("guide, keeping and editing", () => {
+  it("starts afresh once an intent is created", async () => {
+    const { created } = setup();
+    await surveyed();
+    fireEvent.change(screen.getByPlaceholderText("e.g. coder"), { target: { value: "coder" } });
+    fireEvent.click(screen.getByText("Create intent"));
+    await waitFor(() => expect(created.length).toBe(1));
+    expect(await screen.findByText(/Created coder/)).toBeTruthy();
+    expect((screen.getByPlaceholderText("e.g. coder") as HTMLInputElement).value).toBe("");
+    expect(JSON.parse(sessionStorage.getItem("untwisted.guide")!).model).toBe("");
+  });
+
+  it("opens an intent as it stands, and saves over it", async () => {
+    const { draftOf } = await import("./Guide");
+    const intent = { id: "int_c", name: "Coder", handle: "coder", model: "Org/M", modes: [{ id: "mode_x" }],
+      requirements: { quant: "EXL3", revision: "4.0bpw", at_least: { context: 65536, sequences: 2, kv_reserve: 1, loras: 1 },
+        at_most: { slowdown: 0.2 }, exclude: {}, prefer: ["quality"], features: { tools: true, reasoning: false, vision: false },
+        offload: { gib: 0, families: [] }, select: { by: "bits", family: "exl3", min_bits: 4 } } };
+    const d = draftOf(intent);
+    expect([d.editing, d.model, d.quantMode, d.minBits, d.rule.family, d.bounds.at_least.context, d.modes])
+      .toEqual(["int_c", "Org/M", "bits", 4, "exl3", 65536, ["mode_x"]]);
+    setup();
+    const patched: Record<string, unknown>[] = [];
+    const previous = globalThis.fetch;
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (path === "/api/intents/int_c" && init?.method === "PATCH") {
+        patched.push(JSON.parse(String(init.body)));
+        return new Response(JSON.stringify({ id: "int_c", handle: "coder", name: "Coder" }));
+      }
+      return previous(path, init);
+    });
+    render(<Guide />);
+    act(() => { window.dispatchEvent(new CustomEvent("untwisted:edit-intent", { detail: intent })); });
+    expect(await screen.findByText(/Editing Coder/)).toBeTruthy();
+    fireEvent.click(screen.getByText("Save changes"));            // no survey needed to save an edit
+    await waitFor(() => expect(patched.length).toBe(1));
+    expect(patched[0]).toMatchObject({ handle: "coder", modes: [{ mode: "mode_x" }],
+      requirements: { select: { by: "bits", min_bits: 4 }, at_least: { context: 65536 } } });
+    expect(await screen.findByText(/Saved coder/)).toBeTruthy();
+    expect(screen.queryByText(/Editing Coder/)).toBeNull();
+  });
+});

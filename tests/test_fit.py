@@ -1167,3 +1167,16 @@ async def test_a_rule_whose_smallest_quant_cannot_fit_skips_the_slot(choosing):
     [tiny] = [e.data for e in events if e.type == "fit.slot"]
     assert tiny["outcome"] == "unrenderable" and "(EXL3@4.0bpw)" in tiny["detail"]
     assert not [e for e in events if e.type == "fit.attempt"]
+
+
+async def test_a_fit_in_progress_or_done_can_be_read_back_whole(box):
+    """A page opened part way through a fit -- or reloaded -- starts from what happened."""
+    c, store, app = box
+    assert (await c.get("/api/fit")).json() is None
+    await run_fit(c, app, slot="card0")
+    log = (await c.get("/api/fit")).json()
+    assert (log["name"], log["state"]) == ("Coder", "done")
+    types = [e["type"] for e in log["events"]]
+    assert types[0] == "fit.started" and types[-1] == "fit.done" and "fit.attempt" in types
+    [f] = (await c.get("/api/intents/Coder/fits")).json()
+    assert "lora_rank" in f and "max_loras" in f

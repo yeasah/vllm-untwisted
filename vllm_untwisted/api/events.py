@@ -41,6 +41,9 @@ class EventBus:
         self._queues: set[asyncio.Queue[Event]] = set()
         self.dropped = 0
         self.closed = False
+        #: Called with every event as it is published, synchronously: what keeps a record
+        #: of some of them for a client that arrives part way (the fit's, `GET /api/fit`).
+        self.taps: list = []
 
     def close(self) -> None:
         """End every stream, now and for any subscriber that arrives later.
@@ -60,6 +63,9 @@ class EventBus:
         """Synchronous on purpose: it is called from the supervisor's log pump, which is
         not the place to await a slow consumer."""
         event = Event(type, data)
+        for tap in self.taps:
+            with contextlib.suppress(Exception):
+                tap(event)
         for queue in self._queues:
             try:
                 queue.put_nowait(event)

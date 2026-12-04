@@ -44,6 +44,9 @@ export interface Fit {
   attempts: Record<string, unknown>[];
   points: Point[];
   compromises: Compromise[];
+  /** What it was measured with, which a change of modes is judged against. */
+  lora_rank?: number | null;
+  max_loras?: number | null;
 }
 
 export class ApiError extends Error {
@@ -339,6 +342,10 @@ export const api = {
   download: (repo: string, revision: string) =>
     call<{ key: string; state: string; bytes: number; total: number | null }>(
       "POST", "/api/downloads", { repo, revision }),
+  currentFit: () => call<{ intent: string; name: string; state: string;
+                           events: { type: string; data: Record<string, unknown> }[] } | null>("GET", "/api/fit"),
+  patchIntent: (id: string, body: Record<string, unknown>) =>
+    call<Intent>("PATCH", `/api/intents/${encodeURIComponent(id)}`, body),
   cancelFit: () => call<{ cancelled: boolean }>("POST", "/api/fit/cancel"),
   createIntent: (body: { name: string; handle: string; model: string; requirements: Requirements;
                          modes?: { mode: string }[] }) =>
