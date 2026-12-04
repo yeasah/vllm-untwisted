@@ -117,3 +117,69 @@ describe("an intent's quant, as it is chosen", () => {
       .toBe("EXL3 (1 quant line) at any bit rate");
   });
 });
+
+describe("slots", () => {
+  const device = (uuid: string, index: number, extra = {}) => ({
+    uuid, name: "RTX 5060 Ti", total_gib: 15.93, capacity_gib: null, present: true, index,
+    watch: { total_gib: 15.93, used_gib: 0.41, free_gib: 15.52, min_free_gib: 12.0, max_free_gib: 15.52,
+             unexpected_gib: 0.41, max_unexpected_gib: 3.5, since: 1764800000, samples: 40 }, ...extra });
+
+  it("says what overcommitting does here, shows each card, and makes a slot of a share", async () => {
+    const { Slots } = await import("./Slots");
+    serve("/api/devices", { wsl: true, devices: [device("GPU-a", 0), device("GPU-b", 1)] });
+    serve("/api/slots", [{ id: "slot_h", name: "half", gpus: [0], vram_gib: 7.96, description: null,
+                           devices: ["GPU-a"], share: 0.5, unusable: null, engines: 1 }]);
+    const sent: { path: string; body: unknown; method?: string }[] = [];
+    const previous = globalThis.fetch;
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (init?.method && init.method !== "GET") {
+        sent.push({ path, method: init.method, body: init.body ? JSON.parse(String(init.body)) : null });
+        return new Response(JSON.stringify({}), { status: 200 });
+      }
+      return previous(path, init);
+    });
+    render(<Slots />);
+    expect(await screen.findByText(/runs under/)).toBeTruthy();
+    expect(screen.getByText(/Windows pages the excess to host RAM/)).toBeTruthy();
+    expect((await screen.findAllByText(/at most 3.5 GiB used/)).length).toBe(2);   // each card
+    expect(screen.getByText(/1 engine running/)).toBeTruthy();
+    // A third of GPU 1.
+    fireEvent.click(screen.getByText(/GPU 1 RTX 5060 Ti/).closest("label")!.querySelector("input")!);
+    fireEvent.click(screen.getByText("1/3").closest("label")!.querySelector("input")!);
+    fireEvent.change(screen.getByPlaceholderText("e.g. half-gpu0"), { target: { value: "third" } });
+    expect(screen.getByText(/room for 3 engines of it at once/)).toBeTruthy();
+    fireEvent.click(screen.getByText("Add slot"));
+    await vi.waitFor(() => expect(sent.some((x) => x.path === "/api/slots")).toBe(true));
+    const made = sent.find((x) => x.path === "/api/slots")!.body as { devices: string[]; share: number };
+    expect(made.devices).toEqual(["GPU-b"]);
+    expect(made.share).toBeCloseTo(1 / 3);
+    // The space for the appliance: all but the most seen used otherwise.
+    fireEvent.click(screen.getAllByText(/all but the most seen used otherwise/)[0]);
+    await vi.waitFor(() => expect(sent.some((x) => x.path === "/api/devices/GPU-a")).toBe(true));
+    expect((sent.find((x) => x.path === "/api/devices/GPU-a")!.body as { capacity_gib: number }).capacity_gib)
+      .toBe(12.4);
+  });
+
+  it("follows each card's memory as it is sampled", async () => {
+    const { Slots } = await import("./Slots");
+    serve("/api/devices", { wsl: false, devices: [device("GPU-a", 0)] });
+    serve("/api/slots", []);
+    render(<Slots />);
+    expect(await screen.findByText(/an engine refuses to start/)).toBeTruthy();
+    act(() => FakeSource.last!.emit("devices.sample", { cards: { "GPU-a": {
+      ...device("GPU-a", 0).watch, used_gib: 9.0, free_gib: 6.9 } } }));
+    expect(await screen.findByText(/Now 9.0 GiB used, 6.9 GiB free/)).toBeTruthy();
+  });
+});
+
+describe("engines, under WSL", () => {
+  it("shows when Windows is paging an engine's VRAM, and when it stops", async () => {
+    serve("/api/engines", [{ ...engine, state: "ready", port: 5000 }]);
+    render(<Engines />);
+    expect(await screen.findByText("ready")).toBeTruthy();
+    act(() => FakeSource.last!.emit("engine.paging", { id: "run_1", paging: "WDDM budget exceeded: ..." }));
+    expect(await screen.findByText(/paged to host RAM/)).toBeTruthy();
+    act(() => FakeSource.last!.emit("engine.paging", { id: "run_1", paging: null }));
+    await vi.waitFor(() => expect(screen.queryByText(/paged to host RAM/)).toBeNull());
+  });
+});

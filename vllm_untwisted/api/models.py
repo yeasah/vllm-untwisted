@@ -117,6 +117,9 @@ class EngineOut(BaseModel):
     idle_seconds: float = 0.0
     #: Started by a fit to be measured: no request reaches it.
     trial: bool = False
+    #: Under WSL: the plugin's line saying Windows is paging its VRAM to host RAM, while it
+    #: is -- slow, not failing.
+    paging: str | None = None
 
 
 class SlotIn(BaseModel):

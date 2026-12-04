@@ -258,6 +258,42 @@ export interface Evaluation {
   why?: string;
 }
 
+/** A card, by UUID: present or not, the space counted as the appliance's, and what its
+ * memory has done since the watch was reset (`GET /api/devices`). */
+export interface Watched {
+  total_gib: number;
+  used_gib: number;
+  free_gib: number;
+  min_free_gib: number | null;
+  max_free_gib: number | null;
+  unexpected_gib: number;
+  max_unexpected_gib: number;
+  since: number;
+  samples: number;
+}
+
+export interface Device {
+  uuid: string;
+  name: string | null;
+  total_gib: number | null;
+  capacity_gib: number | null;
+  present: boolean;
+  index: number | null;
+  watch: Watched | null;
+}
+
+export interface SlotInfo {
+  id: string;
+  name: string;
+  gpus: number[];
+  vram_gib: number;
+  description: string | null;
+  devices: string[];
+  share: number | null;
+  unusable: string | null;
+  engines: number;
+}
+
 export const api = {
   engines: () => call<Engine[]>("GET", "/api/engines"),
   intents: () => call<Intent[]>("GET", "/api/intents"),
@@ -280,6 +316,16 @@ export const api = {
   evaluate: (id: string, body: Bounds & { select?: Select | null; quants?: string[] | null }) =>
     call<Evaluation>("POST", `/api/surveys/${encodeURIComponent(id)}/evaluate`, body),
   evals: (model: string) => call<Evals>("GET", `/api/evals?model=${encodeURIComponent(model)}`),
+  devices: () => call<{ wsl: boolean; devices: Device[] }>("GET", "/api/devices"),
+  setCapacity: (uuid: string, capacity_gib: number | null) =>
+    call<Device>("PATCH", `/api/devices/${encodeURIComponent(uuid)}`, { capacity_gib }),
+  resetWatch: (uuid: string | null) => call<unknown>("POST", "/api/devices/watch/reset", { uuid }),
+  slotList: () => call<SlotInfo[]>("GET", "/api/slots"),
+  addSlot: (body: { name: string; devices: string[]; share: number; description?: string | null }) =>
+    call<SlotInfo>("POST", "/api/slots", body),
+  editSlot: (ref: string, body: { name?: string; devices?: string[]; share?: number; description?: string }) =>
+    call<SlotInfo>("PATCH", `/api/slots/${encodeURIComponent(ref)}`, body),
+  deleteSlot: (ref: string) => call<void>("DELETE", `/api/slots/${encodeURIComponent(ref)}`),
   readme: (repo: string) =>
     call<{ repo: string; text: string }>("GET", `/api/readme?repo=${encodeURIComponent(repo)}`),
   loras: (model: string) => call<Loras>("GET", `/api/loras?model=${encodeURIComponent(model)}`),

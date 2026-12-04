@@ -166,3 +166,51 @@ async def test_slots_are_made_edited_and_removed_over_the_api(api):
     r = await c.patch("/api/slots/half", json={"name": "quarter", "share": 0.25})
     assert (r.json()["name"], r.json()["vram_gib"]) == ("quarter", 3.98)
     assert (await c.delete("/api/slots/quarter")).status_code == 204
+
+
+async def test_an_engine_windows_is_paging_is_said_and_kept_until_it_recovers(api):
+    from types import SimpleNamespace
+    from vllm_untwisted.api.app import _paging
+    c, app, sample = api
+    engine = SimpleNamespace(paging=None)
+    app.state.manager.engines["run_1"] = engine
+    async with app.state.events.subscribe() as queue:
+        _paging(app, "run_1", "(EngineCore pid=7) WARNING [wddm_budget.py:150] WDDM budget "
+                              "exceeded: this process holds 15.20 GiB of VRAM against a budget "
+                              "of 14.80 GiB (+0.40 GiB over). Windows is paging...")
+        assert engine.paging.startswith("WDDM budget exceeded")
+        _paging(app, "run_1", "INFO an ordinary line")
+        assert engine.paging is not None
+        _paging(app, "run_1", "WDDM budget recovered after 12 s (worst +0.40 GiB over): ...")
+        assert engine.paging is None
+        said = []
+        while not queue.empty():
+            e = queue.get_nowait()
+            if e.type == "engine.paging":
+                said.append(e.data["paging"] is not None)
+    assert said == [True, False]
+
+
+def test_an_engine_started_in_a_share_slot_by_name_gets_its_cards(tmp_path):
+    from vllm_untwisted.engine import EngineConfig
+    store, m = manager_with(tmp_path, slots=[lambda s: s.add_share_slot("quarter", ["GPU-bbbb"], 0.25)])
+    store.add(EngineConfig(name="small", options={"model": "m"}))
+    first = m.reserve("small", slot="quarter")
+    m.engines[first.id] = first
+    assert first.slot.gpus == (1,) and first.utilization == pytest.approx((3.98 - 0.6) / 15.93, abs=0.002)
+    # A second in the same slot: it is a template, and the card holds four.
+    second = m.reserve("small", slot="quarter")
+    assert second.slot.gpus == (1,)
+
+
+def test_a_share_is_of_the_card_as_vllm_reads_it_once_a_start_has_said(tmp_path):
+    from types import SimpleNamespace
+    from vllm_untwisted.engine import EngineConfig
+    store, m = manager_with(tmp_path, slots=[lambda s: s.add_share_slot("quarter", ["GPU-bbbb"], 0.25)])
+    [quarter] = m.slots()
+    cfg = EngineConfig(name="c", options={"model": "m"})
+    m._learn_overhead(SimpleNamespace(slot=quarter, free_before={"GPU-bbbb": 15.52}),
+                      {"memory_free_gib": "15.31", "memory_total_gib": "15.52"})
+    util, _ = m._headroom(cfg, quarter)
+    # The budget less the measured 0.21, over vLLM's 15.52: what it multiplies by.
+    assert util * 15.52 == pytest.approx(3.98 - 0.21, abs=0.02)

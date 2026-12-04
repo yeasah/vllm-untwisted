@@ -4,11 +4,13 @@ import { useConnected } from "./api/events";
 import { Engines } from "./views/Engines";
 import { Guide } from "./views/Guide";
 import { Intents } from "./views/Intents";
+import { Slots } from "./views/Slots";
 
 const VIEWS = {
   engines: { title: "Engines", view: Engines },
   intents: { title: "Intents", view: Intents },
   guide: { title: "Guide", view: Guide },
+  slots: { title: "Slots", view: Slots },
 } as const;
 type ViewName = keyof typeof VIEWS;
 

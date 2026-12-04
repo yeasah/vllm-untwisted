@@ -65,7 +65,7 @@ export const EVENT_TYPES = [
   "config.added", "config.deleted", "config.renamed",
   "engine.state", "engine.log", "engine.released", "engine.reclaimed",
   "fit.started", "fit.attempt", "fit.points", "fit.slot", "fit.done", "survey.done",
-  "download.progress", "download.done", "intent.changed", "devices.sample", "slots.changed",
+  "download.progress", "download.done", "intent.changed", "devices.sample", "slots.changed", "engine.paging",
 ] as const;
 
 const stream = new Stream();

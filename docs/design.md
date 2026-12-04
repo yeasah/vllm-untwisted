@@ -289,6 +289,19 @@ From the user, with the slot page in view. What changes, and what the code does 
   plugin's log line for an engine being paged becomes a warning light on the engine page.
 - The rest is mechanical: naming, renaming, editing and deleting slots.
 
+*Built 2026-12-04*, after the user's decisions: headroom is decided at an engine's start, from
+what is free then; a slot stays a share throughout -- of each card's **space**, which the person
+sets per card against what the watch has seen (its total unless they say), so moving a card's
+space moves its slots' budgets and stales their fits; NVML is the interface, polled always.
+Each engine on a partial card is its share less the start overhead measured on that card (from
+vLLM's startup line against the card's free memory just before), over the card's total **as
+vLLM reads it** -- 15.52 GiB on a 5060 Ti, NVML's 15.93 less the driver's reservation, and what
+vLLM multiplies its utilization by. Both are learned at the first start on a card, so that one
+start is sized a little differently from the rest. Measured, two MiniCPM5-2B engines in one
+quarter-card slot: 0.242 each once learned, 6.9 GiB of the card between them against the two
+quarters' 7.96. The engines page shows when, under WSL, the plugin says Windows is paging an
+engine's VRAM.
+
 ### Sleep is an optimization over shutdown, not a premise
 
 vLLM's sleep mode is the obvious way to make a switch cheaper: release the memory,

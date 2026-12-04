@@ -255,6 +255,23 @@ def hurry(app: FastAPI) -> None:
     app.state.manager.kill()
 
 
+#: The plugin's report that Windows has started, kept on, or stopped paging an engine's
+#: VRAM to host RAM (`vllm_exl3_plugin/wddm_budget.py`): WSL only.
+PAGING = re.compile(r"WDDM budget (exceeded|still exceeded|recovered)")
+
+
+def _paging(app: FastAPI, engine_id: str, line: str) -> None:
+    """Keep an engine's paging state from its log, and say when it changes -- a warning
+    light the engines page shows: under WSL, overcommitting slows instead of failing."""
+    m = PAGING.search(line)
+    engine = app.state.manager.engines.get(engine_id)
+    if m is None or engine is None:
+        return
+    text = line[m.start():].strip()
+    engine.paging = None if m[1] == "recovered" else text
+    app.state.events.publish("engine.paging", id=engine_id, paging=engine.paging, line=text)
+
+
 def engine_event(engine: Engine, **extra) -> dict:
     """Everything a client needs about an engine's state, on the event itself. A client
     that has to fetch the details afterwards is polling, and polling is the signal that
@@ -273,6 +290,7 @@ def engine_event(engine: Engine, **extra) -> dict:
         "reclaimed_shm": list(record.reclaimed_shm) if record else [],
         "failure_kind": None if failure is None else str(failure.kind),
         "failure_summary": None if failure is None else failure.summary,
+        "paging": engine.paging,
         **extra,
     }
 
@@ -375,6 +393,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
     # Engine output goes straight onto the stream, with the engine it came from.
     app.state.manager.log_sinks.append(
         lambda eid, line: app.state.events.publish("engine.log", id=eid, line=line))
+    app.state.manager.log_sinks.append(lambda eid, line: _paging(app, eid, line))
 
     api = APIRouter(prefix="/api")
 
@@ -1845,7 +1864,7 @@ def _engine_out(engine: Engine) -> EngineOut:
         failure_kind=event["failure_kind"], failure_summary=event["failure_summary"],
         facts=event["facts"], reclaimed_shm=event["reclaimed_shm"],
         in_flight=engine.in_flight, idle_seconds=round(engine.idle_for(), 1),
-        trial=engine.trial,
+        trial=engine.trial, paging=engine.paging,
     )
 
 

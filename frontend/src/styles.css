@@ -152,3 +152,15 @@ section.pane[hidden] { display: none; }
 .badges i.refused { color: var(--warn); border-color: var(--warn); }
 table.params { width: auto; border-collapse: collapse; margin: 4px 0 8px; font-variant-numeric: tabular-nums; }
 table.params th { text-align: left; font-weight: 400; color: var(--muted); padding: 1px 12px 1px 0; }
+.paging { color: var(--warn); font-weight: 600; cursor: help; }
+.slots { display: grid; gap: 14px; }
+.device h2 { cursor: default; }
+.vram { position: relative; height: 14px; background: var(--line); border-radius: 4px; overflow: hidden; margin: 6px 0; }
+.vram .used { position: absolute; left: 0; top: 0; bottom: 0; background: var(--accent); opacity: 0.7; }
+.vram .band { position: absolute; top: 0; bottom: 0; background: var(--warn); opacity: 0.35; }
+.vram .space { position: absolute; top: -2px; bottom: -2px; width: 2px; background: var(--fg); }
+.slotrow { border-top: 1px solid var(--line); padding: 4px 0; }
+.slotrow.no { opacity: 0.6; }
+.newslot { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 6px; }
+.newslot h3 { margin: 0 0 4px; font-size: 14px; }
+.newslot input:not([type=checkbox]):not([type=radio]) { width: 90px; }

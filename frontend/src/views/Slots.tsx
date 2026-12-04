@@ -1,0 +1,232 @@
+// The cards and the slots made of them (docs/design.md, "Slots, revisited"). Each card says
+// what it is and what its memory has done since the watch was reset -- least and most free,
+// and the most used that our engines' budgets do not account for -- and how much of it is
+// counted as the appliance's to share out, chosen against that. A slot is a share of that
+// space on one or more like cards, and runs as many engines as the cards hold.
+import { useCallback, useEffect, useState } from "react";
+import { api, type Device, type SlotInfo, type Watched } from "../api/client";
+import { useEvents } from "../api/events";
+
+const gib = (v: number | null | undefined) => (v == null ? "–" : `${v.toFixed(1)} GiB`);
+const SHARES = [1, 0.5, 1 / 3, 0.25];
+
+export function Slots() {
+  const [wsl, setWsl] = useState(false);
+  const [devices, setDevices] = useState<Device[]>([]);
+  const [slots, setSlots] = useState<SlotInfo[]>([]);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(() => {
+    api.devices().then((d) => { setWsl(d.wsl); setDevices(d.devices); }).catch((e) => setError(e.message));
+    api.slotList().then(setSlots).catch((e) => setError(e.message));
+  }, []);
+  useEffect(load, [load]);
+  useEvents("slots.changed", load);
+  // The watch's samples, live: each card's memory as it moves.
+  useEvents("devices.sample", ({ data }) => {
+    const cards = data.cards as Record<string, Watched>;
+    setDevices((ds) => ds.map((d) => (cards[d.uuid] ? { ...d, watch: cards[d.uuid] } : d)));
+  });
+  useEvents("engine.state", () => api.slotList().then(setSlots).catch(() => {}));
+
+  const present = devices.filter((d) => d.present);
+  const name = (uuid: string) => {
+    const d = devices.find((x) => x.uuid === uuid);
+    return d ? `${d.index != null ? `GPU ${d.index}` : "absent"} ${d.name ?? ""}`.trim() : uuid.slice(0, 12);
+  };
+
+  return (
+    <div className="slots">
+      {error && <p className="error">{error}</p>}
+      <section className="card">
+        <h2>What overcommitting a card does here</h2>
+        {wsl ? (
+          <p>
+            This box runs under <b>WSL</b>. When engines together ask for more of a card than it has,
+            Windows pages the excess to host RAM instead of failing: everything keeps running, but slower --
+            possibly much slower, and without saying so unless something watches. The plugin logs when an
+            engine is being paged, and the Engines page shows it.
+          </p>
+        ) : (
+          <p>
+            When engines together ask for more of a card than it has, something fails: an engine refuses to
+            start, or runs out of memory later. Plain, and dangerous.
+          </p>
+        )}
+        <p className="quiet">
+          On a card only the appliance uses, slots are made safe for you: each engine is sized to its share,
+          less what starting it costs. On a card something else uses -- a desktop, another program -- the
+          appliance cannot know what that will want; set the card's space from what it has been seen to do.
+        </p>
+      </section>
+
+      {devices.map((d) => <Card key={d.uuid} device={d} onChange={load} />)}
+
+      <section className="card">
+        <h2>Slots</h2>
+        <p className="quiet">
+          A slot is a share of some cards' space: an engine runs in it as many times over as the cards hold
+          -- a quarter of a card is four engines' worth. Every engine of a slot is the same size, so what is
+          fitted to it holds for each.
+        </p>
+        {slots.length === 0 && <p className="quiet">None yet: engines run on the whole box.</p>}
+        {slots.map((s) => <SlotRow key={s.id} slot={s} name={name} onChange={load} />)}
+        <NewSlot devices={present} onMade={load} />
+      </section>
+    </div>
+  );
+}
+
+/** One card: what it is, what its memory has done, and the space counted as ours. */
+function Card({ device: d, onChange }: { device: Device; onChange: () => void }) {
+  const total = d.total_gib ?? d.watch?.total_gib ?? 0;
+  const [space, setSpace] = useState<string>("");
+  useEffect(() => setSpace(d.capacity_gib == null ? "" : String(d.capacity_gib)), [d.capacity_gib]);
+  const w = d.watch;
+  const set = (v: number | null) => api.setCapacity(d.uuid, v).then(onChange);
+  const pct = (v: number) => `${Math.max(0, Math.min(100, (v / total) * 100))}%`;
+  return (
+    <section className="card device">
+      <h2>
+        {d.present ? `GPU ${d.index}` : "Not present"} · {d.name ?? "a GPU"}
+        <span className="quiet"> {gib(total)} · {d.uuid}</span>
+      </h2>
+      {w && total > 0 && (
+        <>
+          <div className="vram" title="used now; the band is the free memory seen, least to most">
+            <div className="used" style={{ width: pct(w.used_gib) }} />
+            {w.min_free_gib != null && w.max_free_gib != null && (
+              <div className="band" style={{ left: pct(total - w.max_free_gib), width: pct(w.max_free_gib - w.min_free_gib) }} />
+            )}
+            {d.capacity_gib != null && <div className="space" style={{ left: pct(d.capacity_gib) }} />}
+          </div>
+          <p className="quiet">
+            Now {gib(w.used_gib)} used, {gib(w.free_gib)} free. Since {new Date(w.since * 1000).toLocaleString()}:
+            free between {gib(w.min_free_gib)} and {gib(w.max_free_gib)}; at most {gib(w.max_unexpected_gib)} used
+            beyond what the appliance's engines are budgeted -- the driver's own, other programs, or an engine
+            over its budget.
+            <button className="add" onClick={() => api.resetWatch(d.uuid).then(onChange)}>reset</button>
+          </p>
+        </>
+      )}
+      <div className="row">
+        <label>Space for the appliance (GiB)
+          <input value={space} placeholder={`all ${total.toFixed(1)}`} onChange={(e) => setSpace(e.target.value)}
+                 onBlur={() => { const v = space.trim() === "" ? null : Number(space);
+                                 if (v === null || (Number.isFinite(v) && v > 0 && v <= total)) set(v); }} />
+          <span className="hint">
+            what its slots are shares of. All of it on a card nothing else uses; on a shared one, what can
+            be counted on -- the least it has had free is the cautious choice.
+          </span>
+        </label>
+        {w && w.max_unexpected_gib > 0 && (
+          <button onClick={() => set(Math.floor((total - w.max_unexpected_gib) * 10) / 10)}
+                  title="the card, less the most anything but the appliance's engines has held since the reset">
+            all but the most seen used otherwise ({gib(total - w.max_unexpected_gib)})</button>
+        )}
+        {d.capacity_gib != null && <button onClick={() => set(null)}>all of it</button>}
+      </div>
+    </section>
+  );
+}
+
+function SlotRow({ slot: s, name, onChange }: { slot: SlotInfo; name: (u: string) => string; onChange: () => void }) {
+  const [editing, setEditing] = useState(false);
+  const [title, setTitle] = useState(s.name);
+  const [share, setShare] = useState(String(Math.round((s.share ?? 1) * 1000) / 10));
+  const [error, setError] = useState<string | null>(null);
+  const save = async () => {
+    setError(null);
+    try {
+      await api.editSlot(s.id, { name: title !== s.name ? title : undefined,
+                                 share: Number(share) / 100 !== s.share ? Number(share) / 100 : undefined });
+      setEditing(false);
+      onChange();
+    } catch (e) { setError((e as Error).message); }
+  };
+  return (
+    <div className={`slotrow ${s.unusable ? "no" : ""}`}>
+      {editing ? (
+        <div className="row">
+          <label>Name<input value={title} onChange={(e) => setTitle(e.target.value)} /></label>
+          <label>Share of each card (%)<input value={share} onChange={(e) => setShare(e.target.value)} /></label>
+          <button onClick={save}>save</button>
+          <button className="add" onClick={() => setEditing(false)}>cancel</button>
+        </div>
+      ) : (
+        <p>
+          <b>{s.name}</b> · {s.share != null ? `${Math.round(s.share * 1000) / 10}% of ` : ""}
+          {s.devices.length ? s.devices.map(name).join(" + ") : s.gpus.map((g) => `GPU ${g}`).join(" + ")}
+          {!s.unusable && ` · ${gib(s.vram_gib)} on each`}
+          {s.engines > 0 && ` · ${s.engines} engine${s.engines > 1 ? "s" : ""} running`}
+          {s.unusable && <span className="warn"> · unusable: {s.unusable}</span>}
+          {" "}<button className="add" onClick={() => setEditing(true)}>edit</button>
+          <button className="add" disabled={s.engines > 0} title={s.engines ? "stop its engines first" : "remove it"}
+                  onClick={() => api.deleteSlot(s.id).then(onChange).catch((e) => setError(e.message))}>delete</button>
+        </p>
+      )}
+      {s.description && <p className="quiet">{s.description}</p>}
+      {error && <p className="error">{error}</p>}
+    </div>
+  );
+}
+
+function NewSlot({ devices, onMade }: { devices: Device[]; onMade: () => void }) {
+  const [chosen, setChosen] = useState<string[]>([]);
+  const [share, setShare] = useState(1);
+  const [title, setTitle] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const cards = devices.filter((d) => chosen.includes(d.uuid));
+  const space = cards.length ? Math.min(...cards.map((d) => d.capacity_gib ?? d.total_gib ?? 0)) : 0;
+  const sizes = cards.map((d) => d.total_gib ?? 0);
+  const unlike = sizes.length > 1 && Math.max(...sizes) > Math.min(...sizes) * 1.03;
+  const make = async () => {
+    setError(null);
+    try {
+      await api.addSlot({ name: title.trim(), devices: chosen, share });
+      setChosen([]); setTitle(""); setShare(1);
+      onMade();
+    } catch (e) { setError((e as Error).message); }
+  };
+  return (
+    <div className="newslot">
+      <h3>Add a slot</h3>
+      <div className="row">
+        <span className="quiet">Cards:</span>
+        {devices.map((d) => (
+          <label key={d.uuid} className="check">
+            <input type="checkbox" checked={chosen.includes(d.uuid)}
+                   onChange={(e) => setChosen(e.target.checked ? [...chosen, d.uuid] : chosen.filter((x) => x !== d.uuid))} />
+            GPU {d.index} {d.name} ({gib(d.capacity_gib ?? d.total_gib)})
+          </label>
+        ))}
+      </div>
+      {unlike && <p className="warn">A slot's cards must be alike in size.</p>}
+      <div className="row">
+        <span className="quiet">Share of each:</span>
+        {SHARES.map((v) => (
+          <label key={v} className="check">
+            <input type="radio" name="share" checked={Math.abs(share - v) < 1e-6} onChange={() => setShare(v)} />
+            {v === 1 ? "all" : `1/${Math.round(1 / v)}`}
+          </label>
+        ))}
+        <label>or %
+          <input value={Math.round(share * 1000) / 10} onChange={(e) => {
+            const v = Number(e.target.value) / 100;
+            if (Number.isFinite(v) && v > 0 && v <= 1) setShare(v);
+          }} />
+        </label>
+        <label>Name<input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="e.g. half-gpu0" /></label>
+        <button disabled={!chosen.length || !title.trim() || unlike} onClick={make}>Add slot</button>
+      </div>
+      {cards.length > 0 && (
+        <p className="quiet">
+          {gib(share * space)} on {cards.length > 1 ? `each of ${cards.length} cards (tensor parallel)` : "the card"}:
+          room for {Math.floor(1 / share + 1e-6)} engine{Math.floor(1 / share + 1e-6) > 1 ? "s" : ""} of it at once,
+          each a little smaller than its share for what starting it costs.
+        </p>
+      )}
+      {error && <p className="error">{error}</p>}
+    </div>
+  );
+}

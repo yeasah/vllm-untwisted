@@ -24,6 +24,14 @@ export function Engines() {
     });
   });
 
+  // Under WSL: Windows paging an engine's VRAM to host RAM -- slow, not failing.
+  useEvents("engine.paging", ({ data }) => {
+    const id = data.id as string;
+    setEngines((prev) => (prev.has(id)
+      ? new Map(prev).set(id, { ...prev.get(id)!, paging: (data.paging as string | null) ?? null })
+      : prev));
+  });
+
   const stop = (id: string) => {
     // Said at once, before the manager's own `stopping` event arrives.
     setEngines((prev) => new Map(prev).set(id, { ...prev.get(id)!, state: "stopping" }));
@@ -44,7 +52,8 @@ export function Engines() {
             <td className="mono">{e.id}</td>
             <td>{e.intent ?? e.config}{e.trial ? <span className="tag">fit trial</span> : null}</td>
             <td>{e.slot}</td>
-            <td><span className={`state ${e.state}`}>{e.state}</span></td>
+            <td><span className={`state ${e.state}`}>{e.state}</span>
+              {e.paging && <span className="paging" title={e.paging}> ⚠ paged to host RAM</span>}</td>
             <td className="mono">{e.port ?? "–"}</td>
             <td>{e.startup_seconds ? `${e.startup_seconds.toFixed(0)}s` : "–"}</td>
             <td>{e.in_flight ?? 0}</td>

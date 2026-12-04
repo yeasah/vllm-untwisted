@@ -138,11 +138,19 @@ export interface paths {
         get: operations["get_slot_api_slots__ref__get"];
         put?: never;
         post?: never;
-        /** Delete Slot */
+        /**
+         * Delete Slot
+         * @description Not while an engine runs in it: stopping that is a separate decision.
+         */
         delete: operations["delete_slot_api_slots__ref__delete"];
         options?: never;
         head?: never;
-        patch?: never;
+        /**
+         * Patch Slot
+         * @description Rename a slot, describe it, or change what it is a share of. A new share is a
+         *     new budget: what was fitted to the old one is stale, and refitted.
+         */
+        patch: operations["patch_slot_api_slots__ref__patch"];
         trace?: never;
     };
     "/api/intents": {
@@ -446,6 +454,70 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/readme": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Model Readme
+         * @description A repo's model card, as markdown -- the hub caches it, so a second read is local.
+         */
+        get: operations["model_readme_api_readme_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/loras": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Model Loras
+         * @description A base model's catalogue LoRAs, each with its rank read ahead from its config --
+         *     a small file, fetched alone -- and whether its weights are downloaded; and what LoRA
+         *     costs in VRAM for it, per adapter slot (`max_loras`) per unit of `max_lora_rank`,
+         *     estimated from the model's config (`adapters.buffer_elements`).
+         */
+        get: operations["model_loras_api_loras_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/quants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Model Quants
+         * @description A base model's quants: each one's revisions, bit rate and download, and family --
+         *     what a rule chooses among, and what narrowing it can name.
+         */
+        get: operations["model_quants_api_quants_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/quants/select": {
         parameters: {
             query?: never;
@@ -604,6 +676,73 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/devices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Devices
+         * @description Every card ever seen, by UUID: what it is, whether it is here now and where, the
+         *     space the appliance counts as its own to share out, and what its memory has done
+         *     since the watch was last reset -- least and most free, and the most used that our
+         *     engines' budgets do not account for. With whether this is WSL, which decides what
+         *     overcommitting a card does.
+         */
+        get: operations["list_devices_api_devices_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/devices/{uuid}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Patch Device
+         * @description Set how much of a card the appliance counts as its own to share out: all of it
+         *     on a dedicated card, less on one something else uses -- chosen against what its
+         *     memory has been seen to do. Slots are shares of it, so their budgets move with it.
+         */
+        patch: operations["patch_device_api_devices__uuid__patch"];
+        trace?: never;
+    };
+    "/api/devices/watch/reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reset Watch
+         * @description Start the memory history over -- one card's or every card's -- from what each
+         *     holds now.
+         */
+        post: operations["reset_watch_api_devices_watch_reset_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/box": {
         parameters: {
             query?: never;
@@ -686,6 +825,11 @@ export interface components {
              * @default 1
              */
             kv_reserve: number;
+            /**
+             * Loras
+             * @default 1
+             */
+            loras: number;
         };
         /** AtMost */
         AtMost: {
@@ -751,6 +895,11 @@ export interface components {
             rendered: string;
             doc: components["schemas"]["ConfigDoc"];
         };
+        /** DevicePatch */
+        DevicePatch: {
+            /** Capacity Gib */
+            capacity_gib: number | null;
+        };
         /** DownloadIn */
         DownloadIn: {
             /** Repo */
@@ -808,6 +957,8 @@ export interface components {
              * @default false
              */
             trial: boolean;
+            /** Paging */
+            paging?: string | null;
         };
         /**
          * EvaluateIn
@@ -1097,14 +1248,22 @@ export interface components {
                 [key: string]: unknown;
             };
         };
-        /** SlotIn */
+        /**
+         * SlotIn
+         * @description A slot: a share of some like cards, named by UUID (`devices`, `share`) -- or, as
+         *     before slots named cards, by index and GiB a card (`gpus`, `vram_gib`).
+         */
         SlotIn: {
             /** Name */
             name: string;
+            /** Devices */
+            devices?: string[] | null;
+            /** Share */
+            share?: number | null;
             /** Gpus */
-            gpus: number[];
+            gpus?: number[] | null;
             /** Vram Gib */
-            vram_gib: number;
+            vram_gib?: number | null;
             /** Description */
             description?: string | null;
         };
@@ -1120,6 +1279,31 @@ export interface components {
             vram_gib: number;
             /** Description */
             description: string | null;
+            /**
+             * Devices
+             * @default []
+             */
+            devices: string[];
+            /** Share */
+            share?: number | null;
+            /** Unusable */
+            unusable?: string | null;
+            /**
+             * Engines
+             * @default 0
+             */
+            engines: number;
+        };
+        /** SlotPatch */
+        SlotPatch: {
+            /** Name */
+            name?: string | null;
+            /** Devices */
+            devices?: string[] | null;
+            /** Share */
+            share?: number | null;
+            /** Description */
+            description?: string | null;
         };
         /** StartIn */
         StartIn: {
@@ -1141,6 +1325,8 @@ export interface components {
             requirements: components["schemas"]["RequirementsIn"];
             /** Slot */
             slot?: string | null;
+            /** Modes */
+            modes?: string[];
         };
         /** ValidationError */
         ValidationError: {
@@ -1154,6 +1340,11 @@ export interface components {
             input?: unknown;
             /** Context */
             ctx?: Record<string, never>;
+        };
+        /** WatchResetIn */
+        WatchResetIn: {
+            /** Uuid */
+            uuid?: string | null;
         };
     };
     responses: never;
@@ -1534,6 +1725,41 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    patch_slot_api_slots__ref__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ref: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SlotPatch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SlotOut"];
+                };
             };
             /** @description Validation Error */
             422: {
@@ -2137,6 +2363,106 @@ export interface operations {
             };
         };
     };
+    model_readme_api_readme_get: {
+        parameters: {
+            query: {
+                repo: string;
+                revision?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    model_loras_api_loras_get: {
+        parameters: {
+            query: {
+                model: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    model_quants_api_quants_get: {
+        parameters: {
+            query: {
+                model: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    }[];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     select_quants_api_quants_select_post: {
         parameters: {
             query?: never;
@@ -2436,6 +2762,100 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EngineOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_devices_api_devices_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    patch_device_api_devices__uuid__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                uuid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DevicePatch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reset_watch_api_devices_watch_reset_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WatchResetIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
                 };
             };
             /** @description Validation Error */

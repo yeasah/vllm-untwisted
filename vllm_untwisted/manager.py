@@ -105,6 +105,9 @@ class Engine:
     #: what they had free then, by UUID -- None and empty where the slot sets neither.
     utilization: float | None = None
     free_before: dict[str, float] = field(default_factory=dict)
+    #: Under WSL, the plugin's last word on whether Windows is paging this engine's VRAM
+    #: to host RAM -- the line itself -- or None if it has said nothing. Slow, not failing.
+    paging: str | None = None
     #: The text of each template its modes enforce, by catalogue entry: read at its pinned
     #: revision when the engine started, and fixed for the engine's life.
     templates: dict[str, str] = field(default_factory=dict)
@@ -299,6 +302,10 @@ class Manager:
             chosen = self.store.get_slot(slot)
             if chosen is None:
                 raise KeyError(f"no slot {slot!r}")
+            # As the cards present make it: its indices and budget, or why it cannot run.
+            chosen = self.resolve(chosen)
+            if chosen.unusable:
+                raise NoRoom(f"slot {chosen.name!r} cannot be used now: {chosen.unusable}")
             opts = [p for p in opts if p[0].slot.id == chosen.id]
             if not opts:
                 raise NoRoom(f"{intent.name!r} has no fit for slot {chosen.name!r}")
@@ -392,6 +399,10 @@ class Manager:
             chosen = self.store.get_slot(slot)
             if chosen is None:
                 raise KeyError(f"no slot {slot!r}")
+            # As the cards present make it: its indices and budget, or why it cannot run.
+            chosen = self.resolve(chosen)
+            if chosen.unusable:
+                raise NoRoom(f"slot {chosen.name!r} cannot be used now: {chosen.unusable}")
             why = placement.fits(placement.need(entry.config), chosen, self.gpus)
             if why is not None:
                 raise NoRoom(why)
@@ -425,14 +436,15 @@ class Manager:
         if config.option("gpu_memory_utilization") is not None or slot.share is None:
             return None, {}
         overhead = self.overhead_gib(slot)
-        util = placement.utilization_for(slot, self.gpus, self.slots(), overhead)
+        cards = self._as_vllm_sees()
+        util = placement.utilization_for(slot, cards, self.slots(), overhead)
         if util is None or self.free_now is None:
             return util, {}
         try:
             free = self.free_now()
         except Exception:
             return util, {}
-        cards = [g for g in self.gpus if g.index in slot.gpus and g.uuid in free]
+        cards = [g for g in cards if g.index in slot.gpus and g.uuid in free]
         short = max((util * g.total_gib - (free[g.uuid] - overhead) for g in cards),
                     default=0.0)
         if short > 0:
@@ -446,6 +458,16 @@ class Manager:
             util = math.floor((need - short) / card * 1000) / 1000
         return util, {g.uuid: free[g.uuid] for g in cards}
 
+    def _as_vllm_sees(self) -> list[Gpu]:
+        """The cards with the total vLLM reads, where a start has said it: less than NVML's
+        by the driver's reservation (15.52 GiB against 15.93 on a 5060 Ti), and what vLLM
+        multiplies `gpu_memory_utilization` by -- so a share is a share of that."""
+        out = []
+        for g in self.gpus:
+            seen = self.store.observation(f"card:{g.uuid}") if g.uuid else None
+            out.append(replace(g, total_gib=seen["total_gib"]) if seen else g)
+        return out
+
     def _learn_overhead(self, engine: Engine, facts: dict[str, str]) -> None:
         """What this start cost its card beyond its budget: the card's free memory before it
         against vLLM's own account of it once its context existed. Kept per card, the larger
@@ -455,6 +477,10 @@ class Manager:
             after = float(facts["memory_free_gib"])
         except (KeyError, ValueError):
             return
+        total = facts.get("memory_total_gib")
+        for g in self.gpus:
+            if g.uuid and total and g.index in engine.slot.gpus:
+                self.store.observe(f"card:{g.uuid}", {"total_gib": float(total)})
         for uuid, before in engine.free_before.items():
             cost = round(max(before - after, 0.0), 2)
             known = self.store.observation(f"overhead:{uuid}")
