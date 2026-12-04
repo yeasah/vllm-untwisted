@@ -324,6 +324,21 @@ naming a failure that matches one; cost terms `decode_cost` applies, calibrated 
 measured T0 per dtype. The facts now written as code in render, facts and the fit are the
 first entries. See [docs/design.md](docs/design.md) ("System knowledge").
 
+**Known serving gaps** (from the user, 2026-12-03) -- catalogue entries that parse but do not
+serve, the first "cannot" entries the format has to hold:
+
+- **LoRA on an EXL3 MoE model** is refused by the plugin: vLLM wraps every expert whatever an
+  adapter targets, and the plugin's expert kernel does not fit vLLM's LoRA interface. Closing
+  it is a large piece of plugin work. Written as code for now (`adapters.EXL3_MOE_REFUSED`,
+  offered to the guide by `/api/loras`); a fit or start is not refused by untwisted itself,
+  only by the plugin at startup.
+- **External draft models** (`spec_models` with a `model`) fail on the target's quantized
+  embeddings -- long-standing, and drafts have not been a priority. Harmless today: nothing
+  renders `spec_models`. Whoever first does must consult this gap rather than offer them.
+
+Both are a selector over quant format and model features with a "refused" assertion, and an
+expiry: the plugin version that closes it.
+
 ## `request-progress` -- Say what a long wait is waiting on
 
 A per-request progress event on the manager's stream -- engine start phase, prefill
