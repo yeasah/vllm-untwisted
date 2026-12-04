@@ -274,9 +274,13 @@ export function Fits({ intent }: { intent: string }) {
 
   if (!fits) return <p className="quiet">Loading fits…</p>;
   if (!fits.length) return <p className="quiet">Never fitted.</p>;
+  // The latest a slot: a slot made again, or the whole box before there were slots, would
+  // otherwise list what an earlier fit found beside what the last one did.
+  const latest = [...new Map([...fits].sort((a, b) => a.fitted_at.localeCompare(b.fitted_at))
+    .map((f) => [f.slot, f])).values()];
   return (
     <>
-      {fits.map((f) => (
+      {latest.map((f) => (
         <div key={f.slot_id ?? f.slot} className="fit">
           <h3>{f.slot}: {f.config ?? "nothing fits"}</h3>
           {f.stale.map((s) => <p key={s} className="warn">stale: {s}</p>)}

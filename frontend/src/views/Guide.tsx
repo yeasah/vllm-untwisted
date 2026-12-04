@@ -874,6 +874,22 @@ export function Guide({ edit = false }: { edit?: boolean }) {
 
       {pane("explore", <>
         <h2>Explore</h2>
+        <p className="quiet">
+          What all of the above can be in a slot. One engine start, measured, and every other setting
+          predicted from it, so you can see whether the intent is achievable, what it would get, and,
+          if it is not, what it would have to give up and where. A fit does the same with more starts,
+          and keeps what holds.
+        </p>
+        {!draft.editing && (
+          <p className="quiet">
+            Sure it will work in a slot?{" "}
+            <Act disabled={!handle || !!handleProblem}
+                 title={handle ? undefined : "give it a handle, below, first"}
+                 run={() => save(true)}>
+              Create it and go straight to fitting</Act>
+            {!handle && <span> (give it a handle below first)</span>}
+          </p>
+        )}
         <div className="row">
           <label>Slot
             <select value={slot} onChange={(e) => update({ slot: e.target.value })}>

@@ -546,3 +546,42 @@ describe("a fit asked for on the way in", () => {
     window.location.hash = "";
   });
 });
+
+describe("what fitting has found, while it is being found again", () => {
+  it("shows the latest fit a slot, dimmed while a fit runs", async () => {
+    const { FitView } = await import("./FitView");
+    window.location.hash = "#/fit/int_1";
+    serve("/api/intents", [{ id: "int_1", name: "Coder", handle: "coder", model: "Org/M", modes: [], runs: [],
+      former_handles: [], requirements: { quant: "EXL3", revision: "4.0bpw", at_least: { context: 32768, sequences: 1 } } }]);
+    serve("/api/slots", []);
+    const fit = (config: string, at: string) => ({ slot: "gpu1", slot_id: "s", tier: 2, config, config_id: "c",
+      fitted_at: at, stale: [], improvable: [], need_tokens: 1, measured: null, attempts: [], points: [], compromises: [] });
+    serve("/api/intents/int_1/fits", [fit("old one", "2026-12-01"), fit("new one", "2026-12-04")]);
+    serve("/api/fit", { intent: "int_1", name: "Coder", state: "running", events: [] });
+    render(<FitView />);
+    expect(await screen.findByText(/gpu1: new one/)).toBeTruthy();
+    expect(screen.queryByText(/gpu1: old one/)).toBeNull();
+    expect(screen.getByText(/A fit is under way/)).toBeTruthy();
+    window.location.hash = "";
+  });
+});
+
+describe("a start, as it was started", () => {
+  it("shows the file and command it was started with", async () => {
+    const { FitView } = await import("./FitView");
+    window.location.hash = "#/fit/int_1";
+    serve("/api/intents", [{ id: "int_1", name: "Coder", handle: "coder", model: "Org/M", modes: [], runs: [],
+      former_handles: [], requirements: { quant: "EXL3", revision: "4.0bpw", at_least: { context: 32768, sequences: 1 } } }]);
+    serve("/api/slots", []);
+    serve("/api/intents/int_1/fits", []);
+    serve("/api/fit", { intent: "int_1", name: "Coder", state: "done", events: [
+      { type: "fit.attempt", data: { intent: "int_1", slot: "gpu1", n: 1, kv_cache_dtype: "fp8", outcome: "short",
+        detail: "refused", log: [], config_yaml: "# env: CUDA_VISIBLE_DEVICES=1\\nmodel: org/m\\n",
+        command: "vllm serve --config config.yaml --host 127.0.0.1 --port 8000" } }] });
+    render(<FitView />);
+    fireEvent.click(await screen.findByText("config"));
+    expect(screen.getByText(/CUDA_VISIBLE_DEVICES=1/)).toBeTruthy();
+    expect(screen.getByText(/vllm serve --config config.yaml/)).toBeTruthy();
+    window.location.hash = "";
+  });
+});

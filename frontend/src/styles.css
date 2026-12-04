@@ -218,3 +218,6 @@ pre.enginelog { max-height: 420px; overflow: auto; font-size: 12px; background: 
 .engineview h3 { margin: 0 0 6px; }
 .activity { display: inline-flex; gap: 6px; align-items: center; margin-left: auto; margin-right: 12px; font-size: 13px; }
 .activity + .live { margin-left: 0; }
+h3.inline { display: inline; font-size: 14px; }
+.runsas pre { margin: 2px 0 8px; }
+.runsas p { margin: 4px 0 0; }

@@ -1257,3 +1257,13 @@ async def test_an_engine_whose_start_is_cancelled_is_said_to_stop(box, monkeypat
             if e.type == "engine.state":
                 states[e.data["id"]] = e.data["state"]
     assert states and all(s in ("stopped", "failed") for s in states.values()), states
+
+
+async def test_each_start_keeps_the_file_and_command_it_was_started_with(box):
+    """To start it again by hand, exactly."""
+    c, store, app = box
+    await run_fit(c, app, slot="card0")
+    [f] = (await c.get("/api/intents/Coder/fits")).json()
+    a = f["attempts"][0]
+    assert "max_model_len: 200000" in a["config_yaml"] and "CUDA_VISIBLE_DEVICES" in a["config_yaml"]
+    assert "--config config.yaml" in a["command"] and "--host 127.0.0.1" in a["command"]

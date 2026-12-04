@@ -2039,6 +2039,8 @@ def _engine_out(engine: Engine, usage: dict | None = None) -> EngineOut:
         facts=event["facts"], reclaimed_shm=event["reclaimed_shm"],
         in_flight=engine.in_flight, idle_seconds=round(engine.idle_for(), 1),
         trial=engine.trial, paging=engine.paging, resources=usage or {},
+        config_yaml=fit.launched_as(engine)[0] if engine.launched else None,
+        command=fit.launched_as(engine)[1] if engine.launched else None,
         launched={k: (engine.launched or engine.entry.config).option(k) for k in (
             "model", "revision", "kv_cache_dtype", "max_model_len", "max_num_seqs",
             "gpu_memory_utilization", "cpu_offload_gb", "max_lora_rank", "max_loras")

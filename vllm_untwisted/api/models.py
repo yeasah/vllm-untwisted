@@ -128,6 +128,9 @@ class EngineOut(BaseModel):
     #: What it was started with, of what says what it is: the model, its revision, its KV
     #: type and context, its sequences, its share of its cards, its host allowance.
     launched: dict = Field(default_factory=dict)
+    #: The file it was started with, as `vllm serve --config` takes it, and the command.
+    config_yaml: str | None = None
+    command: str | None = None
 
 
 class SlotIn(BaseModel):

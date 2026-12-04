@@ -169,8 +169,9 @@ export function FitView() {
         </section>
       )}
 
-      <section className="card">
+      <section className={`card ${mine ? "inert" : ""}`}>
         <h2>What fitting has found</h2>
+        {mine && <p className="note">A fit is under way: this is what the last one found, until it finishes.</p>}
         <Fits key={refresh} intent={id} />
       </section>
     </div>
@@ -205,17 +206,35 @@ function SlotProgress({ slot, events }: { slot: string; events: FitEvent[] }) {
 /** One start of a fit: what it was and how it went -- and, once stopped, its engine's last
  * lines, the only place why it came up short is often said. */
 function AttemptLine({ a }: { a: Record<string, unknown> }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState<"log" | "config" | null>(null);
   const log = (a.log as string[] | undefined) ?? [];
+  const config = a.config_yaml as string | undefined;
+  const flip = (what: "log" | "config") => setOpen(open === what ? null : what);
   return (
     <li className={String(a.outcome)}>
       {a.quant ? `${String(a.quant)} · ` : ""}{kvLabel(String(a.kv_cache_dtype))} KV
       {a.context ? ` at ${k(Number(a.context))}` : ""}: <b>{String(a.outcome)}</b>
       {a.detail ? ` -- ${String(a.detail)}` : ""}
       {log.length > 0 && (
-        <button className="add" onClick={() => setOpen(!open)}>{open ? "hide log" : "log"}</button>
+        <button className="add" onClick={() => flip("log")}>{open === "log" ? "hide log" : "log"}</button>
       )}
-      {open && <pre className="enginelog">{log.join("\n")}</pre>}
+      {config && (
+        <button className="add" onClick={() => flip("config")}>{open === "config" ? "hide config" : "config"}</button>
+      )}
+      {open === "log" && <pre className="enginelog">{log.join("\n")}</pre>}
+      {open === "config" && <RunsAs config={config!} command={String(a.command ?? "")} />}
     </li>
+  );
+}
+
+/** The file an engine was started with, as `vllm serve --config` takes it, and the command:
+ * enough to start it again by hand, exactly -- the environment rides in the header. */
+export function RunsAs({ config, command }: { config: string; command: string }) {
+  return (
+    <div className="runsas">
+      <p className="quiet">config.yaml</p>
+      <pre className="enginelog">{config}</pre>
+      {command && <><p className="quiet">started with</p><pre className="enginelog">{command}</pre></>}
+    </div>
   );
 }

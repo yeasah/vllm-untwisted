@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, type Engine } from "../api/client";
 import { useEvents } from "../api/events";
 import { colourOf, type Usage } from "./Engines";
+import { RunsAs } from "./FitView";
 
 const gib = (v: number) => `${v.toFixed(2)} GiB`;
 const LINES = 2000;
@@ -135,6 +136,15 @@ export function EngineView() {
         )}
         <p className="quiet">Live inference statistics will follow, from the engine's own metrics.</p>
       </section>
+
+      {engine.config_yaml && (
+        <section className="card">
+          <details>
+            <summary><h3 className="inline">What it runs</h3> <span className="quiet">-- its config.yaml and command, to run it by hand</span></summary>
+            <RunsAs config={engine.config_yaml} command={engine.command ?? ""} />
+          </details>
+        </section>
+      )}
 
       <section className="card">
         <div className="cardhead">

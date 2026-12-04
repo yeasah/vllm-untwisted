@@ -580,3 +580,16 @@ describe("create and fit", () => {
     window.location.hash = "";
   });
 });
+
+describe("explore, skipped", () => {
+  it("creates the intent and goes to fitting it without a survey", async () => {
+    const { created } = setup();
+    render(<Guide />);
+    await chooseModel();
+    fireEvent.change(screen.getByPlaceholderText("e.g. coder"), { target: { value: "coder" } });
+    fireEvent.click(screen.getByText("Create it and go straight to fitting"));
+    await waitFor(() => expect(created.length).toBe(1));
+    await waitFor(() => expect(window.location.hash).toBe("#/fit/int_new"));
+    window.location.hash = "";
+  });
+});

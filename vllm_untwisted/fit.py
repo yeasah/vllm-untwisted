@@ -152,6 +152,10 @@ class Attempt:
     #: The last lines its engine wrote, kept as it was stopped: a trial's log goes with it,
     #: and why a start came up short is often only there.
     log: list[str] = field(default_factory=list)
+    #: The file it was started with -- `vllm serve --config` takes it as is, its
+    #: environment in header comments -- and the command: to start it again by hand.
+    config_yaml: str | None = None
+    command: str | None = None
 
     def to_doc(self) -> dict:
         return asdict(self)
@@ -379,6 +383,8 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                     attempt.decode["hit_pct"] = float(hits[-1][1]) if hits else None
         finally:
             attempt.log = list(engine.supervisor.log_tail(TRIAL_LOG_LINES))
+            if engine.launched is not None:
+                attempt.config_yaml, attempt.command = launched_as(engine)
             # Measured, or failed: either way it has done its job. Shielded, so a
             # cancelled fit still stops what it started.
             with contextlib.suppress(Exception):
@@ -638,6 +644,14 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
             if cid != result.config_id:
                 with contextlib.suppress(Exception):
                     store.delete(cid)
+
+
+def launched_as(engine) -> tuple[str, str]:
+    """An engine's configuration file as it was written, and the command that started it --
+    the port its own, the file wherever it is saved."""
+    import shlex
+    port = engine.record.port if engine.record and engine.record.port else 8000
+    return engine.launched.render(), shlex.join(engine.launched.argv(port, "config.yaml"))
 
 
 def smaller_quant(options: dict[str, QuantOption], measured: str, attempts: list[Attempt],
