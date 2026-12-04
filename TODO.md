@@ -352,6 +352,17 @@ serve, the first "cannot" entries the format has to hold:
 Both are a selector over quant format and model features with a "refused" assertion, and an
 expiry: the plugin version that closes it.
 
+**KV dtype is a decode-speed lever at depth** (from the user's benchmarks, 2026-12-04; RTX
+5060 Ti, Qwen3.8-27B 3.50bpw-H5, one request): decode at a 65K prompt, against the short-prompt
+rate, is 92% with nvfp4 KV and 50% with turboquant_4bit_nc -- 28 and 27 t/s short. Turboquant
+holds more (177K against 123K in the same VRAM) at a cost that grows with context. Being looked
+at in the plugin; if it stands, it is a cost term, not a gate: `choose` takes decode speed as
+independent of KV dtype without an expert cache, and with this it is not -- a factor by dtype
+and depth, applied where performance is a priority, weighed against context. Its pair, owed by
+the plugin: nvfp4's long-context quality (RULER and the suite run earlier for turboquant). The
+expected shape: nvfp4 much faster at long prompts, turboquant somewhat better context quality
+in a little less memory -- both mattering more the longer the prompts.
+
 ## `request-progress` -- Say what a long wait is waiting on
 
 A per-request progress event on the manager's stream -- engine start phase, prefill
@@ -445,6 +456,19 @@ a fit (`/render` still takes the intent's quant and revision as stated).
 warm one and never more, so a cold measurement is conservative and a cache-hit one needs
 that 1% spare. The compile state is recorded beside the result.
 See [docs/design.md](docs/design.md) ("Fitting, decomposed", "Warm before measuring").
+
+## `slot-management` -- Slots as templates on named devices, and the cards watched
+
+From the user, 2026-12-04 (docs/design.md, "Slots, revisited"). A slot page that reports each
+GPU's capabilities and what else is using it, and slots that are templates of resource use --
+a share of one or more like cards, bound to the devices themselves -- rather than one engine's
+seat each.
+
+**Candidate approach:** in order -- devices by UUID (detect, store, resolve at launch); a VRAM
+watcher keeping each card's min/max free since a reset, and what of it is ours; slots as a
+share of a set of like cards, placed as many times as the cards hold; the per-engine headroom
+measured from runs' startup lines; then the page, with its WSL/non-WSL account of what
+overcommitting does.
 
 ## `host-resources` -- What the box shares that no slot holds
 

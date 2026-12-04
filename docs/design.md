@@ -251,6 +251,44 @@ What a slot does *not* remove:
   wants to release aggressively; a 1.7B model in an auxiliary slot may never need to.
   Let the intent override.
 
+### Slots, revisited (2026-12-04)
+
+From the user, with the slot page in view. What changes, and what the code does now:
+
+- **A slot is a template, not a seat.** Today a slot holds one engine at a time: placement
+  counts each occupied slot once and never places a slot beside itself, so a "quarter of
+  GPU 1" that should host four engines has to be defined four times. A slot becomes a shape of
+  resource use -- these cards, this share of each -- and placement may instantiate it as many
+  times as the cards hold. The arithmetic is already per card (`placement.coexist` sums
+  budgets on each); what goes is the one-per-slot rule. Fits stay keyed by (intent, slot):
+  every instance has the same budget.
+- **A share of a set of like cards.** 50% of one card and 25% of each of two are different
+  things -- TP=1 at 0.5 against TP=2 at 0.25 -- so a slot is its cards and a fraction of
+  each, not a GiB total. Cards in one slot must be alike (within a small tolerance of total
+  VRAM); the general case would reach into the engine.
+- **Bound to devices, not indices.** Indices move -- a card added, a card in another slot of
+  the PCIe tree, CUDA's ordering against nvidia-smi's. A slot names cards by UUID, resolved to
+  today's indices at launch (CUDA_VISIBLE_DEVICES takes UUIDs); a slot naming a card that is
+  not present is unusable, with the reason, until it is.
+- **Two half-card engines do not fit in one card unaided.** vLLM sizes an engine as a
+  fraction of the card's *total* and refuses to start unless that much is *free* when it
+  starts -- after its own CUDA context exists. A second engine at 0.5 sees the first's half
+  gone and its own context too, and is short. So a shared card needs headroom per engine:
+  its context and the driver's reservation, which every run already reports ("Free memory on
+  device (15.28/15.51 GiB) on startup"). Measured per card from runs, and taken off each
+  shared slot's utilization, not left to whoever defines the slot.
+- **The cards are watched.** A background sampler of each card's used and free memory, and of
+  what of it is ours -- our engines' processes, where the driver says; on WSL, where WDDM does
+  not list processes, our engines' budgets -- keeping each card's minimum and maximum free
+  since the last reset the person asked for. On a dedicated card the system can make a slot
+  safe; on a shared one it cannot, and the person choosing a share needs exactly this to
+  choose one that is safe enough.
+- **What overcommitting does depends on the box.** Not on WSL: out of memory, at start or
+  later -- plain, and dangerous. On WSL: WDDM pages VRAM to host RAM by itself, so nothing
+  fails but everything slows, possibly badly -- insidious. The page says which, and the
+  plugin's log line for an engine being paged becomes a warning light on the engine page.
+- The rest is mechanical: naming, renaming, editing and deleting slots.
+
 ### Sleep is an optimization over shutdown, not a premise
 
 vLLM's sleep mode is the obvious way to make a switch cheaper: release the memory,
