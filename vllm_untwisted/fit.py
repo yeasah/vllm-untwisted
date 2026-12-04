@@ -562,6 +562,13 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                                   f"{cest.slowdown:.0%} slower than resident")
             points = _replace(points, C.measured(top, feasible=why is None, why=why,
                                                  estimate=cest))
+            # What it held -- started, or as vLLM said when it refused -- corrects every
+            # prediction of its KV type, so the next start is not the next step down.
+            held = chosen.tokens if chosen.outcome == FITS else chosen.could_hold
+            if grid.experts is None and held:
+                points = C.recalibrated(points, top, held, reserve=req.kv_reserve,
+                                        floor=req.context, max_context=max_context,
+                                        prefer_context="context" in req.prefer)
             started[top.key] = (chosen, cand.config.name, config, ccid, need)
             top = C.best(points, req.prefer)
             _publish_attempt(publish, intent, slot, chosen, of)

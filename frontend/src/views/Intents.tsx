@@ -13,6 +13,8 @@ interface Requirements {
   at_most: { slowdown: number };
   exclude: Record<string, string[]>;
   prefer: string[];
+  offload?: { gib: number; families: string[] };
+  select?: Record<string, unknown> | null;
 }
 
 const pct = (x: number) => `${Math.round(x * 100)}%`;
@@ -48,9 +50,11 @@ export function Intents() {
             </div>
             {req && (
               <p>
-                {req.quant}@{req.revision} · at least {req.at_least.context.toLocaleString()} context
-                ×{req.at_least.sequences} (KV {req.at_least.kv_reserve}×) · at most{" "}
-                {pct(req.at_most.slowdown)} slower · prefer {req.prefer.join(" › ") || "nothing"}
+                {quantOf(req)} · at least {req.at_least.context.toLocaleString()} context
+                ×{req.at_least.sequences} (KV {req.at_least.kv_reserve}×)
+                {/* A decode ceiling means something only with experts offloaded. */}
+                {req.offload?.families?.includes("experts") && ` · at most ${pct(req.at_most.slowdown)} slower`}
+                {" "}· prefer {req.prefer.join(" › ") || "nothing"}
                 {Object.values(req.exclude).flat().length > 0 &&
                   ` · never ${Object.values(req.exclude).flat().map(kvLabel).join(", ")}`}
               </p>
@@ -110,3 +114,21 @@ function Fits({ intent }: { intent: string }) {
     </>
   );
 }
+
+
+/** The quant an intent serves: one exactly, or the rule that chooses it -- whose quant and
+ * revision are only where it started, and say nothing of what it allows. */
+export function quantOf(req: { quant: string; revision: string; select?: Record<string, unknown> | null }): string {
+  const sel = req.select;
+  if (!sel) return `${req.quant}@${req.revision}`;
+  const family = typeof sel.family === "string" ? sel.family.toUpperCase() : null;
+  const lines = Array.isArray(sel.quants) ? ` (${sel.quants.length} quant line${sel.quants.length > 1 ? "s" : ""})` : "";
+  if (sel.by === "bits") {
+    const floor = Number(sel.min_bits ?? 0);
+    return `${family ?? req.quant}${lines} at ${floor ? `${floor} bpw or more` : "any bit rate"}`;
+  }
+  const limits = Array.isArray(sel.limits) ? sel.limits.length : 0;
+  return `${family}${lines} by quality evals (${sel.use ?? "agentic"}, ranked by ${sel.rank_by ?? "kld"}`
+    + (limits ? `, ${limits} limit${limits > 1 ? "s" : ""}` : "") + ")";
+}
+

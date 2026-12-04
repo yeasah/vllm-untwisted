@@ -281,7 +281,11 @@ def main() -> int:
                  if kv)
     if args.revision in extra:
         auto = int(auto - float(extra[args.revision]) / 3.01 * auto)
-    tokens = int(auto * KV_SCALE.get(args.kv_cache_dtype, 1.0))
+    # FAKE_KV_SCALE=dtype=x,...: a KV dtype that holds other than KV_SCALE says -- as a
+    # real one does when its scales and paging cost more than its bytes an element.
+    scale = {**KV_SCALE, **{d: float(x) for d, x in (kv.split("=") for kv in
+             os.environ.get("FAKE_KV_SCALE", "").split(",") if kv)}}
+    tokens = int(auto * scale.get(args.kv_cache_dtype, 1.0))
     if args.kv_cache_dtype in args.fake_refuse_dtype:
         print(f"(EngineCore pid=1) ERROR NotImplementedError: no attention backend takes "
               f"kv_cache_dtype {args.kv_cache_dtype}", flush=True)

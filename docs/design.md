@@ -1894,6 +1894,14 @@ within its band -- a KLD up to 10% over, a recall figure whose interval reaches 
 the figures are measurements. **A stale eval is kept**, its old scores flagged: quants are
 rarely republished worse, and leaving one out most likely leaves out the winner.
 
+**What a start held corrects what was predicted** (2026-12-04, from use). Without an expert
+cache, a KV type's capacity is predicted from the base's by bytes an element; nvfp4 on
+Qwen3.8-27B held 7% less (61,952 tokens, predicted 66,382). Refused at 64K, the fit marked that
+one point and tried the next step, 63K -- refused again, its confirming starts spent, the base
+kept. Now every start's measurement -- its cache, or the context vLLM says it could hold when it
+refuses -- rescales every prediction of its KV type, every quant's, and the longest context it
+holds (60K, which the steps never offered) is offered where context is preferred.
+
 **A quant is downloaded before it is started** (2026-12-04, from use: a 9B fit on a 16 GiB
 card chose 6.00bpw, not on the box, and its confirming start sat in the slot downloading until
 it timed out at 600 s). A start whose weights are not all there -- every file the weight index

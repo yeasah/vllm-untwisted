@@ -281,3 +281,23 @@ def test_a_quant_without_a_score_is_behind_every_one_with():
            qpoint("unscored", None, "auto")]
     assert C.best(pts, ["quality", "kv_precision"]).quant == "scored"
     assert C.best([qpoint("unscored", None, "auto")], ["quality"]).quant == "unscored"
+
+
+def test_what_a_start_held_corrects_every_prediction_of_its_kv_type():
+    """nvfp4 predicted at 66K tokens held 62K: the next step down, 63K, is short too -- and
+    60K, which the steps never offered, is the longest that holds."""
+    base = C.Base("auto", 16384, 1.0, 26553, quant="q@3.5")
+    pts = C.predict(base, floor=16384, max_context=262144, max_slowdown=0.1,
+                    dtypes=("auto", "nvfp4"), prefer_context=True,
+                    variants=[C.Variant("q@3.5", 3.5)])
+    top = C.best(pts, ["context", "kv_precision"])
+    assert (top.kv_cache_dtype, top.context) == ("nvfp4", 65536)
+    refused = C.measured(top, feasible=False, why="vLLM refused", estimate=None)
+    pts = [refused if p.key == top.key else p for p in pts]
+    pts = C.recalibrated(pts, top, 61952, reserve=1.0, floor=16384, max_context=262144,
+                         prefer_context=True)
+    nvfp4 = {p.context: p for p in pts if p.kv_cache_dtype == "nvfp4"}
+    assert not nvfp4[64512].feasible and nvfp4[64512].kv_tokens == 61952
+    assert C.best(pts, ["context", "kv_precision"]).key == ("q@3.5", "nvfp4", 61440)
+    # Another KV type's predictions are its own.
+    assert {p.kv_tokens for p in pts if p.kv_cache_dtype == "auto"} == {26553}

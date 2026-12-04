@@ -104,3 +104,16 @@ describe("intents, made elsewhere", () => {
     expect(await screen.findByText("writer")).toBeTruthy();
   });
 });
+
+describe("an intent's quant, as it is chosen", () => {
+  it("states a rule, not the quant it started from", async () => {
+    const { quantOf } = await import("./Intents");
+    expect(quantOf({ quant: "EXL3-yeasah", revision: "6.00bpw", select: null })).toBe("EXL3-yeasah@6.00bpw");
+    expect(quantOf({ quant: "EXL3-yeasah", revision: "6.00bpw",
+                     select: { by: "evals", family: "exl3", use: "agentic", rank_by: "kld", limits: [] } }))
+      .toBe("EXL3 by quality evals (agentic, ranked by kld)");
+    expect(quantOf({ quant: "EXL3-yeasah", revision: "6.00bpw",
+                     select: { by: "bits", family: "exl3", min_bits: 0, quants: ["q1"] } }))
+      .toBe("EXL3 (1 quant line) at any bit rate");
+  });
+});

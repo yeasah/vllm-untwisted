@@ -1108,3 +1108,24 @@ async def test_a_download_that_fails_fails_the_attempt_without_an_engine(undownl
     started = len(store.db.execute("SELECT id FROM runs").fetchall()) - runs_before
     assert started == len([s for s in tried(events) if s[0] == "EXL3@4.0bpw"])  # 6.0: none
     assert store.get("Coder @ card0").config.option("revision") == "4.0bpw"
+
+
+async def test_a_refused_start_corrects_the_next_rather_than_trying_the_next_step(box, monkeypatch):
+    """nvfp4 is predicted to hold 250K tokens and holds 230K: refused at the longest step,
+    the next start is at the longest the refusal says holds -- not the next step down."""
+    c, store, app = box
+    monkeypatch.setenv("FAKE_KV_TOKENS", "100000")
+    monkeypatch.setenv("FAKE_KV_SCALE", "nvfp4=2.3")
+    req = store.get_intent("Coder").requirements
+    store.update_intent("Coder", requirements=dataclasses.replace(
+        req, context=100_000, prefer=("context", "kv_precision"),
+        exclude={"kv_cache_dtype": ("turboquant_4bit_nc",)}))
+    events = await run_fit(c, app, slot="card0")
+    starts = [(e.data["kv_cache_dtype"], e.data["context"], e.data["outcome"]) for e in events
+              if e.type == "fit.attempt" and e.data["outcome"] not in ("starting",)]
+    assert starts[0] == ("auto", 100_000, "fits")
+    assert starts[1][:2] == ("nvfp4", 249856) and starts[1][2] == "short"
+    assert starts[2] == ("nvfp4", 229376, "fits")
+    kept = store.get("Coder @ card0")
+    assert (kept.config.option("kv_cache_dtype"), kept.config.option("max_model_len")) == \
+        ("nvfp4", 229376)

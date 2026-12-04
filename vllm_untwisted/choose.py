@@ -456,6 +456,45 @@ def ranked(points: Iterable[Point], prefer: Sequence[str]) -> list[Point]:
     return out
 
 
+def recalibrated(points: list[Point], at: Point, tokens: int, *, reserve: float,
+                 floor: int, max_context: int | None, prefer_context: bool) -> list[Point]:
+    """The points again, now that a start of `at` measured what its KV type holds there:
+    `tokens`, its cache once started, or the context vLLM said it could hold when it refused
+    one. Without an expert cache a KV type's capacity was predicted from the base's by bytes
+    an element -- which the real cache, its scales and its paging, need not keep to (nvfp4 on
+    Qwen3.8-27B: 7% less than predicted, 2026-12-04) -- so every prediction of that type,
+    every quant's, is scaled by what was measured over what was predicted, and judged again.
+    Then the longest context the measurement holds is offered, where context is preferred:
+    a grid of fixed steps would otherwise try the next step down, which can be short too."""
+    if not at.kv_tokens or not tokens:
+        return points
+    factor = tokens / at.kv_tokens
+    out = []
+    for p in points:
+        if p.key == at.key:
+            out.append(replace(p, kv_tokens=tokens))
+            continue
+        judged = p.feasible or (p.why or "").endswith("needed")   # capacity, not a refusal
+        if p.kv_cache_dtype != at.kv_cache_dtype or p.measured or p.kv_tokens is None \
+                or not judged:
+            out.append(p)
+            continue
+        held = int(p.kv_tokens * factor)
+        need = math.ceil(p.context * reserve)
+        ok = need <= held
+        out.append(replace(p, kv_tokens=held, feasible=ok,
+                           why=None if ok else f"{held:,} tokens of KV, {need:,} needed"))
+    if prefer_context:
+        longest = int(tokens / reserve) // 1024 * 1024
+        if max_context:
+            longest = min(longest, max_context)
+        if longest >= floor and not any(p.key == (at.quant, at.kv_cache_dtype, longest)
+                                        for p in out):
+            out.append(replace(at, context=longest, feasible=True, why=None, measured=False,
+                               kv_tokens=tokens))
+    return out
+
+
 def measured(point: Point, *, feasible: bool, why: str | None,
              estimate: D.Estimate | None) -> Point:
     """A point as its own start measured it."""
