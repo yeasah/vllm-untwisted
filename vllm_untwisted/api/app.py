@@ -159,7 +159,9 @@ def watch_once(app: FastAPI, samples) -> None:
     app.state.usage = engine_usage(manager, samples)
     app.state.events.publish("devices.sample", cards={
         uuid: seen.to_doc() for uuid, seen in app.state.watch.cards.items()},
-        engines=app.state.usage, host=host_memory())
+        engines=app.state.usage, host=host_memory(),
+        # Every engine there is: what a view holding one not among them has missed the end of.
+        live=list(manager.engines))
 
 
 def engine_usage(manager: Manager, samples) -> dict[str, dict]:
@@ -351,6 +353,11 @@ async def launch(app: FastAPI, engine: Engine) -> Started | None:
     app.state.events.publish("engine.state", **engine_event(engine, state="starting"))
     try:
         started = await app.state.manager.launch(engine)
+    except asyncio.CancelledError:
+        # A start cancelled part way -- a fit or survey stopped -- is reaped by the manager;
+        # said here, or the last word a client heard of it is "starting", for ever.
+        app.state.events.publish("engine.state", **engine_event(engine, state="stopped"))
+        raise
     except Exception as exc:  # a start that fails to even launch
         app.state.events.publish("engine.state",
                                  **engine_event(engine, state="failed", error=str(exc)))
@@ -995,6 +1002,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
                                   "attempts": [], "error": None}
         task = asyncio.create_task(_survey(stand_in, plan), name=f"survey {model.name}")
         app.state.fitting = task
+        app.state.events.publish("survey.started", id=sid, model=model.name, slot=slot.name)
         return {"id": sid, "slot": slot.name, "model": model.name}
 
     async def _survey(stand_in, plan) -> None:
@@ -1145,6 +1153,22 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
         if survey is None:
             raise HTTPException(404, f"no survey {sid!r} (surveys last as long as the manager)")
         return survey
+
+    @api.get("/activity")
+    def activity() -> dict:
+        """What is fitting or surveying now, if anything -- one at a time -- so every page
+        can say so and offer to stop it: a survey nothing shows is still holding a card."""
+        task = app.state.fitting
+        if task is None or task.done():
+            return {"running": None}
+        log = app.state.fit_log
+        if log and log["state"] == "running":
+            return {"running": {"kind": "fit", "intent": log["intent"], "name": log["name"]}}
+        survey = next((s for s in app.state.surveys.values() if s["state"] == "running"), None)
+        if survey:
+            return {"running": {"kind": "survey", "id": survey["id"], "name": survey["model"],
+                                "slot": survey["slot"]}}
+        return {"running": {"kind": "fit", "name": task.get_name()}}
 
     @api.get("/fit")
     def current_fit() -> dict | None:

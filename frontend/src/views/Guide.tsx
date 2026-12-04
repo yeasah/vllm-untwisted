@@ -26,6 +26,8 @@ const PRIORITY_LABELS: Record<string, string> = {
 };
 const CONTEXTS = [8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576];
 const DRAFT = "untwisted.guide";
+/** An intent the fit page is to start fitting as it opens: "create and fit". */
+export const FIT_NOW = "untwisted.fit-now";
 /** An intent being edited is a draft of its own, apart from the guide's: going to the guide
  * is not going back to an edit, and an edit left part way is still there to return to. */
 const EDIT_DRAFT = "untwisted.edit";
@@ -144,15 +146,21 @@ export function Guide({ edit = false }: { edit?: boolean }) {
   const [sizes, setSizes] = useState<Record<string, FactsSummary>>({});
   const [facts, setFacts] = useState<FactsSummary | null>(null);
 
-  useEffect(() => {
-    api.catalogue().then(setCatalogue).catch((e) => setError(e.message));
+  function loadBox() {
     api.box().then((b) => {
       setBox(b);
       // A slot remembered from before -- another store, one since removed -- is not one to offer.
       const names = b.slots.map((s) => (s.id ? s.name : ""));
       setDraft((d) => ({ ...d, slot: names.includes(d.slot) ? d.slot : names[0] ?? "" }));
     }).catch((e) => setError(e.message));
+  }
+  useEffect(() => {
+    api.catalogue().then(setCatalogue).catch((e) => setError(e.message));
+    loadBox();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  // Slots made, changed or removed while the guide is open -- on the Slots page, say.
+  useEvents("slots.changed", () => loadBox());
 
   const entry = catalogue.find((m) => m.name === model);
   const quants = entry?.entries.quant ?? [];
@@ -510,7 +518,9 @@ export function Guide({ edit = false }: { edit?: boolean }) {
       setSaved({ handle: intent.handle, edited: !!draft.editing });
       reset();
       if (andFit) {
-        await api.fit(intent.id, slot || null);
+        // To the fit's own page, which starts it -- every slot, as a fit from there does --
+        // and says there how it goes, or why it could not.
+        try { sessionStorage.setItem(FIT_NOW, intent.id); } catch { /* the page offers Fit */ }
         window.location.hash = `#/fit/${encodeURIComponent(intent.id)}`;
       } else if (edit) {
         window.location.hash = "#/intents";      // saved: back where the edit began

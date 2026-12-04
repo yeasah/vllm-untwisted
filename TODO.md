@@ -352,6 +352,12 @@ serve, the first "cannot" entries the format has to hold:
 Both are a selector over quant format and model features with a "refused" assertion, and an
 expiry: the plugin version that closes it.
 
+**nvfp4 KV can hold less than fp8** (from use, 2026-12-04: Qwen3.8-27B 6.00bpw across two
+5060 Tis at 256K -- fp8 could hold 195,200 tokens, nvfp4 152,064, 16-bit 124,800). nvfp4 is
+predicted at 0.8 bytes an element against fp8's 1.0, so a fit banking on it chose a quant it
+could not hold. For the plugin to explain; until then, a measurement corrects the prediction
+(`choose.recalibrated`), and a rule's fit tries a smaller quant when one holds nothing.
+
 **KV dtype is a decode-speed lever at depth** (from the user's benchmarks, 2026-12-04; RTX
 5060 Ti, Qwen3.8-27B 3.50bpw-H5, one request): decode at a 65K prompt, against the short-prompt
 rate, is 92% with nvfp4 KV and 50% with turboquant_4bit_nc -- 28 and 27 t/s short. Turboquant

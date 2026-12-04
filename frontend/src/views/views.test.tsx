@@ -487,3 +487,62 @@ describe("an engine's own page", () => {
     window.location.hash = "";
   });
 });
+
+describe("a fit's starts, with their logs", () => {
+  it("opens a start's log where it is listed", async () => {
+    const { FitView } = await import("./FitView");
+    window.location.hash = "#/fit/int_1";
+    serve("/api/intents", [{ id: "int_1", name: "Coder", handle: "coder", model: "Org/M", modes: [], runs: [],
+      former_handles: [], requirements: { quant: "EXL3", revision: "4.0bpw", at_least: { context: 32768, sequences: 1 } } }]);
+    serve("/api/slots", []);
+    serve("/api/intents/int_1/fits", []);
+    serve("/api/fit", { intent: "int_1", name: "Coder", state: "done", events: [
+      { type: "fit.started", data: { intent: "int_1" } },
+      { type: "fit.attempt", data: { intent: "int_1", slot: "dual", n: 1, kv_cache_dtype: "nvfp4", outcome: "short",
+        detail: "vLLM refused", log: ["INFO loading", "ERROR not enough KV cache"] } }] });
+    render(<FitView />);
+    fireEvent.click(await screen.findByText("log"));
+    expect(screen.getByText(/ERROR not enough KV cache/)).toBeTruthy();
+    window.location.hash = "";
+  });
+});
+
+describe("what is running, on every page", () => {
+  it("says a survey is running and stops it", async () => {
+    const { Activity } = await import("../components/Activity");
+    serve("/api/activity", { running: { kind: "survey", name: "Org/M", slot: "card0" } });
+    const posted: string[] = [];
+    const previous = globalThis.fetch;
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (init?.method === "POST") { posted.push(path); return new Response("{}"); }
+      return previous(path, init);
+    });
+    render(<Activity />);
+    expect(await screen.findByText("Surveying Org/M in card0")).toBeTruthy();
+    fireEvent.click(screen.getByText("cancel"));
+    await vi.waitFor(() => expect(posted).toContain("/api/fit/cancel"));
+  });
+});
+
+describe("a fit asked for on the way in", () => {
+  it("starts as the page opens, on every slot", async () => {
+    const { FitView } = await import("./FitView");
+    sessionStorage.setItem("untwisted.fit-now", "int_1");
+    window.location.hash = "#/fit/int_1";
+    serve("/api/intents", [{ id: "int_1", name: "Coder", handle: "coder", model: "Org/M", modes: [], runs: [],
+      former_handles: [], requirements: { quant: "EXL3", revision: "4.0bpw", at_least: { context: 32768, sequences: 1 } } }]);
+    serve("/api/slots", []);
+    serve("/api/intents/int_1/fits", []);
+    serve("/api/fit", null);
+    const posted: unknown[] = [];
+    const previous = globalThis.fetch;
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (init?.method === "POST") { posted.push(JSON.parse(String(init.body))); return new Response("{}"); }
+      return previous(path, init);
+    });
+    render(<FitView />);
+    await vi.waitFor(() => expect(posted).toEqual([{ slot: null, exclude_slots: [], limit: null, confirms: null }]));
+    expect(sessionStorage.getItem("untwisted.fit-now")).toBeNull();
+    window.location.hash = "";
+  });
+});

@@ -567,3 +567,16 @@ describe("guide, keeping and editing", () => {
     expect(screen.queryByText(/Editing Coder/)).toBeNull();
   });
 });
+
+describe("create and fit", () => {
+  it("goes to the fit page, which starts the fit on every slot", async () => {
+    const { created } = setup();
+    await surveyed();
+    fireEvent.change(screen.getByPlaceholderText("e.g. coder"), { target: { value: "coder" } });
+    fireEvent.click(screen.getByText("Create and fit"));
+    await waitFor(() => expect(window.location.hash).toBe("#/fit/int_new"));
+    expect(created.length).toBe(1);
+    expect(sessionStorage.getItem("untwisted.fit-now")).toBe("int_new");
+    window.location.hash = "";
+  });
+});

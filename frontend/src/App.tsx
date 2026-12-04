@@ -1,6 +1,7 @@
 // The shell: a view per hash route, and the stream's state, since every view depends on it.
 import { useEffect, useState } from "react";
 import { useConnected } from "./api/events";
+import { Activity } from "./components/Activity";
 import { Engines } from "./views/Engines";
 import { EngineView } from "./views/EngineView";
 import { FitView } from "./views/FitView";
@@ -48,6 +49,7 @@ export function App() {
             </a>
           ))}
         </nav>
+        <Activity />
         <span className={connected ? "live up" : "live down"}
               title={connected ? "following the manager's events" : "reconnecting"}>
           {connected ? "live" : "offline"}

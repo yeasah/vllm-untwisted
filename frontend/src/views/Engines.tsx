@@ -50,6 +50,15 @@ export function Engines() {
     });
   });
   useEvents("devices.sample", ({ data }) => {
+    // An engine the manager no longer has -- its end missed -- is not shown as if it ran.
+    const live = data.live as string[] | undefined;
+    if (live) setEngines((prev) => {
+      const gone = [...prev.keys()].filter((id) => !live.includes(id));
+      if (!gone.length) return prev;
+      const next = new Map(prev);
+      gone.forEach((id) => next.delete(id));
+      return next;
+    });
     setCards(data.cards as Record<string, Watched>);
     setUsage((data.engines as Record<string, Usage>) ?? {});
     if (data.host) setHost(data.host as Host);
@@ -65,13 +74,17 @@ export function Engines() {
   const stop = (id: string) => {
     // Said at once, before the manager's own `stopping` event arrives.
     setEngines((prev) => new Map(prev).set(id, { ...prev.get(id)!, state: "stopping" }));
-    api.stopEngine(id).catch((x) => setError(x.message));
+    api.stopEngine(id).catch((x) => {
+      // Gone already: nothing to stop, and nothing to show.
+      if (x.status === 404) setEngines((prev) => { const n = new Map(prev); n.delete(id); return n; });
+      else setError(x.message);
+    });
   };
 
-  if (error) return <p className="error">{error}</p>;
   const ids = [...engines.keys()];
   return (
     <div className="engines">
+      {error && <p className="error">{error} <button className="add" onClick={() => setError(null)}>×</button></p>}
       {(devices.length > 0 || host) && (
         <section className="card overview">
           {devices.map((d) => (

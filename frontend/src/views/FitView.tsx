@@ -9,6 +9,7 @@ import { useEvents } from "../api/events";
 import { Act } from "../components/Act";
 import { PointGrid } from "../components/PointGrid";
 import { k, kvLabel } from "../names";
+import { FIT_NOW } from "./Guide";
 import { Fits, quantOf } from "./Intents";
 
 interface FitEvent { type: string; data: Record<string, unknown> }
@@ -20,8 +21,10 @@ function intentId(): string | null {
 
 export function FitView() {
   const [id, setId] = useState<string | null>(intentId);
+  // Every arrival, even at the page already open: "save and refit" of the intent it shows.
+  const [arrived, setArrived] = useState(0);
   useEffect(() => {
-    const onHash = () => setId(intentId());
+    const onHash = () => { setId(intentId()); setArrived((n) => n + 1); };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
@@ -48,6 +51,16 @@ export function FitView() {
     }).catch(() => {});
   }, [id]);
   useEffect(load, [load]);
+  // Arrived from "create and fit": start it, here, where how it goes is shown.
+  useEffect(() => {
+    if (!id) return;
+    let asked: string | null = null;
+    try { asked = sessionStorage.getItem(FIT_NOW); } catch { /* nothing asked */ }
+    if (asked !== id) return;
+    try { sessionStorage.removeItem(FIT_NOW); } catch { /* fine */ }
+    start();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id, arrived]);
 
   useEvents("fit.", ({ type, data }) => {
     if (type === "fit.started") {
@@ -177,13 +190,7 @@ function SlotProgress({ slot, events }: { slot: string; events: FitEvent[] }) {
       <h3>{slot}{ended ? `: ${ended.outcome === "fits" ? `kept ${String(ended.config)}` : String(ended.outcome)}` : "…"}</h3>
       {ended?.detail && ended.outcome !== "fits" ? <p className="quiet">{String(ended.detail)}</p> : null}
       <ol className="attempts">
-        {[...attempts.values()].map((a) => (
-          <li key={String(a.n)} className={String(a.outcome)}>
-            {a.quant ? `${String(a.quant)} · ` : ""}{kvLabel(String(a.kv_cache_dtype))} KV
-            {a.context ? ` at ${k(Number(a.context))}` : ""}: <b>{String(a.outcome)}</b>
-            {a.detail ? ` -- ${String(a.detail)}` : ""}
-          </li>
-        ))}
+        {[...attempts.values()].map((a) => <AttemptLine key={String(a.n)} a={a} />)}
       </ol>
       {points && points.length > 0 && (
         <details>
@@ -192,5 +199,23 @@ function SlotProgress({ slot, events }: { slot: string; events: FitEvent[] }) {
         </details>
       )}
     </div>
+  );
+}
+
+/** One start of a fit: what it was and how it went -- and, once stopped, its engine's last
+ * lines, the only place why it came up short is often said. */
+function AttemptLine({ a }: { a: Record<string, unknown> }) {
+  const [open, setOpen] = useState(false);
+  const log = (a.log as string[] | undefined) ?? [];
+  return (
+    <li className={String(a.outcome)}>
+      {a.quant ? `${String(a.quant)} · ` : ""}{kvLabel(String(a.kv_cache_dtype))} KV
+      {a.context ? ` at ${k(Number(a.context))}` : ""}: <b>{String(a.outcome)}</b>
+      {a.detail ? ` -- ${String(a.detail)}` : ""}
+      {log.length > 0 && (
+        <button className="add" onClick={() => setOpen(!open)}>{open ? "hide log" : "log"}</button>
+      )}
+      {open && <pre className="enginelog">{log.join("\n")}</pre>}
+    </li>
   );
 }

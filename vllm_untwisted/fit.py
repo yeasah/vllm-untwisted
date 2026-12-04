@@ -104,6 +104,11 @@ UNCHOSEN = "unchosen"
 SLOW = "slow"
 #: Starts a fit spends confirming predicted points, beyond its base.
 CONFIRMS = 2
+#: Smaller quants a rule's fit may measure instead, when the one it measured holds nothing at
+#: the floor (`smaller_quant`).
+CASCADES = 2
+#: Lines of a trial's log kept with its attempt.
+TRIAL_LOG_LINES = 150
 #: Fetching a start's weights before it, outside the slot (`fit_slot`'s `fetch`).
 DOWNLOADING = "downloading"
 
@@ -144,6 +149,9 @@ class Attempt:
     kv_gib: float | None = None
     #: With a quant chosen by a rule: which it started (`choose.Variant.key`).
     quant: str | None = None
+    #: The last lines its engine wrote, kept as it was stopped: a trial's log goes with it,
+    #: and why a start came up short is often only there.
+    log: list[str] = field(default_factory=list)
 
     def to_doc(self) -> dict:
         return asdict(self)
@@ -370,6 +378,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                             if (m := HIT_LINE.search(line))]
                     attempt.decode["hit_pct"] = float(hits[-1][1]) if hits else None
         finally:
+            attempt.log = list(engine.supervisor.log_tail(TRIAL_LOG_LINES))
             # Measured, or failed: either way it has done its job. Shielded, so a
             # cancelled fit still stops what it started.
             with contextlib.suppress(Exception):
@@ -444,26 +453,44 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         # rules out every later one that needs at least as much -- a KV dtype as wide or
         # wider, offloading no more; one that failed otherwise rules out nothing.
         base = None
-        short: list[tuple[float, float]] = []
         n = 0
-        for cand in tried:
-            dtype = cand.config.option("kv_cache_dtype") or "auto"
-            offloaded = cand.estimate.offloaded
-            if any(F.KV_DTYPE_BYTES[dtype] >= width and offloaded <= off
-                   for width, off in short):
-                continue
-            n += 1
-            attempt = Attempt(n, dtype, round(offloaded / GiB, 2), context=req.context,
-                              quant=rep_key)
-            cid = await trial(attempt, cand.config.name, cand.config, req)
-            if cid is None:
-                return result
-            if attempt.outcome == FITS:
-                base = (attempt, cand, cid, await estimate(attempt))
+        cascades = 0
+        while True:
+            short: list[tuple[float, float]] = []
+            for cand in tried:
+                dtype = cand.config.option("kv_cache_dtype") or "auto"
+                offloaded = cand.estimate.offloaded
+                if any(F.KV_DTYPE_BYTES[dtype] >= width and offloaded <= off
+                       for width, off in short):
+                    continue
+                n += 1
+                attempt = Attempt(n, dtype, round(offloaded / GiB, 2), context=req.context,
+                                  quant=rep_key)
+                cid = await trial(attempt, cand.config.name, cand.config, req)
+                if cid is None:
+                    return result
+                if attempt.outcome == FITS:
+                    base = (attempt, cand, cid, await estimate(attempt))
+                    break
+                if attempt.outcome == SHORT:
+                    short.append((F.KV_DTYPE_BYTES[dtype], offloaded))
+                _publish_attempt(publish, intent, slot, attempt, of)
+            if base is not None or not options or cascades >= CASCADES:
                 break
-            if attempt.outcome == SHORT:
-                short.append((F.KV_DTYPE_BYTES[dtype], offloaded))
-            _publish_attempt(publish, intent, slot, attempt, of)
+            # With a quant chosen by a rule, nothing holding at the floor is a finding
+            # about the quant measured, not the rule: what the refusals say was missing,
+            # in weights, picks a smaller quant to measure instead.
+            mine = [a for a in result.attempts if a.quant == rep_key]
+            nxt = smaller_quant(options, rep_key, mine, req, kv_bytes)
+            if nxt is None:
+                break
+            cascades += 1
+            mine[-1].detail += f"; {nxt.variant.key} is small enough to try instead"
+            _publish_attempt(publish, intent, slot, mine[-1], of)
+            options = rebased(options, nxt.variant)
+            rep_key = nxt.variant.key
+            tried = nxt.candidates[:limit] if limit else nxt.candidates
+            candidates = tried
         if base is None:
             result.compromises = C.compromises_unstarted(
                 {a.kv_cache_dtype: a.could_hold for a in result.attempts if a.could_hold},
@@ -485,7 +512,8 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         by_dtype = by_quant[rep_key]
         # A dtype that failed at the floor is off the grid: short at the floor is short
         # above it, and a backend that refuses it refuses it at any length.
-        failed = {a.kv_cache_dtype: a for a in result.attempts if a.outcome != FITS}
+        failed = {a.kv_cache_dtype: a for a in result.attempts
+                  if a.outcome != FITS and a.quant == rep_key}
         variants = [o.variant for o in options.values()] or None
         own = options[rep_key].variant if options else None
 
@@ -516,6 +544,14 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         for dtype, miss in failed.items():
             points = _replace(points, tag(C.Point(dtype, req.context, False, miss.detail,
                                                   measured=True)))
+        # A quant measured before this one and short at the floor is short above it too,
+        # whatever is predicted from the one measured since.
+        for a in result.attempts:
+            if a.quant not in (None, rep_key) and a.outcome == SHORT:
+                points = [replace(p, feasible=False, why=a.detail,
+                                  measured=p.context == req.context)
+                          if (p.quant, p.kv_cache_dtype) == (a.quant, a.kv_cache_dtype)
+                          and p.context >= req.context else p for p in points]
         here = tag(C.Point(attempt.kv_cache_dtype, req.context, missed is None, missed))
         points = _replace(points, C.measured(here, feasible=missed is None, why=missed,
                                              estimate=est))
@@ -602,6 +638,39 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
             if cid != result.config_id:
                 with contextlib.suppress(Exception):
                     store.delete(cid)
+
+
+def smaller_quant(options: dict[str, QuantOption], measured: str, attempts: list[Attempt],
+                  req: Requirements, kv_bytes) -> QuantOption | None:
+    """The quant to measure next, when `measured` held nothing at the floor: the best the
+    rule allows whose weights are smaller by what the refusals said was missing -- the
+    context short of what vLLM said it could hold, in the KV type that held the most, at
+    the headers' bytes a token (more, so a smaller quant, than the real cost on a hybrid
+    model: the safer error). Without a refusal to go by -- out of memory at load -- the
+    best that is smaller at all. None if none is."""
+    need = math.ceil(req.context * req.kv_reserve)
+    held = [a for a in attempts if a.could_hold]
+    gap = 0.0
+    if held and kv_bytes is not None:
+        best = max(held, key=lambda a: a.could_hold)
+        gap = max(need - best.could_hold, 0) * kv_bytes(best.kv_cache_dtype) / GiB
+    here = options[measured].variant.weights_gib
+    for key, o in options.items():              # best first, as the rule ranks them
+        if key != measured and o.variant.weights_gib < here - max(gap, 0.01):
+            return o
+    return None
+
+
+def rebased(options: dict[str, QuantOption], new: C.Variant) -> dict[str, QuantOption]:
+    """Every quant again as it differs from `new`, now the one to measure."""
+    out = {}
+    for key, o in options.items():
+        v = o.variant
+        out[key] = replace(o, variant=replace(
+            v, weights_gib=v.weights_gib - new.weights_gib, dense_gib=v.dense_gib - new.dense_gib,
+            expert_ratio=v.expert_ratio / new.expert_ratio if new.expert_ratio else 1.0))
+    # The one measured first, as `fit_slot` expects of its first.
+    return {new.key: out[new.key], **{k: v for k, v in out.items() if k != new.key}}
 
 
 def _replace(points: list[C.Point], point: C.Point) -> list[C.Point]:

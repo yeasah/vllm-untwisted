@@ -32,6 +32,13 @@ export function Intents() {
   }, []);
   useEffect(load, [load]);
   useEvents("fit.done", load);
+  // The intent being fitted now, if any: its fit button says so.
+  const [fitting, setFitting] = useState<string | null>(null);
+  useEffect(() => {
+    api.currentFit().then((f) => setFitting(f && f.state === "running" ? f.intent : null)).catch(() => {});
+  }, []);
+  useEvents("fit.started", ({ data }) => setFitting(String(data.intent)));
+  useEvents("fit.done", () => setFitting(null));
   // Made, changed or removed anywhere -- the guide, the CLI -- the list follows.
   useEvents("intent.changed", load);
 
@@ -52,7 +59,11 @@ export function Intents() {
                 {i.name !== i.handle && <span className="quiet"> {i.name}</span>}
               </h2>
               <span className="ops">
-                {req && <a className="button" href={`#/fit/${encodeURIComponent(i.id)}`}>fit</a>}
+                {req && (
+                  <a className={`button ${fitting === i.id ? "acting" : ""}`} href={`#/fit/${encodeURIComponent(i.id)}`}
+                     title={fitting === i.id ? "being fitted now: follow it" : undefined}>
+                    {fitting === i.id && <span className="spinner" aria-hidden />}{fitting === i.id ? "fitting" : "fit"}</a>
+                )}
                 {req && i.model && (
                   <button onClick={() => editInGuide(i)}
                           title="open it in the guide, every choice as it stands">edit</button>

@@ -351,6 +351,7 @@ export const api = {
     call<Intent>("PATCH", `/api/intents/${encodeURIComponent(id)}`, body),
   forgetHandle: (handle: string) => call<void>("DELETE", `/api/handles/${encodeURIComponent(handle)}`),
   engineLog: (id: string) => call<{ id: string; lines: string[] }>("GET", `/api/engines/${encodeURIComponent(id)}/log`),
+  activity: () => call<{ running: Record<string, unknown> | null }>("GET", "/api/activity"),
   storage: () => call<unknown>("GET", "/api/storage"),
   removeStorage: (kind: string, repo: string, commit: string) =>
     call<{ freed: number }>("DELETE", `/api/storage?kind=${encodeURIComponent(kind)}&repo=${encodeURIComponent(repo)}&commit=${encodeURIComponent(commit)}`),

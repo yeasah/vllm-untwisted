@@ -216,3 +216,5 @@ table.holds td { padding-right: 14px; }
 pre.enginelog { max-height: 420px; overflow: auto; font-size: 12px; background: var(--bg); border: 1px solid var(--line);
   border-radius: 6px; padding: 8px 10px; white-space: pre-wrap; margin: 4px 0; }
 .engineview h3 { margin: 0 0 6px; }
+.activity { display: inline-flex; gap: 6px; align-items: center; margin-left: auto; margin-right: 12px; font-size: 13px; }
+.activity + .live { margin-left: 0; }

@@ -1199,3 +1199,61 @@ async def test_a_slot_where_nothing_fit_is_not_called_stale(box, monkeypatch):
     store.update_intent("Coder", model="Org/M", modes=[("Wide", None)])   # LoRA, since
     [f] = (await c.get("/api/intents/Coder/fits")).json()
     assert f["config"] is None and f["stale"] == []
+
+
+async def test_what_is_fitting_or_surveying_is_said_for_any_page(box):
+    c, store, app = box
+    assert (await c.get("/api/activity")).json() == {"running": None}
+    async with app.state.events.subscribe() as queue:
+        sid = await survey(c, app, at_least={"context": 100_000})
+        types = []
+        while not queue.empty():
+            types.append(queue.get_nowait().type)
+    assert "survey.started" in types
+    assert (await c.get("/api/activity")).json() == {"running": None}   # done by now
+
+
+async def test_a_rule_whose_measured_quant_holds_nothing_tries_smaller_ones(choosing, monkeypatch):
+    """6.0bpw, measured first, holds 120K at most of the 160K needed; the shortfall in
+    weights points at 4.0bpw, short too, then 3.0bpw, which holds -- not "nothing fits"."""
+    c, store, app = choosing
+    monkeypatch.setenv("FAKE_KV_TOKENS", "40000")
+    by_bits(store, context=160_000, prefer=("quality",), min_bits=3.0)
+    events = await run_fit(c, app, slot="card0")
+    tried = [(e.data["quant"], e.data["kv_cache_dtype"], e.data["outcome"]) for e in events
+             if e.type == "fit.attempt" and e.data["outcome"] not in ("starting",)]
+    quants = list(dict.fromkeys(q for q, _, _ in tried))
+    assert quants[:3] == ["EXL3@6.0bpw", "EXL3@4.0bpw", "EXL3@3.0bpw"]
+    kept = store.get("Coder @ card0")
+    assert kept is not None and kept.config.option("revision") == "3.0bpw"
+
+
+async def test_each_start_keeps_its_engines_last_lines(box):
+    c, store, app = box
+    await run_fit(c, app, slot="card0")
+    [f] = (await c.get("/api/intents/Coder/fits")).json()
+    assert any("KV cache" in line for a in f["attempts"] for line in a["log"])
+
+
+async def test_an_engine_whose_start_is_cancelled_is_said_to_stop(box, monkeypatch):
+    """A survey cancelled while its engine starts: the stream's last word on the engine is
+    that it stopped, not that it was starting -- or a page shows it starting for ever."""
+    c, store, app = box
+    monkeypatch.setenv("FAKE_READY_DELAY", "5")
+    async with app.state.events.subscribe() as queue:
+        body = {"model": "Org/M", "slot": "card0", "requirements": {
+            "quant": "EXL3", "revision": "4.0bpw", "at_least": {"context": 100_000}}}
+        assert (await c.post("/api/surveys", json=body)).status_code == 202
+        for _ in range(100):
+            if any(e.type == "engine.state" for e in list(queue._queue)):
+                break
+            await asyncio.sleep(0.05)
+        await c.post("/api/fit/cancel")
+        with contextlib.suppress(BaseException):
+            await app.state.fitting
+        states = {}
+        while not queue.empty():
+            e = queue.get_nowait()
+            if e.type == "engine.state":
+                states[e.data["id"]] = e.data["state"]
+    assert states and all(s in ("stopped", "failed") for s in states.values()), states
