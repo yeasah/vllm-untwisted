@@ -104,6 +104,8 @@ UNCHOSEN = "unchosen"
 SLOW = "slow"
 #: Starts a fit spends confirming predicted points, beyond its base.
 CONFIRMS = 2
+#: Fetching a start's weights before it, outside the slot (`fit_slot`'s `fetch`).
+DOWNLOADING = "downloading"
 
 
 @dataclass
@@ -270,7 +272,10 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                    bandwidth: Callable[[], Awaitable[D.Link | None]] | None = None,
                    max_context: int | None = None, survey: bool = False,
                    quants: Sequence[QuantOption] | None = None,
-                   kv_bytes: Callable[[str], float] | None = None) -> SlotResult:
+                   kv_bytes: Callable[[str], float] | None = None,
+                   fetch: Callable[[str, str, Callable[[], None]], Awaitable[str | None]]
+                   | None = None
+                   ) -> SlotResult:
     """Fit an intent to one slot (`docs/design.md`, "Bounds and priorities").
 
     1. **A base**: the slot's candidates, in the estimate's order at the context floor,
@@ -286,7 +291,10 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
     With a quant chosen by a rule, `quants` are what it allows, the first measured and the
     rest predicted from it (`choose.rebase`); `candidates` are ignored for the first's.
     `kv_bytes(dtype)` is the headers' KV bytes a token, one bound on what a quant's weights
-    cost in tokens (`choose.Base.token_bytes`).
+    cost in tokens (`choose.Base.token_bytes`). `fetch(repo, revision, announce)` downloads
+    weights before a start that needs them -- outside the slot and the start's timeout --
+    calling `announce` first if there is anything to download, and says why not if it could
+    not; the start is then a failed attempt.
 
     A survey stops after 2: the points are what it is for, and nothing is kept. Each start
     runs as the intent's trial -- with its adapters and templates, since they take memory
@@ -295,6 +303,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
     req = intent.requirements
     result = SlotResult(slot)
     trials: list[str] = []
+    unfetchable: dict[str, str] = {}
     rep_key = quants[0].variant.key if quants else None
     if quants:
         candidates = quants[0].candidates
@@ -305,8 +314,24 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
     async def trial(attempt: Attempt, name: str, config: EngineConfig,
                     need: Requirements) -> str | None:
         """Start one configuration and judge it into `attempt` against `need`; its id, or
-        None if the slot was taken (and the result marked interrupted)."""
+        None if the slot was taken (and the result marked interrupted) -- or "" if its
+        weights could not be downloaded, judged failed without a start."""
         result.attempts.append(attempt)
+        if fetch is not None and config.option("model"):
+            where = f"{config.option('model')}@{config.option('revision') or 'main'}"
+            problem = unfetchable.get(where)
+            if problem is None:
+                def announce() -> None:
+                    attempt.outcome, attempt.detail = DOWNLOADING, f"downloading {where} first"
+                    _publish_attempt(publish, intent, slot, attempt, of)
+                problem = await fetch(config.option("model"),
+                                      config.option("revision") or "main", announce)
+            if problem is not None:
+                # Once is enough: every other start on these weights would fail the same.
+                unfetchable[where] = problem
+                attempt.outcome, attempt.detail = FAILED, problem
+                return ""
+            attempt.outcome, attempt.detail = "starting", ""
         env = dict(config.env)
         if "experts" in (config.option("cpu_offload_params") or []):
             env[STATS_ENV] = STATS_EVERY
@@ -656,7 +681,9 @@ async def box_link(store: Store, gpu: int, snapshot, launcher: Sequence[str]) ->
         try:
             got = await engine_env.run(PROBE, request, launcher, timeout=120.0)
         except engine_env.EngineEnvError:
-            return None
+            # A disk that cannot be read is no reason to forget a link already measured:
+            # what is known is used, and the disk's rate assumed as unmeasured.
+            got = {}
         if "link" in got:
             store.observe(link_key, got["link"])
         if "disk" in got and disk_key:

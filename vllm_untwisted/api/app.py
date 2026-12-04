@@ -672,7 +672,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
                     stop=lambda engine_id: stop_engines(app, engine_id),
                     publish=bus.publish, limit=body.limit, moe=moe,
                     max_context=max_context, survey=body.survey, quants=quants,
-                    kv_bytes=_kv_bytes(checkpoint),
+                    kv_bytes=_kv_bytes(checkpoint), fetch=_fetch_weights,
                     bandwidth=lambda slot=slot, repo=quant.doc["repo"], revision=revision:
                         fit.box_link(store, (slot.gpus or (0,))[0],
                                      snapshot(repo, revision), DEFAULT_LAUNCHER))
@@ -819,7 +819,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
                 launch=lambda engine: launch(app, engine),
                 stop=lambda engine_id: stop_engines(app, engine_id),
                 publish=bus.publish, moe=moe, survey=True, quants=quants,
-                kv_bytes=_kv_bytes(checkpoint),
+                kv_bytes=_kv_bytes(checkpoint), fetch=_fetch_weights,
                 max_context=max_context,
                 bandwidth=lambda: fit.box_link(
                     store, (slot.gpus or (0,))[0], snapshot(quant.doc["repo"], revision),
@@ -851,15 +851,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
         """Download a revision whole, publishing `download.progress` as it goes and
         `download.done` at the end -- rather than leaving it to an engine's start, which says
         nothing for minutes. Asking again while it runs is answered with the same one."""
-        key = f"{body.repo}@{body.revision}"
-        job = app.state.downloads.get(key)
-        if job is not None and job["state"] == "running":
-            return _download_out(job)
-        job = {"key": key, "repo": body.repo, "revision": body.revision, "state": "running",
-               "bytes": 0, "total": None, "error": None}
-        app.state.downloads[key] = job
-        job["task"] = asyncio.create_task(_download(job), name=f"download {key}")
-        return _download_out(job)
+        return _download_out(_download_job(body.repo, body.revision))
 
     @api.get("/downloads")
     def list_downloads() -> list[dict]:
@@ -1167,10 +1159,49 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
         return out
 
     def _cached(repo: str, revision: str) -> bool:
-        """Whether a revision's weights are downloaded -- not just a ref, which reading one
-        file for the facts leaves."""
+        """Whether a revision's weights are downloaded, all of them -- not just a ref, which
+        reading one file for the facts leaves, nor a download stopped part way: every file
+        its weight index names, or a single weights file where there is no index."""
         snap = snapshot(repo, revision)
-        return snap is not None and any(snap.glob("*.safetensors"))
+        if snap is None:
+            return False
+        index = snap / "model.safetensors.index.json"
+        if index.is_file():
+            try:
+                files = set(json.loads(index.read_text())["weight_map"].values())
+            except (ValueError, KeyError, TypeError):
+                return False
+            return bool(files) and all((snap / f).is_file() for f in files)
+        return any(f.is_file() for f in snap.glob("*.safetensors"))
+
+    def _download_job(repo: str, revision: str) -> dict:
+        """The download of a revision in progress, or a new one: one at a time per revision,
+        whoever asks -- the guide, or a fit about to start it."""
+        key = f"{repo}@{revision}"
+        job = app.state.downloads.get(key)
+        if job is not None and job["state"] == "running":
+            return job
+        job = {"key": key, "repo": repo, "revision": revision, "state": "running",
+               "bytes": 0, "total": None, "error": None}
+        app.state.downloads[key] = job
+        job["task"] = asyncio.create_task(_download(job), name=f"download {key}")
+        return job
+
+    async def _fetch_weights(repo: str, revision: str,
+                             announce=lambda: None) -> str | None:
+        """Download a revision before an engine is started on it, or say why it could not
+        be: left to the engine, a download holds a slot for as long as it takes, and a long
+        one ends in the start timing out. Shielded, so a fit cancelled meanwhile leaves the
+        download to finish -- it is the same download next time."""
+        if _cached(repo, revision):
+            return None
+        announce()
+        job = _download_job(repo, revision)
+        await asyncio.shield(job["task"])
+        if job["state"] == "done":
+            return None
+        return f"downloading {job['key']} {job['state']}" + (f": {job['error']}"
+                                                              if job.get("error") else "")
 
     def _choice_out(c: selection.Choice) -> dict:
         repo = app.state.store.get_entry(c.quant_id).doc["repo"]

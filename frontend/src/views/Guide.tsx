@@ -377,7 +377,8 @@ export function Guide() {
     const what = (data.quant ? `${data.quant}, ` : "")
       + `${kvLabel(String(data.kv_cache_dtype))} at ${k(Number(data.context ?? bounds.at_least.context))}`;
     setProgress((p) => [...p, data.outcome === "starting" ? `${what}: starting`
-                                                            : `${what}: ${data.outcome} -- ${data.detail}`]);
+      : data.outcome === "downloading" ? `${what}: ${data.detail}`
+      : `${what}: ${data.outcome} -- ${data.detail}`]);
   });
   useEvents("survey.done", ({ data }) => {
     if (data.id !== surveyId.current) return;

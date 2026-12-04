@@ -1894,6 +1894,13 @@ within its band -- a KLD up to 10% over, a recall figure whose interval reaches 
 the figures are measurements. **A stale eval is kept**, its old scores flagged: quants are
 rarely republished worse, and leaving one out most likely leaves out the winner.
 
+**A quant is downloaded before it is started** (2026-12-04, from use: a 9B fit on a 16 GiB
+card chose 6.00bpw, not on the box, and its confirming start sat in the slot downloading until
+it timed out at 600 s). A start whose weights are not all there -- every file the weight index
+names -- fetches them first, through the same download a guide asks for, with its progress on
+the stream, outside the slot and the start's timeout; a failed download fails that attempt
+without an engine, once per fit; cancelling the fit leaves the download to finish.
+
 **One start predicts them all.** The fit measures one quant -- the best that fits by the
 estimate -- and predicts the others from it by their weights on the GPU, read from headers:
 without an expert cache, KV tokens gained or lost at a token's cost; with one, VRAM taken from or given to expert

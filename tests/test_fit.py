@@ -114,6 +114,10 @@ async def box(tmp_path, monkeypatch):
     (hub / "refs").mkdir()
     (hub / "refs" / "main").write_text("abc123")
     monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "hub"))
+    # The checkpoint's weights downloaded, as on a box that has served it: a fit downloads
+    # what is missing before it starts an engine on it.
+    for revision in ("3.0bpw", "4.0bpw", "6.0bpw"):
+        downloaded(tmp_path / "hub", "org/m-exl3", revision)
     store.add_slot("card0", [0], 15.5)
     store.add_slot("card1", [1], 15.5)
     store.add_intent("Coder", "coder", model="Org/M",
@@ -133,6 +137,16 @@ async def box(tmp_path, monkeypatch):
             from vllm_untwisted.api.app import begin_shutdown
             await begin_shutdown(app)
             store.close()
+
+
+def downloaded(cache: Path, repo: str, revision: str) -> Path:
+    root = cache / f"models--{repo.replace('/', '--')}"
+    snap = root / "snapshots" / f"c-{revision}"
+    snap.mkdir(parents=True, exist_ok=True)
+    (snap / "model.safetensors").write_bytes(b"")
+    (root / "refs").mkdir(exist_ok=True)
+    (root / "refs" / revision).write_text(f"c-{revision}")
+    return snap
 
 
 async def run_fit(c, app, **body):
@@ -506,6 +520,8 @@ def trading(offloading, monkeypatch):
     monkeypatch.setenv("FAKE_T0_MS", "10")
     monkeypatch.setenv("FAKE_LINK_GBPS", "20")
     store.observe("link:gpu0", {"uva_gbps": 20.0})   # as the probe would have found
+    hub = Path(os.environ["HF_HUB_CACHE"])
+    store.observe(f"disk:dev{os.stat(hub).st_dev}", {"gbps": 2.0, "direct": True})
     return offloading
 
 
@@ -937,7 +953,7 @@ async def test_a_rule_by_bits_takes_a_whole_family_and_can_be_narrowed(choosing)
 
     every = await select(family="exl3")
     assert [q["revision"] for q in every["choices"]] == ["6.0bpw", "4.0bpw"]
-    assert every["choices"][0]["cached"] is False
+    assert every["choices"][0]["cached"] is True             # the fixture's box has them
     assert [x["label"] for x in every["left"]] == ["EXL3@3.0bpw"]
     assert len((await select(family="exl3", quants=["EXL3"]))["choices"]) == 2
     none = await select(family="exl3", quants=["Other"])
@@ -1032,3 +1048,63 @@ async def test_making_changing_and_removing_an_intent_is_said_on_the_stream(box)
             if e.type == "intent.changed":
                 seen.append((e.data["intent"], e.data["change"]))
     assert seen == [(iid, "created"), (iid, "updated"), (iid, "deleted")]
+
+
+@pytest.fixture
+def undownloaded(choosing, monkeypatch, tmp_path):
+    """6.0bpw on the hub but not on the box; downloading it is the hub's to do, or fail."""
+    import shutil
+    from vllm_untwisted import templates
+    c, store, app = choosing
+    shutil.rmtree(tmp_path / "hub" / "models--org--m-exl3" / "snapshots" / "c-6.0bpw")
+    asked = []
+    hub = {"fail": None}
+    branches = templates.run
+
+    async def run(request, launcher, timeout=0):
+        asked.append(request["op"])
+        if request["op"] == "size":
+            return {"bytes": 1024}
+        if request["op"] == "snapshot":
+            if hub["fail"]:
+                raise templates.HubError(hub["fail"])
+            downloaded(tmp_path / "hub", request["repo"], request["revision"])
+            return {}
+        return await branches(request, launcher, timeout)
+    monkeypatch.setattr(templates, "run", run)
+    return c, store, app, asked, hub
+
+
+def tried(events):
+    return [(e.data["quant"], e.data["kv_cache_dtype"], e.data["outcome"]) for e in events
+            if e.type == "fit.attempt" and e.data["outcome"] != "starting"]
+
+
+async def test_a_quant_not_downloaded_is_downloaded_before_its_engine_starts(undownloaded):
+    """Left to the engine, a download holds the slot and can time the start out."""
+    c, store, app, asked, hub = undownloaded
+    by_bits(store, context=160_000, prefer=("quality", "kv_precision"))
+    events = await run_fit(c, app, slot="card0")
+    steps = tried(events)
+    # 4.0bpw is on the box, so measured first; 6.0bpw, chosen, is fetched, then started.
+    assert steps[0][0] == "EXL3@4.0bpw"
+    fetch = steps.index(("EXL3@6.0bpw", "fp8", "downloading"))
+    assert steps[fetch + 1] == ("EXL3@6.0bpw", "fp8", "fits")
+    assert asked.count("snapshot") == 1
+    assert store.get("Coder @ card0").config.option("revision") == "6.0bpw"
+
+
+async def test_a_download_that_fails_fails_the_attempt_without_an_engine(undownloaded):
+    c, store, app, asked, hub = undownloaded
+    hub["fail"] = "the hub is unreachable"
+    by_bits(store, context=160_000, prefer=("quality", "kv_precision"))
+    runs_before = len(store.db.execute("SELECT id FROM runs").fetchall())
+    events = await run_fit(c, app, slot="card0")
+    six = [s for s in tried(events) if s[0] == "EXL3@6.0bpw"]
+    assert six[-1][2] == "failed"
+    detail = [e.data["detail"] for e in events if e.type == "fit.attempt"
+              and e.data["quant"] == "EXL3@6.0bpw" and e.data["outcome"] == "failed"][0]
+    assert "the hub is unreachable" in detail
+    started = len(store.db.execute("SELECT id FROM runs").fetchall()) - runs_before
+    assert started == len([s for s in tried(events) if s[0] == "EXL3@4.0bpw"])  # 6.0: none
+    assert store.get("Coder @ card0").config.option("revision") == "4.0bpw"

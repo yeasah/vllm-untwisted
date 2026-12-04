@@ -299,6 +299,9 @@ async def _watch_fit(client: httpx.AsyncClient, args) -> int:
                 if data["outcome"] == "starting":
                     print(f"{head}: starting")
                     continue
+                if data["outcome"] == "downloading":
+                    print(f"{head}: {data['detail']}")
+                    continue
                 took = (f" in {data['startup_seconds']:.0f}s"
                         if data.get("startup_seconds") else "")
                 print(f"{head}: {data['outcome']}{took} -- {data['detail']}")
