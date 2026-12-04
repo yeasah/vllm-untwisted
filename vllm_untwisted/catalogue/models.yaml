@@ -43,6 +43,53 @@
 #                        (docs/design.md, "Identity")
 
 models:
+# recipe: disable-flashinfer-autotune, attention-config.indexer_kv_dtype fp8
+- model: 'Qwen/Qwen4-35B-A3B'
+  min_vram: 12
+  use: 'agentic'
+  tool_parser: qwen4
+  reasoning_parser: qwen4
+  spec_models:
+  - method: 'mtp'
+    num_speculative_tokens: 3
+    index_share_for_mtp_iteration: true
+  loras:
+  - name: 'Heretic'
+    type: 'hf_repo'
+    repo: 'UnderTides/Qwen4-35B-A3B-Heretic-LoRA'
+  sampling_configs:
+  - name: 'Thinking'
+    temperature: 1.0
+    top_p: 0.95
+    top_k: 20
+    min_p: 0.0
+    presence_penalty: 0.0
+    repetition_penalty: 1.0
+    standalone: false
+  - name: 'Non-thinking'
+    temperature: 0.7
+    top_p: 0.80
+    top_k: 20
+    min_p: 0.0
+    presence_penalty: 1.5
+    repetition_penalty: 1.0
+    standalone: false
+  modes:
+  - name: 'Thinking'
+    description: 'Thinking Mode'
+    sampling_config: 'Thinking'
+    default_reasoning: 'xhigh'
+  - name: 'Non-thinking'
+    description: 'Non-thinking Mode'
+    sampling_config: 'Non-thinking'
+    default_reasoning: 'none'
+  quants:
+  - name: 'EXL3-turboderp-SC'
+    repo: 'turboderp/Qwen4-35B-A3B-exl3'
+    revisions: '[0-9.]+bpw.*'
+  - name: 'FP8'
+    repo: 'Qwen/Qwen4-35B-A3B-FP8'
+
 - model: 'XHToken/Spark-X2.6-4B'
   min_vram: 4
   tool_parser: spark25
