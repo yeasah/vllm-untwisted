@@ -293,3 +293,28 @@ describe("guide, a rule across the family", () => {
     expect(surveyed_.length).toBe(1);
   });
 });
+
+describe("guide, what the catalogue says of a model", () => {
+  it("starts the use where its publisher positions it, and says where it is practical", async () => {
+    const { selects } = setupEvals();
+    serve("/api/catalogue", [{ id: "cat_m", name: "Org/M", use: "agentic", min_vram: 24,
+                               entries: { quant: [{ id: "cat_q", name: "EXL3", repo: "org/m" }] } }]);
+    render(<Guide />);
+    const el = (await screen.findByText(/^Model/)).closest("label")!.querySelector("select")!;
+    await waitFor(() => expect([...el.options].some((o) => o.value === "Org/M")).toBe(true));
+    fireEvent.change(el, { target: { value: "Org/M" } });
+    expect(await screen.findByText(/practical on a 24 GB card or larger · positioned for agent work/)).toBeTruthy();
+    expect(await screen.findByText(/card0 has 15.5 GiB; Org\/M is practical on 24 GB or more/)).toBeTruthy();
+    await waitFor(() => expect(selects.at(-1)!.select).toMatchObject({ use: "agentic" }));
+  });
+
+  it("starts a model positioned for nothing in particular at conversation", async () => {
+    const { selects } = setupEvals();
+    render(<Guide />);
+    const el = (await screen.findByText(/^Model/)).closest("label")!.querySelector("select")!;
+    await waitFor(() => expect([...el.options].some((o) => o.value === "Org/M")).toBe(true));
+    fireEvent.change(el, { target: { value: "Org/M" } });
+    expect(await screen.findByText(/small enough for any card that runs the appliance/)).toBeTruthy();
+    await waitFor(() => expect(selects.at(-1)!.select).toMatchObject({ use: "chat" }));
+  });
+});

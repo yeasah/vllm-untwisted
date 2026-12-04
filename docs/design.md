@@ -1966,12 +1966,20 @@ What each pane is, and what it needs underneath:
   as catalogue data -- a judgement of what the model is usable at, not arithmetic on its
   smallest quant, which is what curation is for; and the card shown as its README rendered
   here, since the hub's pages refuse to be framed -- with a link out.
+  *The minimum exists (2026-12-03)*: `min_vram` on a catalogue model, the plugin's recipe-index
+  judgement in common card sizes (4, 8, 12, 16, 24, 32 GB), omitted for a model that fits
+  wherever the appliance runs -- nothing is listed below 4. The guide shows it, and warns when
+  a slot is smaller (allowing for nominal sizes: a "16 GB" card reports 15.9 GiB).
 - **Use.** What a person knows first: agentic or conversational (the KLD mix, and perhaps
   other weightings later), the modalities and features they need from those the model has
   (reasoning, tools, vision), the context they need at least. Defaults: everything the model
   supports, 32K, and agentic if the model's publisher positions it so. *Needs*: that
   positioning in the catalogue -- a fact about the model, published but not parseable, and true
   whether or not it has evals; the eval set stays data, with no weightings.
+  *The positioning exists (2026-12-03)*: `use: 'agentic'` on a catalogue model, from its card;
+  omitted means conversation. Most of the catalogue is agentic -- only Gemma and MiniCPM5 are
+  not -- but conversation stays the default, as it is for models generally. Choosing a model
+  starts the guide's use there.
 - **Modes**, if the model has any: a checkable list with descriptions; a LoRA mode shows its
   rank, and if any are chosen, a summary of the largest rank and what it costs. *Needs*: ranks
   read ahead (adapter configs, a small fetch), and an estimate of LoRA memory -- max LoRAs times

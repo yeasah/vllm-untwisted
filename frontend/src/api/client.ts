@@ -81,6 +81,10 @@ export interface CatalogueModel {
   name: string;
   tool_parser?: string;
   reasoning_parser?: string;
+  /** 'agentic' where its publisher positions it for agent work; absent for conversation. */
+  use?: "agentic";
+  /** A practical minimum card, GiB, in common sizes; absent for one that fits anywhere. */
+  min_vram?: number;
   entries: { quant: { id: string; name: string; repo: string; revisions?: string }[] };
 }
 

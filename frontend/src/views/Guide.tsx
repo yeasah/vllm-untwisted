@@ -431,11 +431,23 @@ export function Guide() {
         <h2>1 · What <button className="add" onClick={reset} title="start again">start again</button></h2>
         <div className="row">
           <label>Model
-            <select value={model} onChange={(e) => update({ model: e.target.value, quant: "", revision: "" })}>
+            <select value={model} onChange={(e) => {
+              // What it is for, as its publisher positions it: where the KLD mix starts.
+              const chosen = catalogue.find((m) => m.name === e.target.value);
+              update({ model: e.target.value, quant: "", revision: "",
+                       rule: { ...rule, use: chosen?.use === "agentic" ? "agentic" : "chat" } });
+            }}>
               <option value="">choose…</option>
               {catalogue.map((m) => <option key={m.id}>{m.name}</option>)}
             </select>
           </label>
+          {entry && (
+            <span className="quiet" title="a judgement of what it is usable on, not arithmetic on its smallest quant">
+              {entry.min_vram ? `practical on a ${entry.min_vram} GB card or larger`
+                : "small enough for any card that runs the appliance"}
+              {entry.use === "agentic" ? " · positioned for agent work" : ""}
+            </span>
+          )}
         </div>
         {model && (
           <QuantRule mode={quantMode} onMode={changeMode} families={quantFamilies} ladders={familyLadders}
@@ -539,6 +551,17 @@ export function Guide() {
           {survey?.state === "running" && <button onClick={() => api.cancelFit()}>cancel</button>}
         </div>
         {box && <BoxLine box={box} slot={slots.find((s) => (s.id ? s.name : "") === slot)} />}
+        {(() => {
+          // Nominal card sizes: a "16 GB" card reports 15.9 GiB, and a slot keeps a little back.
+          const s = slots.find((x) => (x.id ? x.name : "") === slot);
+          const has = s ? s.vram_gib * s.gpus.length : null;
+          return entry?.min_vram && has !== null && has < entry.min_vram * 0.95 ? (
+            <p className="warn">
+              {s!.name} has {has.toFixed(1)} GiB; {model} is practical on {entry.min_vram} GB or more.
+              A survey will say what fits, but expect little.
+            </p>
+          ) : null;
+        })()}
         <p className="quiet">
           One engine start at the context floor below, measured; everything else is predicted from it.
         </p>

@@ -55,12 +55,23 @@ class Loaded:
     warnings: list[str] = field(default_factory=list)
 
 
+#: What a model is positioned for (`use`): the guide's KLD mix (`evals.MIXES`) starts there.
+USES = ("agentic", "chat")
+
+
 def load_shipped(store: Store, path: Path = SHIPPED) -> Loaded:
     doc = yaml.safe_load(path.read_text())
     result = Loaded()
     kept: set[str] = set()
     for model in doc.get("models", []):
         body = _body(model, "model")
+        if body.get("use", "chat") not in USES:
+            raise ValueError(f"{model['model']}: use {body['use']!r}; a model is for "
+                             f"{' or '.join(USES)}")
+        vram = body.get("min_vram")
+        if vram is not None and (isinstance(vram, bool) or not isinstance(vram, (int, float))
+                                 or vram <= 0):
+            raise ValueError(f"{model['model']}: min_vram {vram!r} is not a size in GiB")
         model_id = store.upsert_shipped(
             "model", "", model["model"], body, model.get("description"),
             model.get("renamed_from", ()))

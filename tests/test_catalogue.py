@@ -173,3 +173,19 @@ def test_the_seed_offers_harness_hub_adapters_only_with_their_templates(store):
         template = store.get_entry(mode.doc["chat_template"])
         assert template.doc["repo"] == store.get_entry(mode.doc["lora"]).doc["repo"]
     assert qwen["Velocity"].doc["implicit"] == "lora"
+
+
+def test_a_models_use_and_practical_minimum_are_read_and_checked(store, tmp_path):
+    load_shipped(store, SHIPPED)
+    qwen = store.find_entry("model", "Qwen/Qwen3.8-27B")
+    assert (qwen.doc["use"], qwen.doc["min_vram"]) == ("agentic", 16)
+    gemma = store.find_entry("model", "google/gemma-4-26B-A4B-it")
+    assert "use" not in gemma.doc                      # conversation: the default
+    for bad, said in (("use: 'coding'", "use 'coding'"), ("min_vram: 'lots'", "min_vram 'lots'"),
+                      ("min_vram: 0", "min_vram 0")):
+        with pytest.raises(ValueError, match=said):
+            load_shipped(store, write(tmp_path, f"""\
+                models:
+                - model: 'Org/Other'
+                  {bad}
+                """))

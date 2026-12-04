@@ -28,6 +28,13 @@
 #                        and then must be -- since the default name stays put however the
 #                        repo grows, where "the only one there" does not
 #                        vllm: `path` within vLLM's own source tree
+#   use                  on a model: 'agentic' where its publisher positions it for agent
+#                        work (tools, code), as its card does; omitted for the default,
+#                        conversation. What the guide's KLD mix starts from
+#   min_vram             on a model: a practical minimum card, in GiB -- a judgement of what
+#                        it is usable on, in common card sizes (4, 8, 12, 16, 24, 32 ...),
+#                        not arithmetic on its smallest quant; omitted for one that fits
+#                        wherever the appliance runs
 #   description          optional free text on any named entry
 #   renamed_from         a list of an entry's earlier names, so a store loaded under one of
 #                        them keeps the entry's id instead of losing it. Removing an entry
