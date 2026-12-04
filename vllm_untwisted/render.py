@@ -103,6 +103,25 @@ class Candidate:
         return self.estimate.fits
 
 
+def out_of_reach(candidates: Sequence[Candidate], what: str = "") -> str | None:
+    """Why no start in this slot could hold -- or None if one might. Only the obvious case:
+    the weights that must be on the GPU, at the least of the candidates and with as much
+    offloaded as the intent allows, are more than the slot has. The KV cache and the
+    overhead are estimates, and the fit is what settles those; this is not one -- a start
+    here would only spend minutes saying so (a 27B fitted to half a 16 GiB card)."""
+    if not candidates:
+        return None
+    least = min(candidates, key=lambda c: c.estimate.weights - c.estimate.offloaded)
+    e = least.estimate
+    resident = e.weights - e.offloaded
+    if resident <= e.budget:
+        return None
+    return (f"its weights alone need {resident / GiB:.1f} GiB on the GPU"
+            + (f" at the least ({what})" if what else "")
+            + f", with as much offloaded as allowed -- more than the slot's "
+            f"{e.budget / GiB:.1f} GiB")
+
+
 class Unrenderable(ValueError):
     """Nothing can be rendered for this slot at all, and why."""
 

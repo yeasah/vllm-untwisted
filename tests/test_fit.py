@@ -1135,10 +1135,35 @@ async def test_where_no_quant_fits_by_the_estimate_the_smallest_downloaded_is_me
     """Never the best -- 6.0bpw, not on the box -- downloaded for a slot the estimate says
     it cannot fit: the smallest is the one start that could show the estimate wrong."""
     c, store, app, asked, hub = undownloaded
-    store.add_slot("tiny", [1], 3.0)
+    # Room for 4.0bpw's weights, not for its cache too: not out of reach, but no fit.
+    store.add_slot("tiny", [1], 6.2)
     by_bits(store, context=160_000, prefer=("quality", "kv_precision"))
     events = await run_fit(c, app, slot="tiny")
     first = next(e.data for e in events if e.type == "fit.attempt")
     assert first["quant"] == "EXL3@4.0bpw"          # the smallest the rule allows, on the box
     # (Not downloaded first. The fake engine fits it in any slot, so what is predicted from
     # it after is the fake's business, and may well be confirmed.)
+
+
+
+async def test_a_slot_too_small_for_the_weights_alone_is_skipped_without_a_start(box):
+    """6 GiB of weights, nothing allowed off the card, a 3 GiB slot: no start could hold."""
+    c, store, app = box
+    store.add_slot("tiny", [1], 3.0)
+    events = await run_fit(c, app)
+    tiny = next(e.data for e in events if e.type == "fit.slot" and e.data["slot"] == "tiny")
+    assert tiny["outcome"] == "unrenderable"
+    assert "weights alone need 6.0 GiB" in tiny["detail"] and "3.0 GiB" in tiny["detail"]
+    assert not [e for e in events if e.type == "fit.attempt" and e.data.get("slot") == "tiny"]
+    # The slots that can hold it are fitted as before.
+    assert any(e.data["outcome"] == "fits" for e in events if e.type == "fit.slot")
+
+
+async def test_a_rule_whose_smallest_quant_cannot_fit_skips_the_slot(choosing):
+    c, store, app = choosing
+    store.add_slot("tiny", [1], 3.0)
+    by_bits(store, context=160_000, prefer=("quality",))
+    events = await run_fit(c, app, slot="tiny")
+    [tiny] = [e.data for e in events if e.type == "fit.slot"]
+    assert tiny["outcome"] == "unrenderable" and "(EXL3@4.0bpw)" in tiny["detail"]
+    assert not [e for e in events if e.type == "fit.attempt"]

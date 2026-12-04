@@ -687,10 +687,12 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
         out = []
         for slot in slots:
             try:
-                out.append((slot, render.render(intent.name, req, model, quant, found, slot,
-                                                manager.gpus), None))
+                cands = render.render(intent.name, req, model, quant, found, slot, manager.gpus)
             except render.Unrenderable as exc:
                 out.append((slot, [], str(exc)))
+                continue
+            far = render.out_of_reach(cands, f"{quant.name}@{req.revision}")
+            out.append((slot, [] if far else cands, far))
         return out
 
     async def _facts(repo: str, revision: str) -> dict:
@@ -1520,6 +1522,14 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
                     rendered.append((c, cands))
             if not rendered:
                 out.append((slot, [], "no quant the rule allows renders here"))
+                continue
+            # Every quant the rule allows, out of reach of this slot by its weights alone:
+            # not a slot to spend starts on.
+            least = min(rendered, key=lambda r: min(c.estimate.weights - c.estimate.offloaded
+                                                    for c in r[1]))
+            far = render.out_of_reach(least[1], least[0].key)
+            if far is not None:
+                out.append((slot, [], far))
                 continue
             # Measured first: the best that fits by the estimate and is downloaded -- any
             # predicts the rest, and a survey should not wait on a download -- else the

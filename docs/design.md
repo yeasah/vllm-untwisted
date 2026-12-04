@@ -1953,6 +1953,12 @@ within its band -- a KLD up to 10% over, a recall figure whose interval reaches 
 the figures are measurements. **A stale eval is kept**, its old scores flagged: quants are
 rarely republished worse, and leaving one out most likely leaves out the winner.
 
+**A slot out of reach is not started in** (2026-12-04, from use: a 27B rule fitted to a
+half-card slot spent a series of starts finding nothing). Before any start, a slot whose
+weights-on-the-GPU alone -- at the least of the quants allowed, with as much offloaded as the
+intent permits -- exceed its budget is unrenderable, with the figure (`render.out_of_reach`).
+Only that obvious case: the KV cache and overhead are estimates, and settling them is the fit's.
+
 **What a start held corrects what was predicted** (2026-12-04, from use). Without an expert
 cache, a KV type's capacity is predicted from the base's by bytes an element; nvfp4 on
 Qwen3.8-27B held 7% less (61,952 tokens, predicted 66,382). Refused at 64K, the fit marked that
