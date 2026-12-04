@@ -335,6 +335,10 @@ serve, the first "cannot" entries the format has to hold:
 - **External draft models** (`spec_models` with a `model`) fail on the target's quantized
   embeddings -- long-standing, and drafts have not been a priority. Harmless today: nothing
   renders `spec_models`. Whoever first does must consult this gap rather than offer them.
+- **Built-in MTP heads** (`method: 'mtp'`) do serve -- the one kind of draft worth offering
+  first -- with one condition a renderer must meet: the `speculative_config` names the quant's
+  revision itself. vLLM does not pass the target's revision through, so without it the draft
+  head is looked for on `main`, which for an EXL3 repo is not the quant being served.
 
 Both are a selector over quant format and model features with a "refused" assertion, and an
 expiry: the plugin version that closes it.
