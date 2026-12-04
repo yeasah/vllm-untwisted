@@ -2022,6 +2022,17 @@ What each pane is, and what it needs underneath:
   the pane holding the bound it would change, or makes the change itself. *Needs*: concurrency
   as a priority means predicting what more sequences cost, which nothing does yet.
 
+*Built 2026-12-03.* Eight panes -- Modes only for a model that has any -- with tabs and
+previous / next; every pane stays mounted and only the one on show is visible, so a survey's
+progress or a chart's zoom survives moving between them. The Model pane lists the catalogue
+with what each model's own checkpoint says (parameters, active ones, a vision tower) beside
+its catalogue facts (parsers, positioning, practical minimum), and shows the chosen one's card:
+its README fetched through the hub (`GET /api/readme`, front matter dropped), rendered as
+markdown and sanitized -- it is someone else's HTML -- with relative links and images pointed
+at the hub. What a model can do is now known from the model, not from a quant. Explore holds
+the slot, the survey, the priorities, the grid and keeping it; a compromise there also offers
+the pane that holds its bound.
+
 The draft the guide keeps is already the whole intent, so panes change how it is edited, not what
 is kept. Built in the order the backend allows: the quant rule and fit across candidates first
 (the Quality pane binds to them), then the panes over what exists, then each pane's new needs.

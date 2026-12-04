@@ -63,7 +63,7 @@ async function surveyed() {
     await waitFor(() => expect([...el.options].some((o) => o.value === value)).toBe(true));
     fireEvent.change(el, { target: { value } });
   };
-  await select(/^Model/, "Org/M");
+  await chooseModel();
   fireEvent.click(await screen.findByText("choose one quant exactly instead"));
   await select(/^Quant/, "EXL3");
   expect(await screen.findByText(/18.7 GiB of weights/)).toBeTruthy();
@@ -74,6 +74,11 @@ async function surveyed() {
 }
 
 beforeEach(() => sessionStorage.clear());
+
+/** The model, chosen from the list on the Model pane. */
+async function chooseModel(name = "M") {
+  fireEvent.click((await screen.findByText(name, { selector: ".modellist b" })).closest("button")!);
+}
 
 describe("guide", () => {
   it("re-evaluates as bounds change, and applies a compromise", async () => {
@@ -101,8 +106,8 @@ describe("guide", () => {
   it("offers only what the model can do, and keeps an intent by its handle alone", async () => {
     const { created } = setup();
     await surveyed();
-    expect(screen.queryByText("tools")).toBeNull();          // no tool parser catalogued
-    expect(screen.queryByText("vision")).toBeNull();         // no vision tower
+    expect(screen.queryByText("tools", { selector: "label" })).toBeNull();          // no tool parser catalogued
+    expect(screen.queryByText("vision", { selector: "label" })).toBeNull();         // no vision tower
     const handle = screen.getByPlaceholderText("e.g. coder");
     fireEvent.change(handle, { target: { value: "coder" } });
     fireEvent.click(screen.getByText("Create intent"));
@@ -134,18 +139,12 @@ describe("guide, before and around a survey", () => {
     expect(screen.queryByText(/letters, digits/)).toBeNull();
   });
 
-  it("asks what a model can do only once a revision says", async () => {
+  it("offers what a model can do as soon as it is chosen", async () => {
     setup({ toolParser: true });
     render(<Guide />);
-    const el = (await screen.findByText(/^Model/)).closest("label")!.querySelector("select")!;
-    await waitFor(() => expect([...el.options].some((o) => o.value === "Org/M")).toBe(true));
-    fireEvent.change(el, { target: { value: "Org/M" } });
-    fireEvent.click(await screen.findByText("choose one quant exactly instead"));
-    expect(screen.queryByText("tools")).toBeNull();          // no quant yet: nothing known
-    const q = (await screen.findByText(/^Quant/)).closest("label")!.querySelector("select")!;
-    await waitFor(() => expect([...q.options].some((o) => o.value === "EXL3")).toBe(true));
-    fireEvent.change(q, { target: { value: "EXL3" } });
-    expect(await screen.findByText("tools")).toBeTruthy();   // a tool parser catalogued
+    expect(screen.queryByText("tools", { selector: "label" })).toBeNull();          // no model yet: nothing known
+    await chooseModel();
+    expect(await screen.findByText("tools", { selector: "label" })).toBeTruthy();   // a tool parser catalogued
   });
 });
 
@@ -153,7 +152,7 @@ describe("guide defaults", () => {
   it("starts with tools, reasoning and four requests at once", async () => {
     const { created } = setup({ toolParser: true });
     await surveyed();
-    expect((screen.getByText("tools").querySelector("input") as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByText("tools", { selector: "label" }).querySelector("input") as HTMLInputElement).checked).toBe(true);
     const seqs = screen.getByText(/^Most requests at once/).closest("label")!.querySelector("input")!;
     expect(seqs.value).toBe("4");
     fireEvent.change(screen.getByPlaceholderText("e.g. coder"), { target: { value: "coder" } });
@@ -224,9 +223,7 @@ describe("guide, choosing the quant by evals", () => {
   it("draws the eval set, makes a clicked point a limit, and surveys the broadest rule", async () => {
     const { selects, evaluated, surveyed_, created } = setupEvals();
     render(<Guide />);
-    const el = (await screen.findByText(/^Model/)).closest("label")!.querySelector("select")!;
-    await waitFor(() => expect([...el.options].some((o) => o.value === "Org/M")).toBe(true));
-    fireEvent.change(el, { target: { value: "Org/M" } });
+    await chooseModel();
     const evalsMode = await screen.findByText("by quality evals");
     await waitFor(() => expect(evalsMode.querySelector("input")!.disabled).toBe(false));
     fireEvent.click(evalsMode.querySelector("input")!);
@@ -258,9 +255,7 @@ describe("guide, choosing the quant by evals", () => {
 describe("guide, a rule across the family", () => {
   async function opened() {
     render(<Guide />);
-    const el = (await screen.findByText(/^Model/)).closest("label")!.querySelector("select")!;
-    await waitFor(() => expect([...el.options].some((o) => o.value === "Org/M")).toBe(true));
-    fireEvent.change(el, { target: { value: "Org/M" } });
+    await chooseModel();
   }
 
   it("chooses by bit rate among every quant of the family, unless narrowed", async () => {
@@ -300,10 +295,8 @@ describe("guide, what the catalogue says of a model", () => {
     serve("/api/catalogue", [{ id: "cat_m", name: "Org/M", use: "agentic", min_vram: 24,
                                entries: { quant: [{ id: "cat_q", name: "EXL3", repo: "org/m" }] } }]);
     render(<Guide />);
-    const el = (await screen.findByText(/^Model/)).closest("label")!.querySelector("select")!;
-    await waitFor(() => expect([...el.options].some((o) => o.value === "Org/M")).toBe(true));
-    fireEvent.change(el, { target: { value: "Org/M" } });
-    expect(await screen.findByText(/practical on a 24 GB card or larger · positioned for agent work/)).toBeTruthy();
+    await chooseModel();
+    expect(await screen.findByText(/Practical on a 24 GB card or larger\. Positioned for agent work/)).toBeTruthy();
     expect(await screen.findByText(/card0 has 15.5 GiB; Org\/M is practical on 24 GB or more/)).toBeTruthy();
     await waitFor(() => expect(selects.at(-1)!.select).toMatchObject({ use: "agentic" }));
   });
@@ -311,10 +304,8 @@ describe("guide, what the catalogue says of a model", () => {
   it("starts a model positioned for nothing in particular at conversation", async () => {
     const { selects } = setupEvals();
     render(<Guide />);
-    const el = (await screen.findByText(/^Model/)).closest("label")!.querySelector("select")!;
-    await waitFor(() => expect([...el.options].some((o) => o.value === "Org/M")).toBe(true));
-    fireEvent.change(el, { target: { value: "Org/M" } });
-    expect(await screen.findByText(/small enough for any card that runs the appliance/)).toBeTruthy();
+    await chooseModel();
+    expect(await screen.findByText(/Small enough for any card that runs the appliance/)).toBeTruthy();
     await waitFor(() => expect(selects.at(-1)!.select).toMatchObject({ use: "chat" }));
   });
 });
@@ -339,9 +330,7 @@ describe("guide, modes", () => {
   }
   async function opened() {
     render(<Guide />);
-    const el = (await screen.findByText(/^Model/)).closest("label")!.querySelector("select")!;
-    await waitFor(() => expect([...el.options].some((o) => o.value === "Org/M")).toBe(true));
-    fireEvent.change(el, { target: { value: "Org/M" } });
+    await chooseModel();
   }
 
   it("says a LoRA mode's rank and cost, surveys with it, and keeps it on the intent", async () => {
@@ -375,5 +364,45 @@ describe("guide, modes", () => {
     await waitFor(() => expect(fast.disabled).toBe(true));
     expect(screen.getByText(/LoRA is refused on EXL3 MoE models/)).toBeTruthy();
     expect(screen.getByText("Instruct").closest("label")!.querySelector("input")!.disabled).toBe(false);
+  });
+});
+
+describe("guide, as panes", () => {
+  const shown = () => document.querySelector("section.pane:not([hidden])")!.getAttribute("aria-label");
+
+  it("goes pane by pane once there is a model, and offers modes only where there are any", async () => {
+    setup();
+    render(<Guide />);
+    expect(shown()).toBe("model");
+    expect((screen.getByText("2 · Use") as HTMLButtonElement).disabled).toBe(true);
+    await chooseModel();
+    expect(screen.queryByText(/· Modes$/)).toBeNull();            // this model has none
+    fireEvent.click(screen.getAllByText("Use →")[0]);
+    expect(shown()).toBe("use");
+    fireEvent.click(screen.getByText(/· Explore$/));
+    expect(shown()).toBe("explore");
+    fireEvent.click(screen.getAllByText("← Advanced").find((b) => !b.closest("[hidden]"))!);
+    expect(shown()).toBe("advanced");
+  });
+
+  it("takes a compromise to the pane that holds its bound", async () => {
+    setup();
+    await surveyed();
+    const slider = screen.getByText(/^At most .* slower than resident$/).closest("label")!.querySelector("input")!;
+    fireEvent.change(slider, { target: { value: "3" } });
+    fireEvent.click(await screen.findByText("see Performance"));
+    expect(shown()).toBe("performance");
+  });
+});
+
+describe("model card", () => {
+  it("is sanitized, and its relative links point at the hub", async () => {
+    const { render: card } = await import("../components/ModelCard");
+    const html = card("# M\n\n<script>alert(1)</script><img src=\"fig.png\" onerror=\"x()\">\n\n"
+                      + "See [cfg](config.json) and [web](https://example.com).", "Org/M");
+    expect(html).not.toMatch(/script|onerror/);
+    expect(html).toContain('src="https://huggingface.co/Org/M/resolve/main/fig.png"');
+    expect(html).toContain('href="https://huggingface.co/Org/M/blob/main/config.json"');
+    expect(html).toMatch(/href="https:\/\/example.com"[^>]*target="_blank"/);
   });
 });

@@ -116,12 +116,6 @@ export function QuantRule({ mode, onMode, families, ladders, lines, onLines, min
         <>
           <p className="quiet">{summary(members, rule)}</p>
           <div className="row">
-            <label>Used for
-              <select value={rule.use} onChange={(e) => set({ use: e.target.value as Rule["use"] })}>
-                <option value="agentic">agent work (tools, code)</option>
-                <option value="chat">conversation</option>
-              </select>
-            </label>
             <label>Quality means
               <select value={rule.rank_by} onChange={(e) => set({ rank_by: e.target.value })}>
                 {[...METRICS, "bits"].map((m) => <option key={m} value={m}>{METRIC_LABELS[m]}</option>)}

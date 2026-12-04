@@ -1168,6 +1168,16 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
         repo = app.state.store.get_entry(c.quant_id).doc["repo"]
         return {**c.to_doc(), "cached": _cached(repo, c.revision)}
 
+    @api.get("/readme")
+    async def model_readme(repo: str, revision: str = "main") -> dict:
+        """A repo's model card, as markdown -- the hub caches it, so a second read is local."""
+        try:
+            got = await templates.run({"op": "readme", "repo": repo, "revision": revision},
+                                      DEFAULT_LAUNCHER, timeout=60.0)
+        except engine_env.EngineEnvError as exc:
+            raise HTTPException(502, str(exc)) from exc
+        return {"repo": repo, "revision": revision, "text": got["text"]}
+
     @api.get("/loras")
     async def model_loras(model: str) -> dict:
         """A base model's catalogue LoRAs, each with its rank read ahead from its config --

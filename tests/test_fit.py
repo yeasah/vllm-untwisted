@@ -969,3 +969,15 @@ async def test_a_survey_with_a_lora_mode_measures_with_its_adapter(box):
     s = app.state.surveys[sid]
     assert s["state"] == "done", s
     assert [a["lora_rank"] for a in s["attempts"]] == [32]
+
+
+async def test_a_model_card_is_read_through_the_hub(box, monkeypatch):
+    c, store, app = box
+    from vllm_untwisted import templates
+
+    async def hub(request, launcher, timeout=0):
+        assert request == {"op": "readme", "repo": "Org/M", "revision": "main"}
+        return {"text": "# M\n\nA model."}
+    monkeypatch.setattr(templates, "run", hub)
+    r = (await c.get("/api/readme", params={"repo": "Org/M"})).json()
+    assert r["text"].startswith("# M")

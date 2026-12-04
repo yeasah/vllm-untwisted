@@ -117,3 +117,28 @@ details.advanced > * + * { margin-top: 6px; }
 .modes { display: grid; gap: 2px; margin-top: 8px; }
 .modes label.mode { display: block; }
 .modes code { font-size: 12px; }
+.panetabs { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.panetabs button.on { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.panetabs .add { margin-left: auto; }
+section.pane[hidden] { display: none; }
+.pane h2 { cursor: default; }
+.panenav { justify-content: space-between; margin-top: 14px; border-top: 1px solid var(--line); padding-top: 10px; }
+.panenav .next { margin-left: auto; }
+.modelpane { display: grid; grid-template-columns: minmax(220px, 320px) 1fr; gap: 16px; align-items: start; margin-top: 8px; }
+@media (max-width: 760px) { .modelpane { grid-template-columns: 1fr; } }
+.modellist { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; max-height: 70vh; overflow: auto; }
+.modellist button { width: 100%; text-align: left; display: block; padding: 6px 8px; }
+.modellist button.on { border-color: var(--accent); background: var(--bg); }
+.badges { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; }
+.badges i { font-style: normal; font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 99px; padding: 0 6px; }
+.modeldetail h3 { margin: 0 0 4px; }
+.modelcard .readme { max-height: 60vh; overflow: auto; border: 1px solid var(--line); border-radius: 8px; padding: 4px 14px; background: var(--bg); font-size: 14px; }
+.modelcard .readme img { max-width: 100%; height: auto; }
+.modelcard .readme table { border-collapse: collapse; display: block; overflow-x: auto; }
+.modelcard .readme td, .modelcard .readme th { border: 1px solid var(--line); padding: 2px 6px; }
+.modelcard .readme pre { overflow-x: auto; }
+.compromise { display: inline-flex; gap: 4px; align-items: center; }
+.keep { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 8px; }
+.keep h3 { margin: 0 0 4px; font-size: 14px; }
+.modeldetail { min-width: 0; }
+.modelcard .readme { overflow-wrap: anywhere; }

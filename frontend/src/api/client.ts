@@ -273,6 +273,8 @@ export const api = {
   evaluate: (id: string, body: Bounds & { select?: Select | null; quants?: string[] | null }) =>
     call<Evaluation>("POST", `/api/surveys/${encodeURIComponent(id)}/evaluate`, body),
   evals: (model: string) => call<Evals>("GET", `/api/evals?model=${encodeURIComponent(model)}`),
+  readme: (repo: string) =>
+    call<{ repo: string; text: string }>("GET", `/api/readme?repo=${encodeURIComponent(repo)}`),
   loras: (model: string) => call<Loras>("GET", `/api/loras?model=${encodeURIComponent(model)}`),
   quants: (model: string) => call<Ladder[]>("GET", `/api/quants?model=${encodeURIComponent(model)}`),
   selectQuants: (body: { model: string; quant?: string | null; select: Select }) =>

@@ -12,6 +12,7 @@ import {
   type Select, type Selected, type Survey,
 } from "../api/client";
 import { useEvents } from "../api/events";
+import { ModelCard } from "../components/ModelCard";
 import { PointGrid } from "../components/PointGrid";
 import { formatMetric, type Metric } from "../components/QualityChart";
 import { k, KV_DTYPES, kvLabel } from "../names";
@@ -46,6 +47,8 @@ interface Draft {
   lines: string[] | null;
   /** The catalogue modes the intent will expose, by id. */
   modes: string[];
+  /** The pane on show. */
+  pane: string;
   chart: Metric;
   /** What the survey was of: a change to any of it needs another. */
   surveyKey: string | null;
@@ -57,7 +60,7 @@ interface Draft {
 const FRESH: Draft = {
   model: "", quant: "", revision: "", features: { tools: true, reasoning: true, vision: false },
   offloadGib: 16, slot: "", surveyId: null, handle: "", name: "", pinned: null, offloadVision: true,
-  quantMode: "evals", minBits: 4, chart: "kld", surveyKey: null, lines: null, modes: [],
+  quantMode: "evals", minBits: 4, chart: "kld", surveyKey: null, lines: null, modes: [], pane: "model",
   rule: { family: "", use: "agentic", rank_by: "kld", limits: [] },
   bounds: {
     at_least: { context: 32768, sequences: 4, kv_reserve: 1, loras: 1 },
@@ -93,7 +96,8 @@ export function Guide() {
   const [catalogue, setCatalogue] = useState<CatalogueModel[]>([]);
   const [box, setBox] = useState<Box | null>(null);
   const slots: BoxSlot[] = box?.slots ?? [];
-  const [params, setParams] = useState<FactsSummary["params"]>(null);
+  /** Each catalogue model's own checkpoint, summarized: what it is before any quant. */
+  const [modelFacts, setModelFacts] = useState<Record<string, FactsSummary>>({});
   const [revisions, setRevisions] = useState<Revisions | null>(null);
   const [sizes, setSizes] = useState<Record<string, FactsSummary>>({});
   const [facts, setFacts] = useState<FactsSummary | null>(null);
@@ -208,16 +212,30 @@ export function Guide() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [quantMode, revision, sizes, top?.quant_id, top?.revision]);
 
-  // Parameters are counted from the base model's own checkpoint: a quant's are packed.
+  // Every model's own checkpoint, a couple at a time: its parameters (a quant's are packed),
+  // its vision tower, its experts -- what the list says of each before one is chosen.
   useEffect(() => {
-    setParams(null);
-    if (!model) return;
-    api.facts(model, "main").then((f) => setParams(f.summary.params ?? null)).catch(() => {});
-  }, [model]);
+    const queue = [...catalogue];
+    const next = async (): Promise<void> => {
+      const m = queue.shift();
+      if (!m) return;
+      try {
+        const f = await api.facts(m.name, "main");
+        setModelFacts((all) => ({ ...all, [m.name]: f.summary }));
+      } catch {
+        /* a model the hub will not describe: its list entry says less */
+      }
+      return next();
+    };
+    next();
+    next();
+  }, [catalogue]);
+  const base = modelFacts[model];
+  const params = base?.params ?? null;
 
-  const moe = !!facts?.experts;
+  const moe = !!(facts ?? base)?.experts;
   const usesLora = draft.modes.some((id) => entry?.entries.mode?.find((m) => m.id === id)?.lora);
-  const multimodal = (facts?.vision_gib ?? 0) > 0;
+  const multimodal = ((facts ?? base)?.vision_gib ?? 0) > 0;
   const maxContext = facts?.max_position_embeddings ?? 131072;
   const cached = revisions?.revisions.find((r) => r.revision === revision)?.cached ?? false;
   // What a model can do: parsers from the catalogue, a vision tower from the checkpoint.
@@ -436,32 +454,147 @@ export function Guide() {
     surveyId.current = null;
   };
 
+  // -- the panes -------------------------------------------------------------------------
+  const modes = entry?.entries.mode ?? [];
+  const PANES = [
+    { id: "model", title: "Model" },
+    { id: "use", title: "Use" },
+    ...(modes.length ? [{ id: "modes", title: "Modes" }] : []),
+    { id: "quality", title: "Quality" },
+    { id: "concurrency", title: "Concurrency" },
+    { id: "performance", title: "Performance" },
+    { id: "advanced", title: "Advanced" },
+    { id: "explore", title: "Explore" },
+  ];
+  const at = Math.max(PANES.findIndex((p) => p.id === draft.pane), 0);
+  const go = (id: string) => update({ pane: id });
+  // Where each bound a compromise would change is set.
+  const paneOf: Record<string, string> = {
+    context: "use", kv_reserve: "concurrency", slowdown: "performance", exclude: "advanced",
+  };
+  const pane = (id: string, body: React.ReactNode) => (
+    <section key={id} className="card pane" hidden={PANES[at].id !== id} aria-label={id}>
+      {body}
+      <div className="row panenav">
+        {at > 0 && <button onClick={() => go(PANES[at - 1].id)}>← {PANES[at - 1].title}</button>}
+        {at < PANES.length - 1 && (
+          <button className="next" disabled={!model} onClick={() => go(PANES[at + 1].id)}>
+            {PANES[at + 1].title} →</button>
+        )}
+      </div>
+    </section>
+  );
+  const slotNow = slots.find((x) => (x.id ? x.name : "") === slot);
+
   return (
     <div className="guide">
       {error && <p className="error">{error}</p>}
+      <nav className="tabs panetabs">
+        {PANES.map((p, i) => (
+          <button key={p.id} className={i === at ? "on" : ""} disabled={!model && p.id !== "model"}
+                  onClick={() => go(p.id)}>{i + 1} · {p.title}</button>
+        ))}
+        <button className="add" onClick={reset} title="start again">start again</button>
+      </nav>
 
-      <section className="card">
-        <h2>1 · What <button className="add" onClick={reset} title="start again">start again</button></h2>
-        <div className="row">
-          <label>Model
-            <select value={model} onChange={(e) => {
-              // What it is for, as its publisher positions it: where the KLD mix starts.
-              const chosen = catalogue.find((m) => m.name === e.target.value);
-              update({ model: e.target.value, quant: "", revision: "",
-                       rule: { ...rule, use: chosen?.use === "agentic" ? "agentic" : "chat" } });
-            }}>
-              <option value="">choose…</option>
-              {catalogue.map((m) => <option key={m.id}>{m.name}</option>)}
-            </select>
-          </label>
-          {entry && (
-            <span className="quiet" title="a judgement of what it is usable on, not arithmetic on its smallest quant">
-              {entry.min_vram ? `practical on a ${entry.min_vram} GB card or larger`
-                : "small enough for any card that runs the appliance"}
-              {entry.use === "agentic" ? " · positioned for agent work" : ""}
-            </span>
-          )}
+      {pane("model", <>
+        <h2>The model</h2>
+        <p className="quiet">What to serve. Each is a base model; how it is quantized comes later, under Quality.</p>
+        <div className="modelpane">
+          <ul className="modellist">
+            {catalogue.map((m) => {
+              const f = modelFacts[m.name];
+              return (
+                <li key={m.id}>
+                  <button className={m.name === model ? "on" : ""} onClick={() => {
+                    // What it is for, as its publisher positions it: where the KLD mix starts.
+                    update({ model: m.name, quant: "", revision: "", modes: [],
+                             rule: { ...rule, use: m.use === "agentic" ? "agentic" : "chat" } });
+                  }}>
+                    <b>{m.name.split("/")[1] ?? m.name}</b>
+                    <span className="quiet"> {m.name.split("/")[0]}</span>
+                    <span className="badges">
+                      {f?.params && <i>{billions(f.params.total)}{f.experts ? ` · ${billions(f.params.active)} active` : ""}</i>}
+                      {(f?.vision_gib ?? 0) > 0 && <i>vision</i>}
+                      {m.tool_parser && <i>tools</i>}
+                      {m.reasoning_parser && <i>reasoning</i>}
+                      {m.use === "agentic" && <i>agentic</i>}
+                      <i title="a practical minimum card">{m.min_vram ? `${m.min_vram} GB+` : "any card"}</i>
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+          <div className="modeldetail">
+            {!entry && <p className="quiet">Choose a model on the left.</p>}
+            {entry && <>
+              <h3>{entry.name}</h3>
+              <p>
+                {params ? `${billions(params.total)} parameters` + (params.active < params.total * 0.9
+                  ? `, ${billions(params.active)} active a token` : "") + ". " : ""}
+                Text{multimodal ? " and images" : ""}
+                {offered.tools ? "; calls tools" : ""}{offered.reasoning ? "; reasons before answering" : ""}.
+                {" "}{entry.min_vram ? `Practical on a ${entry.min_vram} GB card or larger.`
+                  : "Small enough for any card that runs the appliance."}
+                {entry.use === "agentic" ? " Positioned for agent work." : ""}
+              </p>
+              <ModelCard repo={entry.name} />
+            </>}
+          </div>
         </div>
+      </>)}
+
+      {pane("use", <>
+        <h2>What it is for</h2>
+        <p className="quiet">
+          What you know first about how it will be used. These shape what quality means and how
+          much memory each session takes.
+        </p>
+        <div className="row">
+          <label>Used for
+            <select value={rule.use} onChange={(e) => update({ rule: { ...rule, use: e.target.value as Rule["use"] } })}>
+              <option value="agentic">agent work (tools, code)</option>
+              <option value="chat">conversation</option>
+            </select>
+            <span className="hint">weighs quality by the kind of text it will see</span>
+          </label>
+          <label>At least this context
+            <select value={bounds.at_least.context}
+                    onChange={(e) => set((b) => { b.at_least.context = Number(e.target.value); return b; })}>
+              {contextChoices.map((c) => <option key={c} value={c}>{k(c)}</option>)}
+              {!contextChoices.includes(bounds.at_least.context) &&
+                <option value={bounds.at_least.context}>{k(bounds.at_least.context)}</option>}
+            </select>
+            <span className="hint">the longest session, prompt and answer together</span>
+          </label>
+        </div>
+        {(offered.tools || offered.reasoning || offered.vision) && (
+          <div className="row">
+            <span className="quiet">It should:</span>
+            {(["tools", "reasoning", "vision"] as const).filter((f) => offered[f]).map((f) => (
+              <label key={f} className="check">
+                <input type="checkbox" checked={features[f]}
+                       onChange={(e) => update({ features: { ...features, [f]: e.target.checked } })} /> {f}
+              </label>
+            ))}
+          </div>
+        )}
+      </>)}
+
+      {modes.length > 0 && pane("modes", <>
+        <h2>Modes</h2>
+        <Modes modes={modes} loras={loras} chosen={draft.modes}
+               onChange={(m) => update({ modes: m })} batch={bounds.at_least.loras ?? 1}
+               refused={moe ? loras?.refused[quantMode === "exact"
+                 ? ladders.find((l) => l.name === quant)?.family ?? "" : rule.family] ?? null : null} />
+      </>)}
+
+      {pane("quality", <>
+        <h2>Quality</h2>
+        <p className="quiet">
+          How it is quantized: smaller weights leave more room, and lose some of what the full model knows.
+        </p>
         {model && (
           <QuantRule mode={quantMode} onMode={changeMode} families={quantFamilies} ladders={familyLadders}
                      lines={lines} onLines={(l) => update({ lines: l })} minBits={minBits}
@@ -490,8 +623,7 @@ export function Guide() {
         )}
         {facts && (
           <p className="quiet">
-            {params ? `${billions(params.total)} parameters` + (params.active < params.total * 0.9
-              ? `, ${billions(params.active)} active` : "") + " · " : ""}
+            {quantMode === "exact" ? "This quant: " : "The best it allows: "}
             <span title={`${facts.weights_gib} GiB in its files`}>
               {facts.vram_gib ?? facts.weights_gib} GiB of weights on the GPU</span>
             {facts.embedding_on_host && facts.embedding_gib
@@ -502,22 +634,60 @@ export function Guide() {
             <span title="the checkpoint's architecture"> · {facts.architecture}</span>
           </p>
         )}
-        {/* What a model can do is known only once a revision is: shown from then. */}
-        {facts && <div className="row">
-          {(["tools", "reasoning", "vision"] as const).filter((f) => offered[f]).map((f) => (
-            <label key={f} className="check">
-              <input type="checkbox" checked={features[f]}
-                     onChange={(e) => update({ features: { ...features, [f]: e.target.checked } })} /> {f}
-            </label>
-          ))}
-          {wanted.vision && !moe && (
-            <label className="check">
-              <input type="checkbox" checked={draft.offloadVision}
-                     onChange={(e) => update({ offloadVision: e.target.checked })} />
-              keep the vision tower in host RAM ({facts.vision_gib} GiB)
+      </>)}
+
+      {pane("concurrency", <>
+        <h2>Concurrency</h2>
+        <p className="quiet">
+          How many requests it serves at once. Past each of these, requests wait their turn: the
+          first token comes later, though nothing fails.
+        </p>
+        <div className="row">
+          <label>Most requests at once
+            <NumberField value={bounds.at_least.sequences} min={1}
+                         onChange={(v) => set((b) => { b.at_least.sequences = v; return b; })} />
+            <span className="hint">
+              several at once cost little on their own -- they share the model -- and an agent harness
+              often runs a few in parallel
+            </span>
+          </label>
+          <label>Of those, at full context together
+            <NumberField value={bounds.at_least.kv_reserve} min={1} max={bounds.at_least.sequences} step={0.5}
+                         disabled={bounds.at_least.sequences === 1}
+                         onChange={(v) => set((b) => { b.at_least.kv_reserve = v; return b; })} />
+            <span className="hint">
+              {bounds.at_least.sequences === 1
+                ? "one sequence: one session at full length"
+                : `room in the KV cache for this many full-length sessions; the rest share what is left (1 to ${bounds.at_least.sequences}). Each one more costs a whole context of KV.`}
+            </span>
+          </label>
+          {usesLora && (
+            <label>LoRAs in one batch
+              <NumberField value={bounds.at_least.loras ?? 1} min={1} max={bounds.at_least.sequences}
+                           onChange={(v) => set((b) => { b.at_least.loras = v; return b; })} />
+              <span className="hint">
+                requests for different adapters ({draft.modes.map((id) => modes.find((m) => m.id === id))
+                  .filter((m) => m?.lora).map((m) => m!.name).join(", ")}) share a batch up to this many;
+                past it they wait their turn. Each costs its own LoRA buffers.
+              </span>
             </label>
           )}
-          {moe && (
+        </div>
+      </>)}
+
+      {pane("performance", <>
+        <h2>Performance</h2>
+        {!moe ? (
+          <p className="quiet">
+            Nothing to set for {model || "this model"}: a dense model's weights all stay in VRAM, so it
+            decodes as fast as the card does.
+          </p>
+        ) : <>
+          <p className="quiet">
+            A mixture of experts reads only a few experts a token, so those it uses least can live in
+            host RAM -- and decoding slows when it needs one that is not in VRAM.
+          </p>
+          <div className="row">
             <label>Host RAM for offloaded weights (GiB)
               <NumberField value={offloadGib} min={0} max={hostCap ?? undefined}
                            onChange={(v) => update({ offloadGib: v })} />
@@ -528,25 +698,43 @@ export function Guide() {
                   ${box.memory.available_gib} free now -- shared with everything else on it.`}
               </span>
             </label>
-          )}
-          {wanted.vision && moe && (
-            <label className="check">
-              <input type="checkbox" checked={draft.offloadVision}
-                     onChange={(e) => update({ offloadVision: e.target.checked })} />
-              the vision tower too ({facts.vision_gib} GiB)
+            <label>At most {Math.round(bounds.at_most.slowdown * 100)}% slower than resident
+              <input type="range" min={1} max={90} value={Math.round(bounds.at_most.slowdown * 100)}
+                     onChange={(e) => set((b) => { b.at_most.slowdown = Number(e.target.value) / 100; return b; })} />
+              <span className="hint">than if every expert were in VRAM: the price of fitting a larger model</span>
             </label>
-          )}
-        </div>}
-        {model && (
-          <Modes modes={entry?.entries.mode ?? []} loras={loras} chosen={draft.modes}
-                 onChange={(m) => update({ modes: m })} batch={bounds.at_least.loras ?? 1}
-                 refused={moe ? loras?.refused[quantMode === "exact"
-                   ? ladders.find((l) => l.name === quant)?.family ?? "" : rule.family] ?? null : null} />
-        )}
-      </section>
+          </div>
+        </>}
+      </>)}
 
-      <section className="card">
-        <h2>2 · Where</h2>
+      {pane("advanced", <>
+        <h2>Advanced</h2>
+        <p className="quiet">Choices with good defaults, for when they matter.</p>
+        <div className="row">
+          <span className="quiet">Never use KV:</span>
+          {KV_DTYPES.map((d) => (
+            <label key={d} className="check" title={d}>
+              <input type="checkbox" checked={excluded.includes(d)}
+                     onChange={(e) => set((b) => {
+                       const now = b.exclude.kv_cache_dtype ?? [];
+                       b.exclude.kv_cache_dtype = e.target.checked ? [...now, d] : now.filter((x) => x !== d);
+                       return b;
+                     })} /> {kvLabel(d)}
+            </label>
+          ))}
+        </div>
+        {wanted.vision && (
+          <label className="check">
+            <input type="checkbox" checked={draft.offloadVision}
+                   onChange={(e) => update({ offloadVision: e.target.checked })} />
+            {moe ? "the vision tower in host RAM too" : "keep the vision tower in host RAM"}
+            {(facts ?? base)?.vision_gib ? ` (${(facts ?? base)!.vision_gib} GiB)` : ""}
+          </label>
+        )}
+      </>)}
+
+      {pane("explore", <>
+        <h2>Explore</h2>
         <div className="row">
           <label>Slot
             <select value={slot} onChange={(e) => update({ slot: e.target.value })}>
@@ -569,20 +757,20 @@ export function Guide() {
           )}
           {survey?.state === "running" && <button onClick={() => api.cancelFit()}>cancel</button>}
         </div>
-        {box && <BoxLine box={box} slot={slots.find((s) => (s.id ? s.name : "") === slot)} />}
+        {box && <BoxLine box={box} slot={slotNow} />}
         {(() => {
           // Nominal card sizes: a "16 GB" card reports 15.9 GiB, and a slot keeps a little back.
-          const s = slots.find((x) => (x.id ? x.name : "") === slot);
-          const has = s ? s.vram_gib * s.gpus.length : null;
+          const has = slotNow ? slotNow.vram_gib * slotNow.gpus.length : null;
           return entry?.min_vram && has !== null && has < entry.min_vram * 0.95 ? (
             <p className="warn">
-              {s!.name} has {has.toFixed(1)} GiB; {model} is practical on {entry.min_vram} GB or more.
+              {slotNow!.name} has {has.toFixed(1)} GiB; {model} is practical on {entry.min_vram} GB or more.
               A survey will say what fits, but expect little.
             </p>
           ) : null;
         })()}
         <p className="quiet">
-          One engine start at the context floor below, measured; everything else is predicted from it.
+          One engine start, measured; everything else -- every quant, KV type and context -- is predicted
+          from it, and every change below is judged again without another.
         </p>
         {download && (
           <div className="row">
@@ -595,130 +783,80 @@ export function Guide() {
         )}
         {progress.length > 0 && <pre className="progress">{progress.join("\n")}</pre>}
         {surveyStale && (
-          <p className="warn">The survey was of another quant choice; survey again for this one.</p>
+          <p className="warn">The survey was of another quant choice or other modes; survey again for these.</p>
         )}
         {survey && survey.state !== "running" && survey.state !== "done" && (
           <p className="warn">Survey {survey.state}{survey.error ? `: ${survey.error}` : ""}</p>
         )}
-      </section>
-
-      <section className={`card ${survey?.state === "done" ? "" : "inert"}`}>
-        <h2>3 · Explore</h2>
-        <div className="row">
-          <label>At least this context
-            <select value={bounds.at_least.context}
-                    onChange={(e) => set((b) => { b.at_least.context = Number(e.target.value); return b; })}>
-              {contextChoices.map((c) => <option key={c} value={c}>{k(c)}</option>)}
-              {!contextChoices.includes(bounds.at_least.context) &&
-                <option value={bounds.at_least.context}>{k(bounds.at_least.context)}</option>}
-            </select>
-          </label>
-          <label>Most requests at once
-            <NumberField value={bounds.at_least.sequences} min={1}
-                         onChange={(v) => set((b) => { b.at_least.sequences = v; return b; })} />
-          </label>
-          {usesLora && (
-            <label>LoRAs in one batch
-              <NumberField value={bounds.at_least.loras ?? 1} min={1} max={bounds.at_least.sequences}
-                           onChange={(v) => set((b) => { b.at_least.loras = v; return b; })} />
-              <span className="hint">
-                requests for different adapters share a batch up to this many; past it they wait
-                their turn. Each costs its own LoRA buffers.
-              </span>
-            </label>
+        <div className={survey?.state === "done" ? "" : "inert"}>
+          <Priorities prefer={bounds.prefer}
+                      offered={PRIORITIES.filter((p) => p !== "quality" || quantMode !== "exact")}
+                      onChange={(prefer) => set((b) => { b.prefer = prefer; return b; })} />
+          {pinned && (
+            <p className="pinned note">
+              Chosen by hand: {pinned.point.quant ? `${pinned.point.quant}, ` : ""}
+              {kvLabel(pinned.point.kv_cache_dtype)} at {k(pinned.point.context)} --
+              the other KV types are ruled out and the context floor set to it
+              {pinned.point.quant ? "; the intent will name that quant exactly" : ""}.
+              <button onClick={unpin}>unpin</button>
+            </p>
           )}
-          <label>Of those, at full context together
-            <NumberField value={bounds.at_least.kv_reserve} min={1} max={bounds.at_least.sequences} step={0.5}
-                         disabled={bounds.at_least.sequences === 1}
-                         onChange={(v) => set((b) => { b.at_least.kv_reserve = v; return b; })} />
-            <span className="hint">
-              {bounds.at_least.sequences === 1
-                ? "one sequence: one session at full length"
-                : `room in the KV cache for this many full-length sessions; the rest share what is left (1 to ${bounds.at_least.sequences})`}
-            </span>
-          </label>
-          {moe && (
-            <label>At most {Math.round(bounds.at_most.slowdown * 100)}% slower than resident
-              <input type="range" min={1} max={90} value={Math.round(bounds.at_most.slowdown * 100)}
-                     onChange={(e) => set((b) => { b.at_most.slowdown = Number(e.target.value) / 100; return b; })} />
-            </label>
+          {evaluation?.why && <p className="warn">{evaluation.why}</p>}
+          {evaluation && (
+            <>
+              {ruled && (
+                <QuantTable points={evaluation.points} choice={evaluation.choice} metric={rankedBy}
+                            shown={gridQuant} onShow={setShownQuant}
+                            cached={new Set((survey?.quants ?? []).filter((c) => c.cached)
+                                                                    .map((c) => `${c.quant}@${c.revision}`))} />
+              )}
+              <PointGrid points={ruled ? evaluation.points.filter((p) => p.context > 0 && p.quant === gridQuant)
+                           : evaluation.points}
+                         choice={evaluation.choice} onPick={pick} />
+              {note && <p className="warn">{note}</p>}
+              {evaluation.choice ? (
+                <p className="choice">
+                  Chosen: {evaluation.choice.quant && <><b>{evaluation.choice.quant}</b> with </>}
+                  <b>{kvLabel(evaluation.choice.kv_cache_dtype)}</b> KV at <b>{k(evaluation.choice.context)}</b>
+                  {evaluation.choice.slowdown != null &&
+                    `, ~${Math.round(evaluation.choice.slowdown * 100)}% slower than resident`}
+                  <span className="quiet"> -- or choose another cell</span>
+                </p>
+              ) : (
+                <div className="compromises">
+                  <p className="warn">Nothing in this slot meets these bounds. It would with:</p>
+                  {evaluation.compromises.map((c) => (
+                    <span key={c.detail} className="compromise">
+                      <button onClick={() => apply(c)}>{c.detail}</button>
+                      {paneOf[c.bound] && (
+                        <button className="add" onClick={() => go(paneOf[c.bound])}>
+                          see {PANES.find((p) => p.id === paneOf[c.bound])?.title}</button>
+                      )}
+                    </span>
+                  ))}
+                  {evaluation.compromises.length === 0 && <p className="quiet">no single change found</p>}
+                </div>
+              )}
+            </>
           )}
         </div>
-        <div className="row">
-          <span className="quiet">Never use KV:</span>
-          {KV_DTYPES.map((d) => (
-            <label key={d} className="check" title={d}>
-              <input type="checkbox" checked={excluded.includes(d)}
-                     onChange={(e) => set((b) => {
-                       const now = b.exclude.kv_cache_dtype ?? [];
-                       b.exclude.kv_cache_dtype = e.target.checked ? [...now, d] : now.filter((x) => x !== d);
-                       return b;
-                     })} /> {kvLabel(d)}
+        <div className={`keep ${evaluation?.choice ? "" : "inert"}`}>
+          <h3>Keep it</h3>
+          <div className="row">
+            <label>Handle clients send
+              <input value={handle} onChange={(e) => update({ handle: e.target.value })} placeholder="e.g. coder" />
+              {handle && handleProblem && <span className="hint warn">{handleProblem}</span>}
             </label>
-          ))}
+            <label>Name (optional)
+              <input value={name} onChange={(e) => update({ name: e.target.value })} placeholder={handle || "the handle"} />
+            </label>
+            <button disabled={!handle || !!handleProblem} onClick={() => save(false)}>Create intent</button>
+            <button disabled={!handle || !!handleProblem} onClick={() => save(true)}>Create and fit</button>
+          </div>
+          {keepError && <p className="error">{keepError}</p>}
+          {saved && <p className="note">Created {saved}. <a href="#/intents">See intents</a></p>}
         </div>
-        <Priorities prefer={bounds.prefer}
-                    offered={PRIORITIES.filter((p) => p !== "quality" || quantMode !== "exact")}
-                    onChange={(prefer) => set((b) => { b.prefer = prefer; return b; })} />
-        {pinned && (
-          <p className="pinned note">
-            Chosen by hand: {pinned.point.quant ? `${pinned.point.quant}, ` : ""}
-            {kvLabel(pinned.point.kv_cache_dtype)} at {k(pinned.point.context)} --
-            the other KV types are ruled out and the context floor set to it
-            {pinned.point.quant ? "; the intent will name that quant exactly" : ""}.
-            <button onClick={unpin}>unpin</button>
-          </p>
-        )}
-        {evaluation?.why && <p className="warn">{evaluation.why}</p>}
-        {evaluation && (
-          <>
-            {ruled && (
-              <QuantTable points={evaluation.points} choice={evaluation.choice} metric={rankedBy}
-                          shown={gridQuant} onShow={setShownQuant}
-                          cached={new Set((survey?.quants ?? []).filter((c) => c.cached)
-                                                                  .map((c) => `${c.quant}@${c.revision}`))} />
-            )}
-            <PointGrid points={ruled ? evaluation.points.filter((p) => p.context > 0 && p.quant === gridQuant)
-                         : evaluation.points}
-                       choice={evaluation.choice} onPick={pick} />
-            {note && <p className="warn">{note}</p>}
-            {evaluation.choice ? (
-              <p className="choice">
-                Chosen: {evaluation.choice.quant && <><b>{evaluation.choice.quant}</b> with </>}
-                <b>{kvLabel(evaluation.choice.kv_cache_dtype)}</b> KV at <b>{k(evaluation.choice.context)}</b>
-                {evaluation.choice.slowdown != null &&
-                  `, ~${Math.round(evaluation.choice.slowdown * 100)}% slower than resident`}
-                <span className="quiet"> -- or choose another cell</span>
-              </p>
-            ) : (
-              <div className="compromises">
-                <p className="warn">Nothing in this slot meets these bounds. It would with:</p>
-                {evaluation.compromises.map((c) => (
-                  <button key={c.detail} onClick={() => apply(c)}>{c.detail}</button>
-                ))}
-                {evaluation.compromises.length === 0 && <p className="quiet">no single change found</p>}
-              </div>
-            )}
-          </>
-        )}
-      </section>
-
-      <section className={`card ${evaluation?.choice ? "" : "inert"}`}>
-        <h2>4 · Keep</h2>
-        <div className="row">
-          <label>Handle clients send
-            <input value={handle} onChange={(e) => update({ handle: e.target.value })} placeholder="e.g. coder" />
-            {handle && handleProblem && <span className="hint warn">{handleProblem}</span>}
-          </label>
-          <label>Name (optional)
-            <input value={name} onChange={(e) => update({ name: e.target.value })} placeholder={handle || "the handle"} />
-          </label>
-          <button disabled={!handle || !!handleProblem} onClick={() => save(false)}>Create intent</button>
-          <button disabled={!handle || !!handleProblem} onClick={() => save(true)}>Create and fit</button>
-        </div>
-        {keepError && <p className="error">{keepError}</p>}
-        {saved && <p className="note">Created {saved}. <a href="#/intents">See intents</a></p>}
-      </section>
+      </>)}
     </div>
   );
 }

@@ -104,6 +104,24 @@ def adapter_config(entry: dict) -> dict:
     return {"config": json.loads(local.read_text())}
 
 
+def readme(request: dict) -> dict:
+    """A repo's README.md: its model card, shown in place since the hub's pages refuse to
+    be framed. Its front matter -- the metadata block between `---` lines -- is left out."""
+    from huggingface_hub import hf_hub_download
+
+    try:
+        local = Path(hf_hub_download(request["repo"], "README.md",
+                                     revision=request.get("revision")))
+    except Exception as exc:
+        raise SystemExit(f"cannot read {request['repo']}'s README.md: {exc}") from exc
+    text = local.read_text(errors="replace")
+    if text.startswith("---"):
+        end = text.find("\n---", 3)
+        if end != -1:
+            text = text[end + 4:].lstrip("\n")
+    return {"text": text}
+
+
 def branches(request: dict) -> dict:
     """A repo's branches, as the hub lists them now. EXL3 repos publish a branch per bit
     rate, so this is the list of what can be chosen."""
@@ -176,6 +194,8 @@ def main(argv: list[str]) -> None:
         out = adapter(request)
     elif op == "adapter_config":
         out = adapter_config(request)
+    elif op == "readme":
+        out = readme(request)
     elif op == "branches":
         out = branches(request)
     elif op == "size":
