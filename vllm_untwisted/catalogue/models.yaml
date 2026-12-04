@@ -43,6 +43,217 @@
 #                        (docs/design.md, "Identity")
 
 models:
+- model: 'XHToken/Spark-X2.6-4B'
+  min_vram: 4
+  tool_parser: spark25
+  reasoning_parser: qwen3
+  quants:
+  - name: 'EXL3-UnstableLlama'
+    repo: 'UnstableLlama/Spark-X2.6-4B-exl3'
+    revisions: '[0-9.]*bpw'
+  chat_templates:
+  - name: 'Sharp-Spark'
+    repo: 'peculiar-ragdoll/Sharp-Spark-X2.6-4B-GGUF'
+
+- model: 'Qwen/Qwen3.5-9B'
+  min_vram: 8
+  tool_parser: qwen3_coder
+  reasoning_parser: qwen3
+  spec_models:
+  - method: 'mtp'
+    num_speculative_tokens: 3
+  chat_templates:
+  - name: 'Qwen-Sharp-Chat-Templates'
+    type: 'hf_repo'
+    repo: 'peculiar-ragdoll/Qwen-Sharp-Chat-Templates'
+    description: 'This is a drop-in fix for any Qwen3.5, 3.6, or 3.8 model, optimizing the models for knowledge work and coding.'
+  - name: 'Qwen-Fixed-Chat-Templates'
+    type: 'hf_repo'
+    repo: 'froggeric/Qwen-Fixed-Chat-Templates'
+    description: 'Fixed jinja chat templates for Qwen 3.5, 3.6 & 3.8 (v22.5)'
+  sampling_configs:
+  - name: 'Non-thinking'
+    description: 'Non-thinking mode for text tasks'
+    temperature: 1.0
+    top_p: 1.00
+    top_k: 20
+    min_p: 0.0
+    presence_penalty: 2.0
+    repetition_penalty: 1.0
+  - name: 'Non-thinking-VL'
+    description: 'Non-thinking mode for VL tasks'
+    temperature: 0.7
+    top_p: 0.80
+    top_k: 20
+    min_p: 0.0
+    presence_penalty: 1.5
+    repetition_penalty: 1.0
+  - name: 'Thinking'
+    description: 'Thinking mode for text tasks'
+    temperature: 1.0
+    top_p: 0.95
+    top_k: 20
+    min_p: 0.0
+    presence_penalty: 1.5
+    repetition_penalty: 1.0
+    standalone: false
+  - name: 'Thinking-Dev'
+    description: 'Thinking mode for VL or precise coding (e.g. WebDev) tasks'
+    temperature: 0.6
+    top_p: 0.95
+    top_k: 20
+    min_p: 0.0
+    presence_penalty: 0.0
+    repetition_penalty: 1.0
+  quants:
+  - name: 'EXL3-turboderp'
+    repo: 'turboderp/Qwen3.5-2B-exl3'
+    revisions: '[0-9.]*bpw'
+
+- model: 'Qwen/Qwen3.5-2B'
+  min_vram: 4
+  tool_parser: qwen3_coder
+  reasoning_parser: qwen3
+  spec_models:
+  - method: 'mtp'
+    num_speculative_tokens: 3
+  chat_templates:
+  - name: 'Qwen-Sharp-Chat-Templates'
+    type: 'hf_repo'
+    repo: 'peculiar-ragdoll/Qwen-Sharp-Chat-Templates'
+    description: 'This is a drop-in fix for any Qwen3.5, 3.6, or 3.8 model, optimizing the models for knowledge work and coding.'
+  - name: 'Qwen-Fixed-Chat-Templates'
+    type: 'hf_repo'
+    repo: 'froggeric/Qwen-Fixed-Chat-Templates'
+    description: 'Fixed jinja chat templates for Qwen 3.5, 3.6 & 3.8 (v22.5)'
+  sampling_configs:
+  - name: 'Non-thinking'
+    description: 'Non-thinking mode for text tasks'
+    temperature: 1.0
+    top_p: 1.00
+    top_k: 20
+    min_p: 0.0
+    presence_penalty: 2.0
+    repetition_penalty: 1.0
+  - name: 'Non-thinking-VL'
+    description: 'Non-thinking mode for VL tasks'
+    temperature: 0.7
+    top_p: 0.80
+    top_k: 20
+    min_p: 0.0
+    presence_penalty: 1.5
+    repetition_penalty: 1.0
+  - name: 'Thinking'
+    description: 'Thinking mode for text tasks'
+    temperature: 1.0
+    top_p: 0.95
+    top_k: 20
+    min_p: 0.0
+    presence_penalty: 1.5
+    repetition_penalty: 1.0
+    standalone: false
+  - name: 'Thinking-Dev'
+    description: 'Thinking mode for VL or precise coding (e.g. WebDev) tasks'
+    temperature: 0.6
+    top_p: 0.95
+    top_k: 20
+    min_p: 0.0
+    presence_penalty: 0.0
+    repetition_penalty: 1.0
+  quants:
+  - name: 'EXL3-yeasah'
+    repo: 'yeasah/Qwen3.5-2B-exl3'
+    revisions: '[0-9.]*bpw'
+
+- model: 'meta-models/Muse-Glimmer-30B'
+  tool_parser: muse_glimmer
+  reasoning_parser: muse_glimmer
+  spec_models:
+  - model: 'turboderp/Muse-Glimmer-30B-assistant-exl3'
+    method: 'dflash'
+    num_speculative_tokens: 15
+  quants:
+  - name: 'FP8'
+    repo: 'RedHatAI/Muse-Glimmer-30B-FP8-block'
+  - name: 'EXL3-yeasah'
+    repo: 'yeasah/Muse-Glimmer-30B-exl3'
+    revisions: '[0-9.]*bpw'
+  - name: 'EXL3-turboderp-plain'
+    repo: 'turboderp/Muse-Glimmer-30B-exl3'
+    revisions: '[0-9.]*bpw'
+  - name: 'EXL3-turboderp-SC'
+    repo: 'turboderp/Muse-Glimmer-30B-exl3'
+    revisions: 'SC_.*'
+
+- model: 'google/gemma-4-31B-it'
+  min_vram: 24
+  tool_parser: gemma4
+  reasoning_parser: gemma4
+  spec_models:
+  - model: 'google/gemma-4-31B-it-assistant'
+    num_speculative_tokens: 4
+  - model: 'turboderp/gemma4-31b-it-DFlash-exl3'
+    method: 'dflash'
+    num_speculative_tokens: 15
+    attention_backend: 'flash_attn'
+  chat_templates:
+  - name: 'vLLM built-in'
+    description: 'vLLM includes its own copy of a Gemma-4 chat template'
+    type: 'vllm'
+    path: 'examples/tool_chat_template_gemma4.jinja'
+  quants:
+  - name: 'FP8'
+    repo: 'RedHatAI/gemma-4-31B-it-FP8-Dynamic'
+  - name: 'EXL3-turboderp'
+    repo: 'turboderp/gemma-4-31B-it-exl3'
+    revisions: '.*bpw_mul1'
+
+- model: 'google/gemma-4-12B-it'
+  min_vram: 12
+  tool_parser: gemma4
+  reasoning_parser: gemma4
+  spec_models:
+  - model: 'google/gemma-4-12B-it-assistant'
+    num_speculative_tokens: 4
+  - model: 'z-lab/gemma4-12B-it-DFlash'
+    method: 'dflash'
+    num_speculative_tokens: 15
+    attention_backend: 'flash_attn'
+  chat_templates:
+  - name: 'vLLM built-in'
+    description: 'vLLM includes its own copy of a Gemma-4 chat template'
+    type: 'vllm'
+    path: 'examples/tool_chat_template_gemma4.jinja'
+  quants:
+  - name: 'FP8'
+    repo: 'RedHatAI/gemma-4-12B-it-FP8-Dynamic'
+  - name: 'EXL3-yeasah'
+    repo: 'yeasah/gemma-4-12B-it-exl3'
+    revisions: '.*bpw'
+  - name: 'EXL3-turboderp'
+    repo: 'turboderp/gemma-4-12B-it-exl3'
+    revisions: '.*bpw_mul1'
+
+- model: 'poolside/Laguna-S-2.1'
+  min_vram: 24
+  use: 'agentic'
+  tool_parser: 'poolside_v1'
+  reasoning_parser: 'poolside_v1'
+  spec_models:
+  - method: 'dflash'
+    model: 'poolside/Laguna-S-2.1-DFlash'
+    num_speculative_tokens: 7
+  chat_templates:
+  - name: 'Agentic-Chat-Template'
+    type: 'hf_repo'
+    repo: 'sanjxz/Laguna-S-2.1-Agentic-Chat-Template-Jinja'
+  quants:
+  - name: 'EXL3-turboderp'
+    repo: 'turboderp/Laguna-S-2.1-exl3'
+    revisions: '[0-9.]+bpw'
+  - name: 'FP8'
+    repo: 'poolside/Laguna-S-2.1-FP8'
+
 - model: 'poolside/Laguna-XS-2.1'
   min_vram: 12
   use: 'agentic'
@@ -62,8 +273,6 @@ models:
     revisions: '[0-9.]+bpw'
   - name: 'FP8'
     repo: 'poolside/Laguna-XS-2.1-FP8'
-  - name: 'NVFP4'
-    repo: 'poolside/Laguna-XS-2.1-NVFP4'
 
 - model: 'Qwen/Qwen3.8-Flash-Next'
   min_vram: 16
@@ -132,8 +341,6 @@ models:
     revisions: '[0-9]\.[1-9][0-9]bpw.*'
   - name: 'FP8'
     repo: 'Qwen/Qwen3.8-Flash-Next-FP8'
-  - name: 'NVFP4'
-    repo: 'nvidia/Qwen3.8-Flash-Next-NVFP4'
 
 - model: 'ornith-ai/Ornith-1.5-9B'
   min_vram: 8
@@ -304,8 +511,6 @@ models:
     revisions: '[0-9.]+bpw.*'
   - name: 'FP8'
     repo: 'Qwen/Qwen3.6-35B-A3B-FP8'
-  - name: 'NVFP4'
-    repo: 'nvidia/Qwen3.6-35B-A3B-NVFP4'
 
 - model: 'Qwen/Qwen3.8-27B'
   min_vram: 16
@@ -436,8 +641,6 @@ models:
     revisions: 'SC_[0-9.]+bpw_H[0-9]'
   - name: 'FP8'
     repo: 'Qwen/Qwen3.8-27B-FP8'
-  - name: 'NVFP4'
-    repo: 'nvidia/Qwen3.8-27B-NVFP4'
 
 - model: 'google/gemma-4-26B-A4B-it'
   min_vram: 8
@@ -452,6 +655,7 @@ models:
     attention_backend: 'flash_attn'
   chat_templates:
   - name: 'vLLM built-in'
+    description: 'vLLM includes its own copy of a Gemma-4 chat template'
     type: 'vllm'
     path: 'examples/tool_chat_template_gemma4.jinja'
   - name: 'Think-Effort-Chat-Template'
@@ -480,8 +684,6 @@ models:
   - name: 'EXL3-turboderp'
     repo: 'turboderp/gemma-4-26B-A4B-it-exl3'
     revisions: '.*bpw'
-  - name: 'NVFP4'
-    repo: 'nvidia/Gemma-4-26B-A4B-NVFP4'
 
 - model: 'openbmb/MiniCPM5-2B'
   min_vram: 4
@@ -564,5 +766,3 @@ models:
     revisions: '.*bpw.*'
   - name: 'FP8'
     repo: 'LiquidAI/LFM3-1.7B-FP8'
-  - name: 'NVFP4'
-    repo: 'LiquidAI/LFM3-1.7B-NVFP4'
