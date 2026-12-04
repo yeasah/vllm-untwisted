@@ -181,6 +181,9 @@ function Card({ device: d, onChange }: { device: Device; onChange: () => void })
             free between {gib(w.min_free_gib)} and {gib(w.max_free_gib)}; at most {gib(w.max_unexpected_gib)} used
             beyond what the appliance's engines are budgeted -- the driver's own, other programs, or an engine
             over its budget.
+            {(w.max_settling_over_gib ?? 0) >= 0.1 && ` Its own engines, while starting or stopping, went up to
+              ${gib(w.max_settling_over_gib)} over their budgets -- loading weights, profiling -- kept out of the bands
+              above, which are what else uses the card.`}
             <button className="add" onClick={() => api.resetWatch(d.uuid).then(onChange)}>reset</button>
           </p>
         </>

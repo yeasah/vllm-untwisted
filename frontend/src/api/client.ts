@@ -270,6 +270,8 @@ export interface Watched {
   max_unexpected_gib: number;
   min_unexpected_gib?: number | null;
   p95_unexpected_gib?: number | null;
+  /** The most the appliance's own engines used over budget while starting or stopping. */
+  max_settling_over_gib?: number;
   since: number;
   samples: number;
 }

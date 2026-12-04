@@ -251,3 +251,16 @@ describe("a card's space, as a pointer", () => {
     await vi.waitFor(() => expect(set).toEqual([null]));
   });
 });
+
+describe("a card, with our own starts over budget", () => {
+  it("says how far they went, apart from the bands", async () => {
+    const { Slots } = await import("./Slots");
+    serve("/api/devices", { wsl: false, devices: [{ uuid: "GPU-a", name: "RTX", total_gib: 15.93,
+      capacity_gib: null, present: true, index: 0, watch: { total_gib: 15.93, used_gib: 0.4, free_gib: 15.5,
+        min_free_gib: 15.5, max_free_gib: 15.5, unexpected_gib: 0.4, max_unexpected_gib: 0.4,
+        max_settling_over_gib: 4.6, since: 1764800000, samples: 3 } }] });
+    serve("/api/slots", []);
+    render(<Slots />);
+    expect(await screen.findByText(/went up to 4.6 GiB over their budgets/)).toBeTruthy();
+  });
+});

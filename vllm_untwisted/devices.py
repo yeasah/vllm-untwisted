@@ -111,6 +111,10 @@ class Seen:
     #: How often each amount of it was seen, in `BIN_GIB` steps: what says how much is
     #: held most of the time, beside the least and the most.
     hist: dict[str, int] = field(default_factory=dict)
+    #: The most our own engines used over their budgets while starting or stopping --
+    #: loading weights, profiling, an out-of-memory start -- kept apart from what something
+    #: else uses, which is what the bands are for, but kept: on a shared card it matters.
+    max_settling_over_gib: float = 0.0
 
     def percentile(self, p: float) -> float | None:
         """The unexpected use at or under which `p` of the samples fell, to a bin."""
@@ -140,20 +144,37 @@ class Watch:
     def __init__(self) -> None:
         self.cards: dict[str, Seen] = {}
 
-    def record(self, samples: list[Sample], ours: dict[str, float]) -> None:
+    def record(self, samples: list[Sample], ours: dict[str, float],
+               settling: set[str] = frozenset()) -> None:
+        """One sample of every card. On a card in `settling` -- one of ours starting or
+        stopping there -- what is used beyond our budgets is ours in transit, not anyone
+        else's: kept as such, and out of the card's history of what else uses it.
+
+        With engines of ours running, what else uses a card is known only as what is used
+        less their budgets -- and an engine seldom fills its budget, so that is a floor on
+        it. The least ever held (unusable) is taken only from a card none of ours is on;
+        the most, and how much usually, stand as floors while ours run (the driver says
+        whose memory is whose only outside WSL, and in a container by PIDs that are not
+        ours to match)."""
         for s in samples:
             seen = self.cards.get(s.uuid)
             if seen is None:
                 seen = self.cards[s.uuid] = Seen(s.total_gib)
             seen.total_gib, seen.used_gib, seen.free_gib = s.total_gib, s.used_gib, s.free_gib
+            if s.uuid in settling:
+                over = max(s.used_gib - ours.get(s.uuid, 0.0) - (seen.min_unexpected_gib or 0.0),
+                           0.0)
+                seen.max_settling_over_gib = max(seen.max_settling_over_gib, over)
+                continue
             seen.min_free_gib = s.free_gib if seen.min_free_gib is None \
                 else min(seen.min_free_gib, s.free_gib)
             seen.max_free_gib = s.free_gib if seen.max_free_gib is None \
                 else max(seen.max_free_gib, s.free_gib)
             seen.unexpected_gib = max(s.used_gib - ours.get(s.uuid, 0.0), 0.0)
             seen.max_unexpected_gib = max(seen.max_unexpected_gib, seen.unexpected_gib)
-            seen.min_unexpected_gib = seen.unexpected_gib if seen.min_unexpected_gib is None \
-                else min(seen.min_unexpected_gib, seen.unexpected_gib)
+            if not ours.get(s.uuid):
+                seen.min_unexpected_gib = seen.unexpected_gib if seen.min_unexpected_gib is None \
+                    else min(seen.min_unexpected_gib, seen.unexpected_gib)
             b = str(int(seen.unexpected_gib / BIN_GIB))
             seen.hist[b] = seen.hist.get(b, 0) + 1
             seen.samples += 1

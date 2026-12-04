@@ -75,6 +75,10 @@ SHRINK_SHARE = 0.10
 SHRINK_GIB = 1.0
 
 
+#: How long after an engine leaves a card its memory is taken as still ours in transit.
+SETTLE_SECONDS = 10.0
+
+
 class NoRoom(Exception):
     """No slot can take this configuration without stopping something, or at all."""
 
@@ -200,6 +204,9 @@ class Manager:
         self.free_now: Callable[[], dict[str, float]] | None = None
 
         self.engines: dict[str, Engine] = {}
+        #: When an engine last left each card, by UUID: its memory is still being given
+        #: back for a moment after (`settling`).
+        self._left: dict[str, float] = {}
         #: Called with (engine id, line) for every line any engine writes. Synchronous:
         #: it runs in a supervisor's log pump, which must not wait on a slow reader.
         self.log_sinks: list[Callable[[str, str], None]] = []
@@ -618,7 +625,22 @@ class Manager:
         if handle.session is not None:
             self.store.record_session(handle.session)
 
+    def settling(self) -> set[str]:
+        """The cards, by UUID, where one of our engines is starting or stopping, or stopped
+        within `SETTLE_SECONDS`: what they use there now is ours in transit -- weights
+        loading, a profile run, memory not yet given back -- not a measure of anything else."""
+        by_index = {g.index: g.uuid for g in self.gpus if g.uuid}
+        now = time.monotonic()
+        out = {u for u, t in self._left.items() if now - t < SETTLE_SECONDS}
+        for e in self.engines.values():
+            if e.state is not EngineState.READY:
+                out |= {by_index[i] for i in e.slot.gpus if i in by_index}
+        return out
+
     def _forget(self, engine: Engine) -> None:
+        for g in self.gpus:
+            if g.uuid and g.index in engine.slot.gpus:
+                self._left[g.uuid] = time.monotonic()
         if engine.session is not None:
             self.store.forget_session(engine.session)
             engine.session = None

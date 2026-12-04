@@ -153,7 +153,7 @@ async def _watch_devices_forever(app: FastAPI) -> None:
 def watch_once(app: FastAPI, samples) -> None:
     """Record one sample of every card against what our engines are budgeted there, and
     say so on the stream."""
-    app.state.watch.record(samples, ours(app.state.manager))
+    app.state.watch.record(samples, ours(app.state.manager), app.state.manager.settling())
     app.state.events.publish("devices.sample", cards={
         uuid: seen.to_doc() for uuid, seen in app.state.watch.cards.items()})
 
@@ -161,7 +161,8 @@ def watch_once(app: FastAPI, samples) -> None:
 def ours(manager: Manager) -> dict[str, float]:
     """What our live engines are budgeted on each card, by UUID: their share of it, as
     launched, or their slot's budget."""
-    by_index = {g.index: g for g in manager.gpus}
+    # Against the card as vLLM reads it, which is what it multiplies its utilization by.
+    by_index = {g.index: g for g in manager._as_vllm_sees()}
     out: dict[str, float] = {}
     for engine in manager.live():
         launched = engine.launched or engine.entry.config

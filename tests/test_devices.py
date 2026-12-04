@@ -223,3 +223,40 @@ def test_the_watch_says_what_is_held_always_usually_and_at_most():
     doc = w.cards[CARD].to_doc()
     assert (doc["min_unexpected_gib"], doc["max_unexpected_gib"]) == (0.4, 6.0)
     assert doc["p95_unexpected_gib"] == 2.1            # 2.0, to its bin
+
+
+def test_our_engines_in_transit_are_kept_out_of_what_else_uses_a_card():
+    """Loading a model spikes past its budget; that is ours, not a tenant's -- kept, apart."""
+    w = V.Watch()
+    w.record([s(0.4, 15.5)], {})                                # the driver, always
+    w.record([s(9.0, 6.9)], {CARD: 4.0}, settling={CARD})       # ours, loading: 4.6 over
+    w.record([s(4.3, 11.6)], {CARD: 4.0})                       # ours, ready, in budget
+    doc = w.cards[CARD].to_doc()
+    assert doc["max_unexpected_gib"] == 0.4                     # the safe band is untouched
+    assert doc["max_settling_over_gib"] == 4.6
+    assert doc["min_free_gib"] == 11.6                          # and so is the free history
+
+
+def test_a_card_settles_while_an_engine_starts_and_for_a_moment_after(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from vllm_untwisted import manager as M
+    from vllm_untwisted.engine import EngineState
+    from vllm_untwisted.store import Slot
+    store, m = manager_with(tmp_path)
+    slot = Slot("s", "s", (1,), 4.0)
+    m.engines["e"] = SimpleNamespace(state=EngineState.STARTING, slot=slot, session=None)
+    assert m.settling() == {"GPU-bbbb"}
+    m.engines["e"].state = EngineState.READY
+    assert m.settling() == set()
+    m._forget(m.engines.pop("e"))
+    assert m.settling() == {"GPU-bbbb"}
+    monkeypatch.setattr(M, "SETTLE_SECONDS", 0.0)
+    assert m.settling() == set()
+
+
+def test_what_is_always_held_is_measured_only_where_none_of_ours_runs():
+    """An engine seldom fills its budget, so with one running, used less budgets reads low."""
+    w = V.Watch()
+    w.record([s(0.41, 15.5)], {})
+    w.record([s(3.91, 12.0)], {CARD: 3.86})              # ours holds 3.5 of its 3.86
+    assert w.cards[CARD].to_doc()["min_unexpected_gib"] == 0.41
