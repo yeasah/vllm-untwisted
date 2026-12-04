@@ -37,6 +37,8 @@
 
 models:
 - model: 'poolside/Laguna-XS-2.1'
+  min_vram: 12
+  use: 'agentic'
   tool_parser: 'poolside_v1'
   reasoning_parser: 'poolside_v1'
   spec_models:
@@ -57,6 +59,8 @@ models:
     repo: 'poolside/Laguna-XS-2.1-NVFP4'
 
 - model: 'Qwen/Qwen3.8-Flash-Next'
+  min_vram: 16
+  use: 'agentic'
   tool_parser: qwen3_coder
   reasoning_parser: qwen3
   spec_models:
@@ -125,6 +129,8 @@ models:
     repo: 'nvidia/Qwen3.8-Flash-Next-NVFP4'
 
 - model: 'ornith-ai/Ornith-1.5-9B'
+  min_vram: 8
+  use: 'agentic'
   tool_parser: qwen3_coder
   reasoning_parser: qwen3
   spec_models:
@@ -190,6 +196,8 @@ models:
     revisions: '[0-9.]+bpw.*'
 
 - model: 'ornith-ai/Ornith-1.5-35B-A3B'
+  min_vram: 12
+  use: 'agentic'
   tool_parser: qwen3_coder
   reasoning_parser: qwen3
   spec_models:
@@ -221,6 +229,8 @@ models:
     revisions: '[0-9.]+bpw.*'
 
 - model: 'Qwen/Qwen3.6-35B-A3B'
+  min_vram: 12
+  use: 'agentic'
   tool_parser: qwen3_coder
   reasoning_parser: qwen3
   spec_models:
@@ -291,6 +301,8 @@ models:
     repo: 'nvidia/Qwen3.6-35B-A3B-NVFP4'
 
 - model: 'Qwen/Qwen3.8-27B'
+  min_vram: 16
+  use: 'agentic'
   tool_parser: qwen3_coder
   reasoning_parser: qwen3
   spec_models:
@@ -421,6 +433,7 @@ models:
     repo: 'nvidia/Qwen3.8-27B-NVFP4'
 
 - model: 'google/gemma-4-26B-A4B-it'
+  min_vram: 8
   tool_parser: gemma4
   reasoning_parser: gemma4
   spec_models:
@@ -464,6 +477,7 @@ models:
     repo: 'nvidia/Gemma-4-26B-A4B-NVFP4'
 
 - model: 'openbmb/MiniCPM5-2B'
+  min_vram: 4
   tool_parser: minicpm5
   sampling_configs:
   - name: 'default'
@@ -488,6 +502,8 @@ models:
     revisions: '.*bpw.*'
 
 - model: 'LiquidAI/LFM3-1.7B'
+  min_vram: 4
+  use: 'agentic'
   tool_parser: qwen3_coder
   reasoning_parser: qwen3
   sampling_configs:
