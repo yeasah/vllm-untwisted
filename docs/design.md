@@ -310,6 +310,16 @@ safe" sets it to the safe band. No easier way into caution or danger is offered:
 safe is the person's own call. **Open**: whether the caution band belongs only on WSL, where
 getting it wrong slows rather than fails -- the user will look at a shared non-WSL box first.
 
+**Any one of its cards** (recorded 2026-12-04, from the user). A slot over several cards is
+all of them by default -- one engine across them, tensor parallel. Marked `any_of`, an engine
+takes any one: placement offers the slot on each card (`placement.instances`), each keeping the
+slot's id, so one fit serves every card and an engine on either counts as the slot's; the next
+engine goes to the card with less of the slot's on it. Rendering sizes one card. Its cards must
+be the same card -- name as well as size -- since what was measured on one is run on another; a
+card of it missing leaves the rest usable, and a card more or less does not stale its fits.
+Without it, two like cards were two slots, each fitted on its own to the same result. Checked
+on the 5060 Ti pair: half of either card, fitted once, ran MiniCPM5-2B on both at once.
+
 ### Sleep is an optimization over shutdown, not a premise
 
 vLLM's sleep mode is the obvious way to make a switch cheaper: release the memory,

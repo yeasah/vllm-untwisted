@@ -875,7 +875,7 @@ def keep(store: Store, intent: Intent, result: SlotResult, *,
         "requirements": intent.requirements.to_doc(),
         "need_tokens": need_tokens(intent.requirements),
         "slot": {"name": slot.name, "gpus": list(slot.gpus), "vram_gib": slot.vram_gib,
-                 "devices": list(slot.devices)},
+                 "devices": list(slot.devices), "any_of": slot.any_of},
         "measured": winning.to_doc() if winning else None,
         # What the configuration kept provides, which later bounds are judged against.
         "kept": _provides(store, result.config_id, winning, result.quant),
@@ -1015,6 +1015,9 @@ def assess(fit, intent: Intent, slot: Slot | None, *, lora_rank=UNKNOWN) -> Asse
         # index is the same card, and what was fitted to it still holds.
         where = ((was.get("devices"), list(slot.devices)) if was.get("devices") and slot.devices
                  else (was.get("gpus"), list(slot.gpus)))
+        # Any one of like cards: one card more or less is not another budget.
+        if slot.any_of and was.get("any_of"):
+            where = (None, None)
         if where[0] != where[1] or was.get("vram_gib") != slot.vram_gib:
             stale_.append("the slot's budget has changed")
     req = intent.requirements

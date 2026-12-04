@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from vllm_untwisted.engine.config import EngineConfig
 from vllm_untwisted.store import Slot
@@ -82,7 +82,11 @@ def fits(need: Need, slot: Slot, gpus: Sequence[Gpu]) -> str | None:
     missing = [i for i in slot.gpus if i not in known]
     if gpus and missing:
         return f"slot {slot.name!r} names GPU {missing[0]}, which this box does not have"
-    if need.gpus != len(slot.gpus):
+    if slot.any_of:
+        if need.gpus != 1:
+            return (f"needs {need.gpus} GPUs; slot {slot.name!r} runs an engine on any one "
+                    f"of its cards")
+    elif need.gpus != len(slot.gpus):
         # Exact: fewer would leave cards idle in a slot that excludes others from them,
         # more cannot run at all.
         return f"needs {need.gpus} GPU(s); slot {slot.name!r} has {len(slot.gpus)}"
@@ -117,7 +121,7 @@ def options(need: Need, slots: Sequence[Slot], occupied: Sequence[Slot],
     fewest cards, then least VRAM -- so a small model does not take a large slot.
     """
     found = []
-    for slot in slots:
+    for slot in (inst for s in slots for inst in instances(s)):
         if fits(need, slot, gpus) is not None:
             continue
         keep: list[Slot] = []
@@ -132,7 +136,22 @@ def options(need: Need, slots: Sequence[Slot], occupied: Sequence[Slot],
                 displaced.append(other.id)
         displaced = tuple(displaced)
         found.append(Option(slot, displaced))
-    return sorted(found, key=lambda o: (len(o.displaced), len(o.slot.gpus), o.slot.vram_gib))
+    # Of one slot's cards, the least occupied first: engines spread over like cards rather
+    # than queueing on the first.
+    def load(o: Option) -> float:
+        return sum(s.vram_gib for s in occupied if set(s.gpus) & set(o.slot.gpus))
+    return sorted(found, key=lambda o: (len(o.displaced), len(o.slot.gpus), o.slot.vram_gib,
+                                        load(o)))
+
+
+def instances(slot: Slot) -> list[Slot]:
+    """Where an engine of `slot` can be placed: the slot itself -- or, for one whose engines
+    take any one of its cards, the slot on each card. Each keeps the slot's id, so what was
+    fitted to the slot holds on every card of it, and an engine running there counts as
+    the slot's."""
+    if not slot.any_of or len(slot.gpus) <= 1:
+        return [slot]
+    return [replace(slot, gpus=(i,)) for i in slot.gpus]
 
 
 def reasons(need: Need, slots: Sequence[Slot], gpus: Sequence[Gpu]) -> list[str]:

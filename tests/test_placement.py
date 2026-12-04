@@ -86,3 +86,24 @@ def test_with_no_slots_defined_the_box_is_one():
     assert not placement.coexist([box, box], TWO_CARDS)
     # And with nothing known about the cards, one engine at a time, anything fits.
     assert placement.fits(Need(4, None), placement.whole_box([]), []) is None
+
+
+def test_a_slot_of_any_one_card_places_an_engine_on_one_spreading_them():
+    """One slot over like cards: an engine on either, fitted once -- and the next engine on
+    the card with less of the slot's on it."""
+    either = Slot("slot_e", "either", (0, 1), 7.9, share=0.5, any_of=True)
+    assert placement.fits(Need(1, None), either, TWO_CARDS) is None
+    assert "any one" in placement.fits(Need(2, None), either, TWO_CARDS)
+    first = placement.options(Need(1, None), [either], [], TWO_CARDS)
+    assert [o.slot.gpus for o in first] == [(0,), (1,)] and {o.slot.id for o in first} == {"slot_e"}
+    after = placement.options(Need(1, None), [either], [first[0].slot], TWO_CARDS)
+    assert after[0].slot.gpus == (1,) and after[0].free
+    # Four halves on two cards hold; a fifth displaces one.
+    full = [replace_gpus(either, 0), replace_gpus(either, 0), replace_gpus(either, 1),
+            replace_gpus(either, 1)]
+    assert not any(o.free for o in placement.options(Need(1, None), [either], full, TWO_CARDS))
+
+
+def replace_gpus(slot, i):
+    from dataclasses import replace
+    return replace(slot, gpus=(i,))

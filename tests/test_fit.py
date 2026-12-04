@@ -1304,3 +1304,25 @@ async def test_a_fit_whose_plan_fails_says_so_when_it_ends(box, monkeypatch):
     events = await run_fit(c, app, slot="card0")
     done = [e.data for e in events if e.type == "fit.done"]
     assert done and "the hub is down" in done[-1]["error"]
+
+
+async def test_a_slot_of_any_one_card_is_fitted_once_and_runs_on_either(box):
+    """Two like cards, one slot over either: one fit, not one a card -- and what it found
+    runs on both at once."""
+    from vllm_untwisted.placement import Gpu
+    c, store, app = box
+    m = app.state.manager
+    m.gpus = [Gpu(0, 16.0, "RTX", "GPU-a"), Gpu(1, 16.0, "RTX", "GPU-b")]
+    store.delete_slot("card0")
+    store.delete_slot("card1")
+    store.add_share_slot("either", ["GPU-a", "GPU-b"], 1.0, any_of=True)
+    events = await run_fit(c, app)
+    assert {e.data["slot"] for e in events if e.type == "fit.slot"} == {"either"}
+    assert next(e for e in events if e.type == "fit.planned").data["slots"] == ["either"]
+    kept = store.get("Coder @ either")
+    assert kept is not None and (kept.config.option("tensor_parallel_size") or 1) == 1
+    intent = store.get_intent("Coder")
+    first = m.reserve_intent(intent)
+    second = m.reserve_intent(intent)
+    assert sorted([first.slot.gpus, second.slot.gpus]) == [(0,), (1,)]
+    assert (await c.get("/api/intents/Coder/fits")).json()[0]["stale"] == []

@@ -142,6 +142,8 @@ class SlotIn(BaseModel):
     gpus: list[int] | None = None
     vram_gib: float | None = None
     description: str | None = None
+    #: An engine takes any one of the cards, not all: single-card engines over like cards.
+    any_of: bool = False
 
 
 class SlotPatch(BaseModel):
@@ -150,6 +152,7 @@ class SlotPatch(BaseModel):
     devices: list[str] | None = None
     share: float | None = None
     description: str | None = None
+    any_of: bool | None = None
 
 
 class SlotOut(BaseModel):
@@ -165,6 +168,8 @@ class SlotOut(BaseModel):
     unusable: str | None = None
     #: Engines running in it now.
     engines: int = 0
+    #: An engine takes any one of its cards (`gpus`: those here now), not all of them.
+    any_of: bool = False
 
 
 class ModeIn(BaseModel):

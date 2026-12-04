@@ -68,7 +68,8 @@ export function Slots() {
         <p className="quiet">
           A slot is a share of some cards' space: an engine runs in it as many times over as the cards hold
           -- a quarter of a card is four engines' worth. Every engine of a slot is the same size, so what is
-          fitted to it holds for each.
+          fitted to it holds for each. Over several cards, an engine takes all of them (tensor parallel) or
+          any one of them -- the same card, so one fit serves each.
         </p>
         {slots.length === 0 && <p className="quiet">None yet: engines run on the whole box.</p>}
         {slots.map((s) => <SlotRow key={s.id} slot={s} name={name} onChange={load} />)}
@@ -215,12 +216,14 @@ function SlotRow({ slot: s, name, onChange }: { slot: SlotInfo; name: (u: string
   const [deleting, setDeleting] = useState(false);
   const [title, setTitle] = useState(s.name);
   const [share, setShare] = useState(String(Math.round((s.share ?? 1) * 1000) / 10));
+  const [anyOf, setAnyOf] = useState(s.any_of);
   const [error, setError] = useState<string | null>(null);
   const save = async () => {
     setError(null);
     try {
       await api.editSlot(s.id, { name: title !== s.name ? title : undefined,
-                                 share: Number(share) / 100 !== s.share ? Number(share) / 100 : undefined });
+                                 share: Number(share) / 100 !== s.share ? Number(share) / 100 : undefined,
+                                 any_of: anyOf !== s.any_of ? anyOf : undefined });
       setEditing(false);
       onChange();
     } catch (e) { setError((e as Error).message); }
@@ -231,14 +234,20 @@ function SlotRow({ slot: s, name, onChange }: { slot: SlotInfo; name: (u: string
         <div className="row">
           <label>Name<input value={title} onChange={(e) => setTitle(e.target.value)} /></label>
           <label>Share of each card (%)<input value={share} onChange={(e) => setShare(e.target.value)} /></label>
+          {s.devices.length > 1 && (
+            <label className="check" title="an engine on any one of its cards, rather than across all of them">
+              <input type="checkbox" checked={anyOf} onChange={(e) => setAnyOf(e.target.checked)} /> any one card
+            </label>
+          )}
           <Act run={save}>save</Act>
           <button className="add" onClick={() => setEditing(false)}>cancel</button>
         </div>
       ) : (
         <p>
           <b>{s.name}</b> · {s.share != null ? `${Math.round(s.share * 1000) / 10}% of ` : ""}
-          {s.devices.length ? s.devices.map(name).join(" + ") : s.gpus.map((g) => `GPU ${g}`).join(" + ")}
-          {!s.unusable && ` · ${gib(s.vram_gib)} on each`}
+          {s.any_of && s.devices.length > 1 ? "any one of " : ""}
+          {(s.devices.length ? s.devices.map(name) : s.gpus.map((g) => `GPU ${g}`)).join(s.any_of ? " / " : " + ")}
+          {!s.unusable && ` · ${gib(s.vram_gib)} ${s.any_of && s.gpus.length > 1 ? "an engine" : "on each"}`}
           {s.engines > 0 && ` · ${s.engines} engine${s.engines > 1 ? "s" : ""} running`}
           {s.unusable && <span className="warn"> · unusable: {s.unusable}</span>}
           {" "}<button className="add" onClick={() => setEditing(true)}>edit</button>
@@ -257,17 +266,21 @@ function SlotRow({ slot: s, name, onChange }: { slot: SlotInfo; name: (u: string
 function NewSlot({ devices, onMade }: { devices: Device[]; onMade: () => void }) {
   const [chosen, setChosen] = useState<string[]>([]);
   const [share, setShare] = useState(1);
+  const [anyOf, setAnyOf] = useState(false);
   const [title, setTitle] = useState("");
   const [error, setError] = useState<string | null>(null);
   const cards = devices.filter((d) => chosen.includes(d.uuid));
   const space = cards.length ? Math.min(...cards.map((d) => d.capacity_gib ?? d.total_gib ?? 0)) : 0;
   const sizes = cards.map((d) => d.total_gib ?? 0);
   const unlike = sizes.length > 1 && Math.max(...sizes) > Math.min(...sizes) * 1.03;
+  // Any one of them runs what was fitted on another: the same card, not just the same size.
+  const several = cards.length > 1;
+  const mixed = several && anyOf && new Set(cards.map((d) => d.name)).size > 1;
   const make = async () => {
     setError(null);
     try {
-      await api.addSlot({ name: title.trim(), devices: chosen, share });
-      setChosen([]); setTitle(""); setShare(1);
+      await api.addSlot({ name: title.trim(), devices: chosen, share, any_of: several && anyOf });
+      setChosen([]); setTitle(""); setShare(1); setAnyOf(false);
       onMade();
     } catch (e) { setError((e as Error).message); }
   };
@@ -285,6 +298,20 @@ function NewSlot({ devices, onMade }: { devices: Device[]; onMade: () => void })
         ))}
       </div>
       {unlike && <p className="warn">A slot's cards must be alike in size.</p>}
+      {several && (
+        <div className="row">
+          <span className="quiet">An engine takes:</span>
+          <label className="check">
+            <input type="radio" name="spread" checked={!anyOf} onChange={() => setAnyOf(false)} />
+            all of them, as one (tensor parallel)
+          </label>
+          <label className="check">
+            <input type="radio" name="spread" checked={anyOf} onChange={() => setAnyOf(true)} />
+            any one of them -- fitted once, run on whichever has room
+          </label>
+        </div>
+      )}
+      {mixed && <p className="warn">Any one of them must be the same card: what is fitted on one runs on another.</p>}
       <div className="row">
         <span className="quiet">Share of each:</span>
         {SHARES.map((v) => (
@@ -300,13 +327,20 @@ function NewSlot({ devices, onMade }: { devices: Device[]; onMade: () => void })
           }} />
         </label>
         <label>Name<input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="e.g. half-gpu0" /></label>
-        <Act disabled={!chosen.length || !title.trim() || unlike} run={make}>Add slot</Act>
+        <Act disabled={!chosen.length || !title.trim() || unlike || mixed} run={make}>Add slot</Act>
       </div>
       {cards.length > 0 && (
         <p className="quiet">
-          {gib(share * space)} on {cards.length > 1 ? `each of ${cards.length} cards (tensor parallel)` : "the card"}:
-          room for {Math.floor(1 / share + 1e-6)} engine{Math.floor(1 / share + 1e-6) > 1 ? "s" : ""} of it at once,
-          each a little smaller than its share for what starting it costs.
+          {(() => {
+            const each = Math.floor(1 / share + 1e-6);
+            const engines = several && anyOf ? each * cards.length : each;
+            return <>
+              {gib(share * space)} on {!several ? "the card" : anyOf ? `any one of ${cards.length} cards`
+                : `each of ${cards.length} cards (tensor parallel)`}:
+              room for {engines} engine{engines > 1 ? "s" : ""} of it at once,
+              each a little smaller than its share for what starting it costs.
+            </>;
+          })()}
         </p>
       )}
       {error && <p className="error">{error}</p>}

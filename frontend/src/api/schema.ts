@@ -1374,6 +1374,11 @@ export interface components {
             vram_gib?: number | null;
             /** Description */
             description?: string | null;
+            /**
+             * Any Of
+             * @default false
+             */
+            any_of: boolean;
         };
         /** SlotOut */
         SlotOut: {
@@ -1401,6 +1406,11 @@ export interface components {
              * @default 0
              */
             engines: number;
+            /**
+             * Any Of
+             * @default false
+             */
+            any_of: boolean;
         };
         /** SlotPatch */
         SlotPatch: {
@@ -1412,6 +1422,8 @@ export interface components {
             share?: number | null;
             /** Description */
             description?: string | null;
+            /** Any Of */
+            any_of?: boolean | null;
         };
         /** StartIn */
         StartIn: {

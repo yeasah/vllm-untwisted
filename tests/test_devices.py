@@ -285,3 +285,34 @@ def test_what_an_engine_holds_is_measured_where_its_processes_are_listed(tmp_pat
     assert got["listed"]["host_gib"] > 0                       # this very process's memory
     assert got["unlisted"]["vram_source"] == "budget"
     assert got["unlisted"]["vram"]["GPU-bbbb"] == pytest.approx(0.25 * 15.93, abs=0.01)
+
+
+def test_a_slot_of_any_one_card_runs_on_whichever_is_here_and_free(tmp_path):
+    from vllm_untwisted.engine import EngineConfig
+    store, m = manager_with(tmp_path, slots=[
+        lambda s: s.add_share_slot("either", [CARD, "GPU-bbbb"], 0.5, any_of=True)])
+    [either] = m.slots()
+    assert (either.gpus, either.vram_gib, either.any_of) == ((0, 1), 7.96, True)
+    store.add(EngineConfig(name="small", options={"model": "m"}))
+    first = m.reserve("small", slot="either")
+    m.engines[first.id] = first
+    second = m.reserve("small", slot="either")
+    assert (first.slot.gpus, second.slot.gpus) == ((0,), (1,))
+    assert m._sized(first.entry.config, first.slot).env["CUDA_VISIBLE_DEVICES"] == "0"
+    # One of its cards gone: it runs on the other, rather than not at all.
+    _, half_here = manager_with(tmp_path, gpus=[Gpu(0, 15.93, "RTX", "GPU-bbbb")])
+    [left] = half_here.slots()
+    assert (left.gpus, left.unusable) == ((0,), None)
+
+
+async def test_a_slot_of_any_one_card_wants_the_same_card(api):
+    c, app, sample = api
+    r = await c.post("/api/slots", json={"name": "either", "devices": [CARD, "GPU-bbbb"],
+                                         "share": 0.5, "any_of": True})
+    assert r.status_code == 201 and r.json()["any_of"] is True, r.text
+    app.state.store.saw_device("GPU-other", "RTX 5070", 15.93, 7)
+    bad = await c.post("/api/slots", json={"name": "mixed", "devices": [CARD, "GPU-other"],
+                                           "any_of": True})
+    assert bad.status_code == 422 and "same card" in bad.json()["detail"]
+    r = await c.patch("/api/slots/either", json={"any_of": False})
+    assert r.json()["any_of"] is False and r.json()["share"] == 0.5

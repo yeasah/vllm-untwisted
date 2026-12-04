@@ -200,8 +200,10 @@ def _beside(dtype: str, earlier: list[Candidate]) -> str:
 
 
 def _cards(slot: Slot, gpus: Sequence[Gpu]) -> list[Gpu]:
+    """The cards an engine of the slot runs on: all of them, or one of like ones."""
     known = {g.index: g for g in gpus}
-    return [known[i] for i in slot.gpus if i in known]
+    cards = [known[i] for i in slot.gpus if i in known]
+    return cards[:1] if slot.any_of else cards
 
 
 def _expert_cache(req: Requirements, facts: dict) -> bool:

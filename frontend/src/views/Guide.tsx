@@ -917,7 +917,8 @@ export function Guide({ edit = false }: { edit?: boolean }) {
             <select value={slot} onChange={(e) => update({ slot: e.target.value })}>
               {slots.map((s) => (
                 <option key={s.name} value={s.id ? s.name : ""}>
-                  {s.name} ({s.gpus.length} GPU{s.gpus.length > 1 ? "s" : ""}, {s.vram_gib.toFixed(1)} GiB each)
+                  {s.name} ({s.any_of && s.gpus.length > 1 ? `any one of ${s.gpus.length} GPUs, ${s.vram_gib.toFixed(1)} GiB`
+                    : `${s.gpus.length} GPU${s.gpus.length > 1 ? "s" : ""}, ${s.vram_gib.toFixed(1)} GiB each`})
                 </option>
               ))}
             </select>
@@ -937,7 +938,7 @@ export function Guide({ edit = false }: { edit?: boolean }) {
         {box && <BoxLine box={box} slot={slotNow} />}
         {(() => {
           // Nominal card sizes: a "16 GB" card reports 15.9 GiB, and a slot keeps a little back.
-          const has = slotNow ? slotNow.vram_gib * slotNow.gpus.length : null;
+          const has = slotNow ? slotNow.vram_gib * (slotNow.any_of ? 1 : slotNow.gpus.length) : null;
           return entry?.min_vram && has !== null && has < entry.min_vram * 0.95 ? (
             <p className="warn">
               {slotNow!.name} has {has.toFixed(1)} GiB; {model} is practical on {entry.min_vram} GB or more.

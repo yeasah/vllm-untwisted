@@ -265,6 +265,9 @@ class Slot:
     share: float | None = None
     #: Why it cannot be used now -- a card it names is not here -- or None.
     unusable: str | None = None
+    #: An engine of it takes any one of its cards, not all of them: one slot of single-card
+    #: engines over several like cards, fitted once (`placement.instances`).
+    any_of: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -616,17 +619,18 @@ class Store:
 
     @_locked
     def add_share_slot(self, name: str, devices: list[str], share: float,
-                       description: str | None = None) -> str:
+                       description: str | None = None, any_of: bool = False) -> str:
         """A slot as a share of some cards, named by UUID: resolved to today's indices and
-        a budget when an engine is placed (`Manager.slots`)."""
+        a budget when an engine is placed (`Manager.slots`) -- an engine across all of
+        them, or with `any_of`, on any one."""
         ids.check_name(name)
         _check_share(devices, share)
         sid = ids.mint(ids.SLOT)
         now = _now()
+        doc = {"devices": list(devices), "share": share, **({"any_of": True} if any_of else {})}
         try:
             self.db.execute("INSERT INTO slots VALUES (?,?,?,?,?,?)",
-                            (sid, name, description,
-                             json.dumps({"devices": list(devices), "share": share}), now, now))
+                            (sid, name, description, json.dumps(doc), now, now))
         except sqlite3.IntegrityError:
             raise ValueError(f"a slot named {name!r} already exists") from None
         self.db.commit()
@@ -635,21 +639,22 @@ class Store:
     @_locked
     def update_slot(self, ref: str, *, name: str | None = None,
                     devices: list[str] | None = None, share: float | None = None,
-                    description: str | None = None) -> None:
+                    description: str | None = None, any_of: bool | None = None) -> None:
         """Rename a slot, describe it, or change what it is a share of -- which changes its
         budget, and so stales what was fitted to it."""
         row = self._by_id_or_name("slots", ref)
         if row is None:
             raise KeyError(f"no slot {ref!r}")
         doc = json.loads(row["doc"])
-        if devices is not None or share is not None:
+        if devices is not None or share is not None or any_of is not None:
             devices = list(devices if devices is not None else doc.get("devices") or [])
             share = share if share is not None else doc.get("share")
+            any_of = any_of if any_of is not None else bool(doc.get("any_of"))
             if not devices or share is None:
                 raise ValueError("a slot defined by index is changed by defining it anew, "
                                  "as a share of its cards")
             _check_share(devices, share)
-            doc = {"devices": devices, "share": share}
+            doc = {"devices": devices, "share": share, **({"any_of": True} if any_of else {})}
         if name is not None:
             ids.check_name(name)
         try:
@@ -667,7 +672,8 @@ class Store:
         doc = json.loads(row["doc"])
         if "devices" in doc:
             return Slot(row["id"], row["name"], (), 0.0, row["description"],
-                        tuple(doc["devices"]), float(doc["share"]))
+                        tuple(doc["devices"]), float(doc["share"]),
+                        any_of=bool(doc.get("any_of")))
         return Slot(row["id"], row["name"], tuple(doc["gpus"]), float(doc["vram_gib"]),
                     row["description"])
 

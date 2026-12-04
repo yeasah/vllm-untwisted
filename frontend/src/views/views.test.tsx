@@ -177,6 +177,40 @@ describe("slots", () => {
       .toBe(12.4);
   });
 
+  it("makes a slot of any one of like cards, and says what it holds", async () => {
+    const { Slots } = await import("./Slots");
+    serve("/api/devices", { wsl: false, devices: [device("GPU-a", 0), device("GPU-b", 1),
+                                                  device("GPU-c", 2, { name: "RTX 5070" })] });
+    serve("/api/slots", [{ id: "slot_e", name: "either", gpus: [0, 1], vram_gib: 7.96, description: null,
+                           devices: ["GPU-a", "GPU-b"], share: 0.5, unusable: null, engines: 0, any_of: true }]);
+    const sent: { path: string; body: unknown }[] = [];
+    const previous = globalThis.fetch;
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        sent.push({ path, body: JSON.parse(String(init.body)) });
+        return new Response(JSON.stringify({}), { status: 201 });
+      }
+      return previous(path, init);
+    });
+    render(<Slots />);
+    expect(await screen.findByText(/any one of/, { selector: ".slotrow p" })).toBeTruthy();
+    const pick = (re: RegExp) => fireEvent.click(screen.getByText(re, { selector: "label" }).querySelector("input")!);
+    pick(/GPU 0 RTX 5060 Ti/);
+    pick(/GPU 1 RTX 5060 Ti/);
+    pick(/^1\/2$/);
+    pick(/any one of them/);
+    expect(screen.getByText(/room for 4 engines of it at once/)).toBeTruthy();
+    fireEvent.change(screen.getByPlaceholderText("e.g. half-gpu0"), { target: { value: "halves" } });
+    // Another card, the same size: not the same card, so not any one of them.
+    pick(/GPU 2 RTX 5070/);
+    expect(screen.getByText(/must be the same card/)).toBeTruthy();
+    expect((screen.getByText("Add slot") as HTMLButtonElement).disabled).toBe(true);
+    pick(/GPU 2 RTX 5070/);
+    fireEvent.click(screen.getByText("Add slot"));
+    await vi.waitFor(() => expect(sent.length).toBe(1));
+    expect(sent[0].body).toMatchObject({ devices: ["GPU-a", "GPU-b"], share: 0.5, any_of: true });
+  });
+
   it("follows each card's memory as it is sampled", async () => {
     const { Slots } = await import("./Slots");
     serve("/api/devices", { wsl: false, devices: [device("GPU-a", 0)] });

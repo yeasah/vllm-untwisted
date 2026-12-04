@@ -547,7 +547,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
                        vram_gib=slot.vram_gib, description=slot.description,
                        devices=list(slot.devices), share=slot.share, unusable=slot.unusable,
                        engines=sum(1 for e in app.state.manager.live()
-                                   if e.slot.id == slot.id))
+                                   if e.slot.id == slot.id), any_of=slot.any_of)
 
     def _intent_out(intent) -> IntentOut:
         config = (app.state.store.get(intent.configuration_id)
@@ -580,9 +580,10 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
     def list_slots() -> list[SlotOut]:
         return [_slot_out(s) for s in app.state.manager.all_slots()]
 
-    def _like_cards(devices: list[str]) -> None:
+    def _like_cards(devices: list[str], any_of: bool = False) -> None:
         """The cards a slot shares must be known, and alike: an engine across unlike cards
-        is a different problem, here and in the engine."""
+        is a different problem, here and in the engine. Any one of them, they are the same
+        card: what is fitted on one is taken to hold on each."""
         known = app.state.store.devices()
         unknown = [d for d in devices if d not in known]
         if unknown:
@@ -592,16 +593,21 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
             raise HTTPException(422, "a slot's cards must be alike in size: "
                                 + ", ".join(f"{known[d].get('name')} {known[d].get('total_gib')} GiB"
                                             for d in devices))
+        names = {known[d].get("name") for d in devices}
+        if any_of and len(names) > 1:
+            raise HTTPException(422, "any one of a slot's cards must be the same card, as "
+                                "what is fitted on one is run on another: "
+                                + ", ".join(sorted(str(n) for n in names)))
 
     @api.post("/slots", response_model=SlotOut, status_code=201)
     def create_slot(body: SlotIn) -> SlotOut:
         store = app.state.store
         try:
             if body.devices is not None:
-                _like_cards(body.devices)
+                _like_cards(body.devices, body.any_of)
                 sid = store.add_share_slot(body.name, body.devices,
                                            body.share if body.share is not None else 1.0,
-                                           body.description)
+                                           body.description, any_of=body.any_of)
             elif body.gpus is not None and body.vram_gib is not None:
                 sid = store.add_slot(body.name, body.gpus, body.vram_gib, body.description)
             else:
@@ -623,11 +629,12 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
         new budget: what was fitted to the old one is stale, and refitted."""
         store = app.state.store
         slot = _or_404(store.get_slot(ref), "slot", ref)
-        if body.devices is not None:
-            _like_cards(body.devices)
+        if body.devices is not None or body.any_of:
+            _like_cards(list(body.devices if body.devices is not None else slot.devices),
+                        body.any_of if body.any_of is not None else slot.any_of)
         try:
             store.update_slot(slot.id, name=body.name, devices=body.devices, share=body.share,
-                              description=body.description)
+                              description=body.description, any_of=body.any_of)
         except ValueError as exc:
             raise HTTPException(409 if "already exists" in str(exc) else 422,
                                 str(exc)) from exc
@@ -1936,7 +1943,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
             "memory": host_memory(),
             "observations": app.state.store.observations(),
             "slots": [{"id": s.id or None, "name": s.name, "gpus": list(s.gpus),
-                       "vram_gib": s.vram_gib} for s in manager.slots()],
+                       "vram_gib": s.vram_gib, "any_of": s.any_of} for s in manager.slots()],
             "reclaimed_orphans": [f"pid {o.pid}: {o.cmdline[:120]}"
                                   for o in manager.reclaimed_orphans],
         }

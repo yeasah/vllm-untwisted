@@ -233,14 +233,16 @@ class Manager:
             return slot
         by_uuid = {g.uuid: g for g in self.gpus if g.uuid}
         missing = [u for u in slot.devices if u not in by_uuid]
-        if missing:
+        # Any one of its cards will do: those here, while one is.
+        present = [u for u in slot.devices if u in by_uuid]
+        if missing and not (slot.any_of and present):
             known = self.store.devices()
             names = [f"{known.get(u, {}).get('name', 'a GPU')} ({u[:12]}…)" for u in missing]
             return replace(slot, unusable=f"{', '.join(names)} not present")
         known = self.store.devices()
         space = min((known.get(u, {}).get("capacity_gib") or by_uuid[u].total_gib)
-                    for u in slot.devices)
-        return replace(slot, gpus=tuple(by_uuid[u].index for u in slot.devices),
+                    for u in present)
+        return replace(slot, gpus=tuple(by_uuid[u].index for u in present),
                        vram_gib=round(slot.share * space, 2))
 
     def overhead_gib(self, slot: Slot) -> float:

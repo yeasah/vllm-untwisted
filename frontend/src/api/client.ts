@@ -148,6 +148,8 @@ export interface BoxSlot {
   name: string;
   gpus: number[];
   vram_gib: number;
+  /** An engine takes any one of `gpus`, not all of them. */
+  any_of?: boolean;
 }
 
 export interface Box {
@@ -304,6 +306,8 @@ export interface SlotInfo {
   share: number | null;
   unusable: string | null;
   engines: number;
+  /** An engine takes any one of its cards, not all of them. */
+  any_of: boolean;
 }
 
 export const api = {
@@ -333,9 +337,9 @@ export const api = {
     call<Device>("PATCH", `/api/devices/${encodeURIComponent(uuid)}`, { capacity_gib }),
   resetWatch: (uuid: string | null) => call<unknown>("POST", "/api/devices/watch/reset", { uuid }),
   slotList: () => call<SlotInfo[]>("GET", "/api/slots"),
-  addSlot: (body: { name: string; devices: string[]; share: number; description?: string | null }) =>
+  addSlot: (body: { name: string; devices: string[]; share: number; description?: string | null; any_of?: boolean }) =>
     call<SlotInfo>("POST", "/api/slots", body),
-  editSlot: (ref: string, body: { name?: string; devices?: string[]; share?: number; description?: string }) =>
+  editSlot: (ref: string, body: { name?: string; devices?: string[]; share?: number; description?: string; any_of?: boolean }) =>
     call<SlotInfo>("PATCH", `/api/slots/${encodeURIComponent(ref)}`, body),
   deleteSlot: (ref: string) => call<void>("DELETE", `/api/slots/${encodeURIComponent(ref)}`),
   readme: (repo: string) =>
