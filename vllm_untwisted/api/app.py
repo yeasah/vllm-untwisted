@@ -30,7 +30,8 @@ from fastapi import APIRouter, FastAPI, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 
 from vllm_untwisted.api.events import CLOSED, EventBus
-from vllm_untwisted import adapters, choose, engine_env, evals, facts, fit, render, selection, templates
+from vllm_untwisted import (adapters, choose, devices, engine_env, evals, facts, fit, render,
+                            selection, templates)
 from vllm_untwisted.store import Intent, ids
 from vllm_untwisted.store.db import ModeLink
 from vllm_untwisted.adapters import hub_cache, snapshot
@@ -53,6 +54,8 @@ from vllm_untwisted.api.models import (
     RenameIn,
     DownloadIn,
     EvaluateIn,
+    DevicePatch,
+    WatchResetIn,
     SelectIn,
     FitIn,
     SurveyIn,
@@ -114,13 +117,61 @@ async def _lifespan(app: FastAPI):
     close (`api/serve.py`); this is the backstop, and finds the work done.
     """
     releaser = asyncio.create_task(_release_idle_forever(app), name="idle-release")
+    watcher = asyncio.create_task(_watch_devices_forever(app), name="device-watch")
     try:
         yield
     finally:
-        releaser.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await releaser
+        for task in (releaser, watcher):
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
         await begin_shutdown(app)
+
+
+#: How often the cards' memory is sampled, and how often what was seen is saved: the
+#: history should outlive a restart, and does not need to be saved every sample.
+WATCH_EVERY = 2.0
+WATCH_SAVE_EVERY = 60.0
+
+
+async def _watch_devices_forever(app: FastAPI) -> None:
+    """Sample every card's memory for as long as the manager runs -- whether or not anyone
+    is looking: the more history there is when someone decides a card's space, the better."""
+    saved = 0.0
+    while True:
+        with contextlib.suppress(Exception):
+            samples = await asyncio.to_thread(app.state.sampler)
+            watch_once(app, samples)
+            if time.monotonic() - saved > WATCH_SAVE_EVERY:
+                for uuid, seen in app.state.watch.cards.items():
+                    app.state.store.observe(f"vram:{uuid}", seen.to_doc())
+                saved = time.monotonic()
+        await asyncio.sleep(WATCH_EVERY)
+
+
+def watch_once(app: FastAPI, samples) -> None:
+    """Record one sample of every card against what our engines are budgeted there, and
+    say so on the stream."""
+    app.state.watch.record(samples, ours(app.state.manager))
+    app.state.events.publish("devices.sample", cards={
+        uuid: seen.to_doc() for uuid, seen in app.state.watch.cards.items()})
+
+
+def ours(manager: Manager) -> dict[str, float]:
+    """What our live engines are budgeted on each card, by UUID: their share of it, as
+    launched, or their slot's budget."""
+    by_index = {g.index: g for g in manager.gpus}
+    out: dict[str, float] = {}
+    for engine in manager.live():
+        launched = engine.launched or engine.entry.config
+        util = launched.option("gpu_memory_utilization")
+        for i in engine.slot.gpus:
+            g = by_index.get(i)
+            if g is None or not g.uuid:
+                continue
+            budget = float(util) * g.total_gib if util else min(engine.slot.vram_gib, g.total_gib)
+            out[g.uuid] = out.get(g.uuid, 0.0) + budget
+    return out
 
 
 #: How often idle engines are looked for. Release is measured in minutes; this only
@@ -308,6 +359,13 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
     #: default; a seam for tests, which launch a stand-in.
     app.state.launcher = DEFAULT_LAUNCHER
     app.state.shutting_down = False
+    #: The cards' memory over time (`devices.Watch`), carried over from the last run of the
+    #: manager; and what samples it -- a seam for tests, which have no cards.
+    app.state.watch = devices.Watch()
+    for key, doc in app.state.store.observations().items():
+        if key.startswith("vram:"):
+            app.state.watch.restore(key.removeprefix("vram:"), doc)
+    app.state.sampler = devices.sample
 
     # Engine output goes straight onto the stream, with the engine it came from.
     app.state.manager.log_sinks.append(
@@ -1538,6 +1596,48 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
             raise HTTPException(404, f"no engine {engine_id!r}")
         await stop_engines(app, engine_id, force=force)
         return _engine_out(engine)
+
+    # -- devices: the cards, and what their memory has done --------------------------------
+
+    @api.get("/devices")
+    def list_devices() -> dict:
+        """Every card ever seen, by UUID: what it is, whether it is here now and where, the
+        space the appliance counts as its own to share out, and what its memory has done
+        since the watch was last reset -- least and most free, and the most used that our
+        engines' budgets do not account for. With whether this is WSL, which decides what
+        overcommitting a card does."""
+        manager: Manager = app.state.manager
+        here = {g.uuid: g.index for g in manager.gpus if g.uuid}
+        seen = app.state.watch.cards
+        out = []
+        for uuid, doc in app.state.store.devices().items():
+            out.append({"uuid": uuid, "name": doc.get("name"), "total_gib": doc.get("total_gib"),
+                        "capacity_gib": doc.get("capacity_gib"), "present": uuid in here,
+                        "index": here.get(uuid), "watch": seen[uuid].to_doc()
+                        if uuid in seen else None})
+        return {"wsl": devices.wsl(), "devices": out}
+
+    @api.patch("/devices/{uuid}")
+    def patch_device(uuid: str, body: DevicePatch) -> dict:
+        """Set how much of a card the appliance counts as its own to share out: all of it
+        on a dedicated card, less on one something else uses -- chosen against what its
+        memory has been seen to do. Slots are shares of it, so their budgets move with it."""
+        try:
+            app.state.store.set_capacity(uuid, body.capacity_gib)
+        except KeyError as exc:
+            raise HTTPException(404, str(exc).strip("'\"")) from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return next(d for d in list_devices()["devices"] if d["uuid"] == uuid)
+
+    @api.post("/devices/watch/reset")
+    def reset_watch(body: WatchResetIn) -> dict:
+        """Start the memory history over -- one card's or every card's -- from what each
+        holds now."""
+        app.state.watch.reset(body.uuid)
+        for uuid, seen in app.state.watch.cards.items():
+            app.state.store.observe(f"vram:{uuid}", seen.to_doc())
+        return {"reset": body.uuid or "all"}
 
     @api.get("/box")
     def box() -> dict:

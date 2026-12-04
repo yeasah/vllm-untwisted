@@ -1,0 +1,149 @@
+"""The box's GPUs as devices -- named by UUID, which outlives an index -- and a watch on
+their memory (`docs/design.md`, "Slots, revisited").
+
+A slot is a share of some cards' space, and on a card something else also uses, how much
+space is "ours" is the person's judgement: what the watch is for is giving them the evidence
+-- each card's least and most free memory since they last reset it, and the most of it used
+that our engines' budgets do not account for. "Unexpected" rather than "someone else's": on
+WSL the driver does not say whose an allocation is, and an engine of ours over its budget is
+as unexpected as anyone's.
+
+NVML is the interface (`nvidia-ml-py`); ROCm, one day, would be another implementation of
+`detect` and `sample`. Nothing here holds a handle between calls.
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+GiB = 2**30
+
+
+@dataclass(frozen=True, slots=True)
+class Device:
+    index: int
+    uuid: str
+    name: str
+    total_gib: float
+
+
+@dataclass(frozen=True, slots=True)
+class Sample:
+    uuid: str
+    used_gib: float
+    free_gib: float
+    total_gib: float
+
+
+def _nvml():
+    import pynvml
+    pynvml.nvmlInit()
+    return pynvml
+
+
+def _text(value) -> str:
+    return value.decode() if isinstance(value, bytes) else str(value)
+
+
+def detect() -> list[Device]:
+    """The box's GPUs, in NVML's order -- none if there is no driver to ask."""
+    try:
+        nv = _nvml()
+    except Exception:
+        return []
+    try:
+        out = []
+        for i in range(nv.nvmlDeviceGetCount()):
+            h = nv.nvmlDeviceGetHandleByIndex(i)
+            out.append(Device(i, _text(nv.nvmlDeviceGetUUID(h)), _text(nv.nvmlDeviceGetName(h)),
+                              round(nv.nvmlDeviceGetMemoryInfo(h).total / GiB, 2)))
+        return out
+    finally:
+        nv.nvmlShutdown()
+
+
+def sample() -> list[Sample]:
+    """Each card's memory now."""
+    try:
+        nv = _nvml()
+    except Exception:
+        return []
+    try:
+        out = []
+        for i in range(nv.nvmlDeviceGetCount()):
+            h = nv.nvmlDeviceGetHandleByIndex(i)
+            m = nv.nvmlDeviceGetMemoryInfo(h)
+            out.append(Sample(_text(nv.nvmlDeviceGetUUID(h)), m.used / GiB, m.free / GiB,
+                              m.total / GiB))
+        return out
+    finally:
+        nv.nvmlShutdown()
+
+
+def wsl() -> bool:
+    """Whether this runs under WSL -- a container on it too, which shares its kernel: there,
+    VRAM past a card's budget is paged to host RAM by Windows rather than refused."""
+    try:
+        release = Path("/proc/sys/kernel/osrelease").read_text().lower()
+    except OSError:
+        return False
+    return "microsoft" in release or "wsl" in release
+
+
+@dataclass
+class Seen:
+    """One card since the last reset."""
+    total_gib: float
+    used_gib: float = 0.0
+    free_gib: float = 0.0
+    min_free_gib: float | None = None
+    max_free_gib: float | None = None
+    #: Used beyond what our engines' budgets account for: now, and at most.
+    unexpected_gib: float = 0.0
+    max_unexpected_gib: float = 0.0
+    since: float = field(default_factory=time.time)
+    samples: int = 0
+
+    def to_doc(self) -> dict:
+        d = asdict(self)
+        return {k: round(v, 2) if isinstance(v, float) else v for k, v in d.items()}
+
+
+class Watch:
+    """What each card's memory has done since its last reset. Pure: samples, and what our
+    engines are budgeted on each card, come in; nothing is read here."""
+
+    def __init__(self) -> None:
+        self.cards: dict[str, Seen] = {}
+
+    def record(self, samples: list[Sample], ours: dict[str, float]) -> None:
+        for s in samples:
+            seen = self.cards.get(s.uuid)
+            if seen is None:
+                seen = self.cards[s.uuid] = Seen(s.total_gib)
+            seen.total_gib, seen.used_gib, seen.free_gib = s.total_gib, s.used_gib, s.free_gib
+            seen.min_free_gib = s.free_gib if seen.min_free_gib is None \
+                else min(seen.min_free_gib, s.free_gib)
+            seen.max_free_gib = s.free_gib if seen.max_free_gib is None \
+                else max(seen.max_free_gib, s.free_gib)
+            seen.unexpected_gib = max(s.used_gib - ours.get(s.uuid, 0.0), 0.0)
+            seen.max_unexpected_gib = max(seen.max_unexpected_gib, seen.unexpected_gib)
+            seen.samples += 1
+
+    def reset(self, uuid: str | None = None) -> None:
+        """Start over -- one card, or all -- keeping only what each holds now."""
+        for key in [uuid] if uuid else list(self.cards):
+            seen = self.cards.get(key)
+            if seen is not None:
+                self.cards[key] = Seen(seen.total_gib, seen.used_gib, seen.free_gib,
+                                       seen.free_gib, seen.free_gib, seen.unexpected_gib,
+                                       seen.unexpected_gib, samples=1)
+
+    def restore(self, uuid: str, doc: dict) -> None:
+        """Carry what was seen across a restart of the manager: more history is better."""
+        try:
+            self.cards[uuid] = Seen(**{k: doc[k] for k in Seen.__dataclass_fields__ if k in doc})
+        except TypeError:
+            pass

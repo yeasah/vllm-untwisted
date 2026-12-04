@@ -13,6 +13,8 @@ dependencies = [
     "uvicorn>=0.30",
     "pydantic>=2.7",
     "pyyaml>=6",
+    # NVML: the cards, by UUID, and their memory as it moves (`devices.py`).
+    "nvidia-ml-py>=12",
 ]
 
 [project.scripts]

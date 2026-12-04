@@ -152,6 +152,11 @@ class Manager:
         #: per start (see `start`).
         self.box = fp.box() if fingerprint is None else {}
         self.gpus: list[Gpu] = placement.detect() if gpus is None else list(gpus)
+        # Every card seen is remembered by UUID, with where it is today: a slot names
+        # cards that way, and one not present now is still one it can name.
+        for g in self.gpus:
+            if g.uuid:
+                store.saw_device(g.uuid, g.name, round(g.total_gib, 2), g.index)
 
         # Engines carry the store they belong to, so an engine left behind by a manager
         # that died can be recognised later without a record of it surviving anywhere.

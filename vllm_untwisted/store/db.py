@@ -172,6 +172,13 @@ CREATE TABLE IF NOT EXISTS fits (
 -- What has been measured about this box, by key -- `link:gpu0`, `disk:dev2065` -- as JSON:
 -- observed facts for the system-knowledge layer to come (docs/design.md, "System
 -- knowledge"), kept until re-measured.
+-- The box's GPUs as devices, by UUID: what each is, where it was last seen, and how much
+-- of it the person counts as the appliance's to share out -- its total, unless they say.
+CREATE TABLE IF NOT EXISTS devices (
+    uuid        TEXT PRIMARY KEY,
+    doc         TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS observations (
     key         TEXT PRIMARY KEY,
     value       TEXT NOT NULL,
@@ -996,6 +1003,39 @@ class Store:
     def observe(self, key: str, value: dict) -> None:
         self.db.execute("INSERT OR REPLACE INTO observations VALUES (?, ?, ?)",
                         (key, json.dumps(value), _now()))
+        self.db.commit()
+
+    # -- devices ----------------------------------------------------------------------
+
+    @_locked
+    def saw_device(self, uuid: str, name: str, total_gib: float, index: int) -> None:
+        """A device detected now: what it is and where, keeping what the person set."""
+        row = self.db.execute("SELECT doc FROM devices WHERE uuid = ?", (uuid,)).fetchone()
+        doc = json.loads(row["doc"]) if row else {}
+        doc.update(name=name, total_gib=total_gib, index=index)
+        self.db.execute("INSERT OR REPLACE INTO devices VALUES (?, ?, ?)",
+                        (uuid, json.dumps(doc), _now()))
+        self.db.commit()
+
+    @_locked
+    def devices(self) -> dict[str, dict]:
+        """Every device ever seen, by UUID -- present or not."""
+        return {r["uuid"]: {**json.loads(r["doc"]), "seen_at": r["updated_at"]}
+                for r in self.db.execute("SELECT * FROM devices ORDER BY uuid").fetchall()}
+
+    @_locked
+    def set_capacity(self, uuid: str, gib: float | None) -> None:
+        """How much of a device is the appliance's to share out; None for all of it."""
+        row = self.db.execute("SELECT doc FROM devices WHERE uuid = ?", (uuid,)).fetchone()
+        if row is None:
+            raise KeyError(f"no device {uuid!r}")
+        doc = json.loads(row["doc"])
+        if gib is not None and not 0 < gib <= doc.get("total_gib", gib):
+            raise ValueError(f"a device's space is above 0 and at most its "
+                             f"{doc.get('total_gib')} GiB")
+        doc["capacity_gib"] = gib
+        self.db.execute("UPDATE devices SET doc = ?, updated_at = ? WHERE uuid = ?",
+                        (json.dumps(doc), _now(), uuid))
         self.db.commit()
 
     @_locked

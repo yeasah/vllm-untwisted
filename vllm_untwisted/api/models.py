@@ -242,6 +242,17 @@ class IntentOut(BaseModel):
     runs: list[dict] = Field(default_factory=list)
 
 
+class DevicePatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    #: How much of the card is the appliance's to share out, GiB; null for all of it.
+    capacity_gib: float | None
+
+
+class WatchResetIn(BaseModel):
+    #: One card's history, or every card's.
+    uuid: str | None = None
+
+
 class DownloadIn(BaseModel):
     repo: str
     revision: str = "main"
