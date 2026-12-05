@@ -332,8 +332,40 @@ class Manager:
             for option in placement.options(placement.need(r.entry.config), slots,
                                             occupied, self.gpus):
                 found.append((option, r.entry))
-        return sorted(found, key=lambda p: (len(p[0].displaced), len(p[0].slot.gpus),
-                                            p[0].slot.vram_gib))
+        # Fewest engines stopped first, whatever the setting; then the most capable fit --
+        # or, set to "smallest", the least resources -- then the smallest slot.
+        rank = (self._capability(intent, runnable)
+                if self.store.settings()["placement"] == "best" else {})
+        return sorted(found, key=lambda p: (len(p[0].displaced),
+                                            rank.get(p[0].slot.id, len(rank)),
+                                            len(p[0].slot.gpus), p[0].slot.vram_gib))
+
+    def _capability(self, intent: Intent, runnable: list[Runnable]) -> dict[str, int]:
+        """An intent's fitted slots, best first by what each fit provides: its own
+        priorities, then the longest context, then the fastest decode -- what "the most
+        capable" means once its priorities are met. Slot id to its place."""
+        from vllm_untwisted import choose
+        req = intent.requirements
+        points, slot_of = [], {}
+        for r in runnable:
+            f = self.store.get_fit(intent.id, r.slot_id) if r.slot_id else None
+            kept = (f.doc.get("kept") or {}) if f else {}
+            if not kept.get("context"):
+                continue
+            quant = kept.get("quant") or {}
+            decode = ((f.doc.get("measured") or {}).get("decode") or {})
+            # Keyed by slot -- in the quant's place, which a point's key is made of -- so two
+            # slots whose fits provide the same are two points; their quality is the quant's.
+            p = choose.Point(kept.get("kv_cache_dtype") or "auto", int(kept["context"]), True,
+                             token_ms=decode.get("warm_ms"), slowdown=kept.get("slowdown"),
+                             quant=r.slot_id, quality=quant.get("quality"),
+                             quality_band=quant.get("band") or 0.0,
+                             quality_higher=quant.get("higher_is_better", True))
+            points.append(p)
+            slot_of[p.key] = r.slot_id
+        prefer = [*(req.prefer if req else ()),
+                  *(d for d in ("context", "performance") if not req or d not in req.prefer)]
+        return {slot_of[p.key]: i for i, p in enumerate(choose.ranked(points, prefer))}
 
     def reserve_intent(self, intent: Intent, *, slot: str | None = None) -> Engine:
         """Claim a free slot for an intent, with the configuration that runs there. Never

@@ -38,6 +38,16 @@ export function Settings() {
                    hint="stop an engine nobody has used for this long; 0 for never. A model may set its own"
                    onSet={(v) => set({ idle_release_minutes: v })} />
         </div>
+        <label>A model starts in
+          <select value={settings.placement} onChange={(e) => set({ placement: e.target.value as Box["placement"] })}>
+            <option value="best">the slot where its fit is most capable</option>
+            <option value="smallest">the smallest slot that holds it</option>
+          </select>
+          <span className="hint">
+            of the free slots it has fits for. Most capable serves the strongest version a fit found -- a big model
+            fitted into a small slot is the fallback; smallest leaves the most room for other models to run at once.
+          </span>
+        </label>
         <p className="quiet">Sleeping an idle engine, rather than stopping it, is not built yet.</p>
       </section>
 

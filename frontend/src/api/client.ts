@@ -120,6 +120,8 @@ export interface Settings {
   router_requires_key: boolean;
   /** The model kept running whenever a slot that holds it is free: an intent id, or "". */
   default_intent: string;
+  /** Which of a model's free slots it starts in: its most capable fit, or the least resources. */
+  placement: "best" | "smallest";
 }
 
 export interface CatalogueModel {

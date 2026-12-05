@@ -393,6 +393,10 @@ SETTINGS_DEFAULTS: dict[str, object] = {
     # The intent kept running whenever a slot that holds it is free (`keep_default`),
     # on standby until asked for: its id, or empty for none.
     "default_intent": "",
+    # Which of an intent's free slots it starts in: "best", the fit that does best by its
+    # priorities -- the most capable model when it can be had -- or "smallest", the least
+    # resources, leaving the most room for other models at once.
+    "placement": "best",
 }
 
 #: What a router key may reach beyond the OpenAI endpoints (`router.py`).
@@ -1237,6 +1241,8 @@ class Store:
     def set_setting(self, key: str, value: object) -> None:
         if key not in SETTINGS_DEFAULTS:
             raise KeyError(f"no setting {key!r}; there are {', '.join(SETTINGS_DEFAULTS)}")
+        if key == "placement" and value not in ("best", "smallest"):
+            raise ValueError("placement is 'best' or 'smallest'")
         if type(value) is not type(SETTINGS_DEFAULTS[key]) and not (
                 isinstance(SETTINGS_DEFAULTS[key], float) and isinstance(value, int)
                 and not isinstance(value, bool)):

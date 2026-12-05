@@ -312,3 +312,23 @@ async def test_fits_of_slots_already_gone_are_swept_away(manager):
     manager.store.db.execute("DELETE FROM slots WHERE id = ?", (slot.id,))   # as before
     assert manager.store.drop_orphan_fits("whole-box") == 1
     assert manager.store.fits() == [] and manager.store.get(cid) is None
+
+
+async def test_a_model_starts_where_its_fit_is_most_capable_or_where_it_costs_least(manager):
+    """A small slot made for small models, where a fit found the big one too at less
+    context: started from nothing, it goes where it is most capable by default; set to
+    "smallest", where it leaves the most room for others."""
+    store = manager.store
+    store.add_slot("little", [1], 6.0)
+    for name, context in (("card0", 131072), ("little", 32768)):
+        fitted(store, name)
+        i = store.get_intent("Coder")
+        f = store.get_fit(i.id, store.get_slot(name).id)
+        store.put_fit(i.id, f.slot_id, f.config_id, f.tier,
+                      {**f.doc, "kept": {"context": context, "kv_cache_dtype": "auto"}})
+    order = lambda: [o.slot.name for o, _ in manager.intent_options(store.get_intent("Coder"))]
+    assert order()[0] == "card0"
+    store.set_setting("placement", "smallest")
+    assert order()[0] == "little"
+    with pytest.raises(ValueError):
+        store.set_setting("placement", "largest")

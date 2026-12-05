@@ -337,6 +337,17 @@ Recorded from the user: fits are expensive, so they are managed rather than redo
   degraded fit saying what it misses. The fit goes on to its next slot. Its shortfall is
   not staleness; a change to what it is (quant, features, cards) still is.
 
+### Which slot a model starts in (2026-12-05)
+
+Recorded from the user: of a model's free slots, it had started in the smallest that held
+it -- fewest cards, least VRAM -- leaving room for others. But smaller slots made for smaller
+models are where a fit may also find a big one at less context: a fallback, and the common
+expectation is the most capable model when it can be had. So `placement`, box-wide: **best**
+(the default) ranks the free slots' fits by the model's priorities, then the longest
+context, then the fastest decode -- the fitter's own tie-break would pick the smallest
+context -- and **smallest** keeps the old way, for running several models at once. Either
+way, what would have to stop to make room counts first.
+
 ### The default model (2026-12-05)
 
 Recorded from the user: one model kept hot. The `default_intent` setting names an intent the
