@@ -10,8 +10,8 @@ tuned on. This answers it from the box instead:
 
 - **misses**: the routed expert reads VRAM does not serve, `1 - hit(share)`. The hit rate
   is the plugin's recorded LRU curve (docs/expert-cache.md, "Routing": lag 2, 6 promotions
-  a token, near its default of 8) -- scaled by a hit rate measured at one share when there
-  is one, since content and model move it.
+  a token, near its default of 8) -- read at a share scaled by a hit rate measured at one
+  share when there is one, since content and model move it (`calibrate`).
 - **the tiers**: misses on host rows cost the link, as a kernel reads it over UVA; misses
   on disk cost an O_DIRECT read (`bandwidth_probe.py`). Misses split between them as their
   experts do -- pessimistic for disk, which holds the coldest.
@@ -39,6 +39,15 @@ GiB = 2**30
 #: Hit rate by share of a layer's experts in VRAM: LRU, lag 2, 6 promotions a token.
 HIT_CURVE = ((0.0, 0.0), (0.10, 0.45), (0.20, 0.66), (0.30, 0.77), (0.40, 0.85),
              (0.50, 0.90), (0.60, 0.94), (0.75, 0.97), (1.0, 1.0))
+
+
+def share_for(hit: float) -> float:
+    """The share at which the curve hits this often: `hit_rate` inverted."""
+    hit = min(max(hit, 0.0), 1.0)
+    for (s0, h0), (s1, h1) in zip(HIT_CURVE, HIT_CURVE[1:]):
+        if hit <= h1:
+            return s0 + (s1 - s0) * (hit - h0) / (h1 - h0)
+    return 1.0
 
 
 def hit_rate(share: float) -> float:
@@ -95,12 +104,12 @@ class Link:
 
 
 def miss_ms(shape: Shape, placement: Placement, link: Link, *, scale: float = 1.0) -> float:
-    """Milliseconds a token spends on experts outside VRAM. `scale` corrects the curve's
-    miss rate by one measured at some share (`calibrate`)."""
+    """Milliseconds a token spends on experts outside VRAM. `scale` corrects the curve by
+    one measured hit rate: the share it is read at, scaled (`calibrate`)."""
     outside = placement.host + placement.disk
     if outside <= 0:
         return 0.0
-    misses = shape.routed_bytes * min((1 - hit_rate(placement.share)) * scale, 1.0)
+    misses = shape.routed_bytes * (1 - hit_rate(min(placement.share * scale, 1.0)))
     on_disk = placement.disk / outside
     ms = misses * (1 - on_disk) / (link.host_gbps * GB) * 1000
     if on_disk:
@@ -109,13 +118,25 @@ def miss_ms(shape: Shape, placement: Placement, link: Link, *, scale: float = 1.
     return ms
 
 
+#: How far one measurement may move the share the curve is read at.
+CALIBRATION_LIMITS = (0.25, 4.0)
+
+
 def calibrate(placement: Placement, measured_hit: float | None) -> float:
-    """How much more (or less) a measured hit rate misses than the curve does at the same
-    share: 1 with nothing measured, or nothing outside VRAM to miss."""
-    expected = 1 - hit_rate(placement.share)
-    if measured_hit is None or expected <= 0:
+    """What the share is worth on the curve, by one measured hit rate: the share at which
+    the curve hits that often, over the share it was measured at -- 1 with nothing measured,
+    or nothing outside VRAM to miss.
+
+    A factor on the share, not on the misses. Routing that favours few experts more than the
+    curve's moves the whole curve along, and a multiplier on misses carried from one share
+    to another does not: Gemma 4 26B missed 0.6% at 71% resident where the curve says 3.8%
+    -- a sixth -- and 13.4% at 35% where it says 18.9% -- seven tenths -- so a fit measuring
+    the first predicted 12% slower at the second and measured 27% (2026-12-05). The share
+    the curve gives those hit rates is 1.34 and 1.23 times the share measured."""
+    if measured_hit is None or placement.share <= 0 or placement.host + placement.disk <= 0:
         return 1.0
-    return max(1 - measured_hit, 0.0) / expected
+    low, high = CALIBRATION_LIMITS
+    return min(max(share_for(measured_hit) / placement.share, low), high)
 
 
 @dataclass(frozen=True, slots=True)

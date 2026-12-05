@@ -50,13 +50,25 @@ def test_disk_costs_its_own_rate():
     assert D.miss_ms(QWEN36, split, D.Link(23.7)) > slow
 
 
-def test_a_measured_hit_rate_scales_the_curve():
+def test_a_measured_hit_rate_moves_the_share_the_curve_is_read_at():
     p = at(0.40)   # the curve says 85%
     assert D.calibrate(p, 0.85) == pytest.approx(1.0)
-    assert D.calibrate(p, 0.70) == pytest.approx(2.0)
+    assert D.share_for(D.hit_rate(0.37)) == pytest.approx(0.37)
+    worse = D.calibrate(p, 0.70)          # hits as the curve does at 0.24 of the experts
+    assert worse == pytest.approx(D.share_for(0.70) / 0.40)
+    assert D.miss_ms(QWEN36, p, GODEL, scale=worse) == pytest.approx(D.miss_ms(QWEN36, at(0.40 * worse), GODEL))
     assert D.calibrate(p, None) == 1.0
-    assert D.miss_ms(QWEN36, p, GODEL, scale=2.0) == \
-        pytest.approx(2 * D.miss_ms(QWEN36, p, GODEL))
+
+
+def test_one_measurement_carries_to_another_share_as_a_share_not_as_misses():
+    """Gemma 4 26B on a 5060 Ti (2026-12-05): 99.4% hits at 71% resident; then 86.6% at 35%.
+    Calibrated on the first, the second is predicted within two points -- where a multiplier
+    on the misses said 97%."""
+    gemma = D.Placement(vram=8.25, host=3.35, disk=0.0)
+    k = D.calibrate(gemma, 0.994)
+    predicted = D.hit_rate(min(0.3517 * k, 1.0))
+    assert predicted == pytest.approx(0.866, abs=0.02)
+    assert 1 - (1 - D.hit_rate(0.3517)) * ((1 - 0.994) / (1 - D.hit_rate(0.7112))) > 0.96
 
 
 def test_freed_vram_becomes_slots_and_comes_off_disk_first():
