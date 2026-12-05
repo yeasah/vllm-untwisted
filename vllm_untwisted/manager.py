@@ -22,6 +22,7 @@ import asyncio
 import contextlib
 import hashlib
 import json
+import logging
 import math
 import time
 
@@ -37,6 +38,8 @@ from vllm_untwisted.engine.state import EngineRecord
 from vllm_untwisted.placement import Gpu
 from vllm_untwisted.store import ConfigEntry, Intent, Slot, Store
 from vllm_untwisted.store import ids
+
+log = logging.getLogger(__name__)
 
 #: A start that never became healthy.
 FAILED = "failed"
@@ -445,7 +448,7 @@ class Manager:
         if config.option("gpu_memory_utilization") is not None or slot.share is None:
             return None, {}
         overhead = self.overhead_gib(slot)
-        cards = self._as_vllm_sees()
+        cards = self.as_vllm_sees()
         util = placement.utilization_for(slot, cards, self.slots(), overhead)
         if util is None or self.free_now is None:
             return util, {}
@@ -467,15 +470,37 @@ class Manager:
             util = math.floor((need - short) / card * 1000) / 1000
         return util, {g.uuid: free[g.uuid] for g in cards}
 
-    def _as_vllm_sees(self) -> list[Gpu]:
-        """The cards with the total vLLM reads, where a start has said it: less than NVML's
-        by the driver's reservation (15.52 GiB against 15.93 on a 5060 Ti), and what vLLM
-        multiplies `gpu_memory_utilization` by -- so a share is a share of that."""
+    def as_vllm_sees(self) -> list[Gpu]:
+        """The cards with the total vLLM reads, where a start or the probe has said it
+        (`learn_cards`): less than NVML's by the driver's reservation (15.52 GiB against
+        15.93 on a 5060 Ti), and what vLLM multiplies `gpu_memory_utilization` by -- so a
+        share is a share of that, and a slot's budget no more than it."""
         out = []
         for g in self.gpus:
             seen = self.store.observation(f"card:{g.uuid}") if g.uuid else None
             out.append(replace(g, total_gib=seen["total_gib"]) if seen else g)
         return out
+
+    async def learn_cards(self, launcher) -> list[str]:
+        """Read, for each card here whose total vLLM will see is not yet known, what it is
+        (`card_probe.py`) -- without an engine start, which would otherwise be the first
+        to say it. The cards learned; none if the probe could not run."""
+        from vllm_untwisted import card_probe, engine_env
+        unknown = [g.uuid for g in self.gpus
+                   if g.uuid and self.store.observation(f"card:{g.uuid}") is None]
+        if not unknown:
+            return []
+        try:
+            got = await engine_env.run(card_probe.__file__, {}, launcher, timeout=120.0)
+        except engine_env.EngineEnvError as exc:
+            log.warning("could not read the cards' totals as vLLM sees them: %s", exc)
+            return []
+        learned = []
+        for uuid, total in (got.get("cards") or {}).items():
+            if uuid in unknown and total:
+                self.store.observe(f"card:{uuid}", {"total_gib": float(total)})
+                learned.append(uuid)
+        return learned
 
     def _learn_overhead(self, engine: Engine, facts: dict[str, str]) -> None:
         """What this start cost its card beyond its budget: the card's free memory before it

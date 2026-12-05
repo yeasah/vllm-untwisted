@@ -310,6 +310,16 @@ safe" sets it to the safe band. No easier way into caution or danger is offered:
 safe is the person's own call. **Open**: whether the caution band belongs only on WSL, where
 getting it wrong slows rather than fails -- the user will look at a shared non-WSL box first.
 
+**A slot's budget is what vLLM sees of its cards** (2026-12-05). vLLM multiplies
+`gpu_memory_utilization` by CUDA's total, not NVML's -- 15.52 GiB against 15.93 on a 5060 Ti,
+the driver's own reservation between them -- and rendering budgeted a whole-card slot at
+NVML's: Gemma 4 26B at 4.10bpw estimated 0.26 GiB under it, kept every expert in VRAM, and was
+refused for KV twice. Rendering now sizes against `Manager.as_vllm_sees`, which a start's
+report kept; and since that waits for a first start, the manager reads it at startup for any
+card it does not know (`card_probe.py`: a CUDA context and `torch.cuda.mem_get_info`, 1.5 s
+for both cards). The overhead an engine adds beyond that is still learned from starts --
+consistent run to run on one platform, but not readable without one.
+
 **Sliding-window layers do not grow with context** (2026-12-04, from a survey of Gemma 4 26B
 that predicted 42 GiB of KV at 128K). A survey measures at 8K, where a sliding layer holds the
 whole sequence -- its window, and the tokens in flight with it -- and scaling that start as if

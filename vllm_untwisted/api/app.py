@@ -120,10 +120,14 @@ async def _lifespan(app: FastAPI):
     """
     releaser = asyncio.create_task(_release_idle_forever(app), name="idle-release")
     watcher = asyncio.create_task(_watch_devices_forever(app), name="device-watch")
+    # What each card gives vLLM, before the first start would say: the budgets rendering
+    # sizes against (`Manager.as_vllm_sees`).
+    cards = asyncio.create_task(app.state.manager.learn_cards(DEFAULT_LAUNCHER),
+                                name="learn-cards")
     try:
         yield
     finally:
-        for task in (releaser, watcher):
+        for task in (releaser, watcher, cards):
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
@@ -171,7 +175,7 @@ def engine_usage(manager: Manager, samples) -> dict[str, dict]:
         by_session = devices.sessions()
     except OSError:
         by_session = {}
-    budgets = {g.index: g for g in manager._as_vllm_sees()}
+    budgets = {g.index: g for g in manager.as_vllm_sees()}
     out = {}
     for engine in list(manager.engines.values()):
         root = engine.record.pid if engine.record else None
@@ -196,7 +200,7 @@ def ours(manager: Manager) -> dict[str, float]:
     """What our live engines are budgeted on each card, by UUID: their share of it, as
     launched, or their slot's budget."""
     # Against the card as vLLM reads it, which is what it multiplies its utilization by.
-    by_index = {g.index: g for g in manager._as_vllm_sees()}
+    by_index = {g.index: g for g in manager.as_vllm_sees()}
     out: dict[str, float] = {}
     for engine in manager.live():
         launched = engine.launched or engine.entry.config
@@ -759,7 +763,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
         out = []
         for slot in slots:
             try:
-                cands = render.render(intent.name, req, model, quant, found, slot, manager.gpus)
+                cands = render.render(intent.name, req, model, quant, found, slot,
+                                      manager.as_vllm_sees())
             except render.Unrenderable as exc:
                 out.append((slot, [], str(exc)))
                 continue
@@ -1659,7 +1664,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
                 one = _replace(req, quant=c.quant_id, revision=c.revision, select=None)
                 try:
                     cands = render.render(intent.name, one, model, store.get_entry(c.quant_id),
-                                          found[c.key], slot, manager.gpus)
+                                          found[c.key], slot, manager.as_vllm_sees())
                 except render.Unrenderable:
                     continue
                 if cands:
