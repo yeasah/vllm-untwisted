@@ -74,11 +74,27 @@ async def test_guessing_is_told_to_wait(api):
 
 async def test_another_sites_page_cannot_change_anything_with_the_cookie(api):
     await login(api)
-    r = await api.patch("/api/settings", json={"on_demand": False},
-                        headers={"origin": "http://elsewhere.example"})
-    assert r.status_code == 403
-    r = await api.patch("/api/settings", json={"on_demand": False}, headers={"origin": "http://t"})
+
+    async def change(**headers):
+        return (await api.patch("/api/settings", json={"on_demand": False},
+                                headers=headers)).status_code
+    # The browser's own word: the interface's page, even through a proxy that rewrote
+    # the host (Vite's dev server; every change was refused by the host check before).
+    assert await change(**{"sec-fetch-site": "same-origin",
+                           "origin": "http://localhost:5173"}) == 200
+    assert await change(**{"sec-fetch-site": "cross-site",
+                           "origin": "http://elsewhere.example"}) == 403
+    # Another port of the same host is the same site, and gets the cookie: still refused.
+    assert await change(**{"sec-fetch-site": "same-site",
+                           "origin": "http://localhost:3000"}) == 403
+    # No word from the browser: the origin against the host, or the host a proxy forwarded.
+    assert await change(origin="http://elsewhere.example") == 403
+    assert await change(origin="http://t") == 200
+    assert await change(**{"origin": "http://ui:5173", "x-forwarded-host": "ui:5173"}) == 200
+    # And logging out is a change like any other.
+    r = await api.post("/api/auth/logout", headers={"sec-fetch-site": "same-origin"})
     assert r.status_code == 200
+    assert (await api.get("/api/intents")).status_code == 401
 
 
 async def test_a_new_password_ends_every_login(api, app):

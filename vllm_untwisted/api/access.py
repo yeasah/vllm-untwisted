@@ -101,11 +101,10 @@ def install(app: FastAPI, api: APIRouter, *, require_login: bool) -> None:
                 "log in first -- or, from the CLI, send a managing key (--key or "
                 "UNTWISTED_KEY; `untwisted key add NAME --manage --user ACCOUNT`)")},
                 status_code=401)
-        if request.method not in ("GET", "HEAD", "OPTIONS") and not _bearer(request):
-            # A changing request on a login's cookie: from this interface's own pages only.
-            origin = request.headers.get("origin")
-            if origin and origin.split("://", 1)[-1] != request.headers.get("host"):
-                return JSONResponse({"detail": "not from this interface"}, status_code=403)
+        if request.method not in ("GET", "HEAD", "OPTIONS") and not _bearer(request) \
+                and not _own_page(request):
+            return JSONResponse({"detail": "not from this interface's own pages"},
+                                status_code=403)
         request.state.user = user
         return await call_next(request)
 
@@ -259,6 +258,23 @@ def install(app: FastAPI, api: APIRouter, *, require_login: bool) -> None:
             store.delete_key(kid)
         except KeyError as exc:
             raise HTTPException(404, str(exc).strip("'\"")) from exc
+
+
+def _own_page(request: Request) -> bool:
+    """Whether a changing request on a login's cookie came from this interface's own pages.
+
+    By the browser's own word (`Sec-Fetch-Site`), which a proxy does not change: the Host
+    an origin would be compared with is rewritten by Vite's dev proxy and by relays, and
+    every request from the interface was refused (found by the user, 2026-12-05). Only
+    `same-origin` -- `same-site` is any other port of the same host, and SameSite=Strict
+    still sends the cookie from there. Without the header, an older browser or not a
+    browser at all, the Origin against the host it was sent to."""
+    fetched = request.headers.get("sec-fetch-site")
+    if fetched is not None:
+        return fetched in ("same-origin", "none")
+    origin = request.headers.get("origin")
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host")
+    return origin is None or origin.split("://", 1)[-1] == host
 
 
 def _bearer(request: Request) -> str | None:

@@ -10,14 +10,20 @@ const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : "ne
 export function Settings() {
   const [settings, setSettings] = useState<Box | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // A change that failed is said above the page, which stays: only failing to read the
+  // settings at all leaves nothing to show.
+  const [failed, setFailed] = useState<string | null>(null);
   useEffect(() => { api.settings().then(setSettings).catch((e) => setError(e.message)); }, []);
-  const set = (body: Partial<Box>) =>
-    api.setSettings(body).then(setSettings).catch((e) => setError(e.message));
+  const set = (body: Partial<Box>) => {
+    setFailed(null);
+    return api.setSettings(body).then(setSettings).catch((e) => setFailed(e.message));
+  };
 
   if (error) return <p className="error">{error}</p>;
   if (!settings) return <p className="quiet">Loading…</p>;
   return (
     <div className="settings cards">
+      {failed && <p className="error">{failed} <button className="add" onClick={() => setFailed(null)}>×</button></p>}
       <section className="card">
         <h2>When engines run</h2>
         <label className="check">
