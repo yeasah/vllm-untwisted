@@ -144,6 +144,18 @@ export function Guide({ edit = false }: { edit?: boolean }) {
   // The model list's search: any part of a name, case ignored ("qw" for every Qwen).
   const [search, setSearch] = useState("");
   const [box, setBox] = useState<Box | null>(null);
+  // The practical minimum cards the catalogue names, and the range of them shown: from the
+  // lowest to the one nearest what the box has, until moved.
+  const rungs = useMemo(() => [...new Set(catalogue.map((m) => m.min_vram).filter((v): v is number => !!v))]
+    .sort((a, b) => a - b), [catalogue]);
+  const [range, setRange] = useState<[number, number] | null>(null);
+  useEffect(() => {
+    if (range || !rungs.length || !box) return;
+    // The catalogue's figures are cards' nominal GB; the box's, GiB.
+    const total = box.gpus.reduce((a, g) => a + g.total_gib, 0) * 2 ** 30 / 1e9;
+    const nearest = rungs.reduce((best, v, i) => (Math.abs(v - total) < Math.abs(rungs[best] - total) ? i : best), 0);
+    setRange([0, nearest]);
+  }, [rungs, box, range]);
   const slots: BoxSlot[] = box?.slots ?? [];
   /** Each catalogue model's own checkpoint, summarized: what it is before any quant. */
   // Each model's own checkpoint, as read: null for one the hub would not describe.
@@ -658,8 +670,16 @@ export function Guide({ edit = false }: { edit?: boolean }) {
           <div className="modelsearch">
             <input type="search" placeholder="search models" value={search} aria-label="search models"
                    onChange={(e) => setSearch(e.target.value)} />
+            {rungs.length > 1 && range && <RungRange rungs={rungs} range={range} onChange={setRange} />}
           <ul className="modellist">
-            {catalogue.filter((m) => m.name.toLowerCase().includes(search.trim().toLowerCase())).map((m) => {
+            {grouped(catalogue.filter((m) => m.name.toLowerCase().includes(search.trim().toLowerCase())
+                       && (!m.min_vram || !range || (m.min_vram >= rungs[range[0]] && m.min_vram <= rungs[range[1]]))))
+              .map(([rung, models]) => [
+                <li key={`rung-${rung ?? "other"}`} className="rung"
+                    style={{ borderColor: rungColour(rungs, rung) }}>
+                  {rung ? `${rung} GB and up` : "other"}
+                </li>,
+                ...models.map((m) => {
               const f = modelFacts[m.name];
               return (
                 <li key={m.id}>
@@ -692,7 +712,7 @@ export function Guide({ edit = false }: { edit?: boolean }) {
                   </button>
                 </li>
               );
-            })}
+            })])}
           </ul>
           </div>
           <div className="modeldetail">
@@ -968,7 +988,9 @@ export function Guide({ edit = false }: { edit?: boolean }) {
         {(() => {
           // Nominal card sizes: a "16 GB" card reports 15.9 GiB, and a slot keeps a little back.
           const has = slotNow ? slotNow.vram_gib * (slotNow.any_of ? 1 : slotNow.gpus.length) : null;
-          return entry?.min_vram && has !== null && has < entry.min_vram * 0.95 ? (
+          // Loosely: the figure already allows for a card shared with a desktop, and a
+          // 12 GB card shared so has a 10.5 GiB slot at most (as the user put it, 2026-12-05).
+          return entry?.min_vram && has !== null && has < entry.min_vram * VRAM_WARN_SHARE ? (
             <p className="warn">
               {slotNow!.name} has {has.toFixed(1)} GiB; {model} is practical on {entry.min_vram} GB or more.
               A survey will say what fits, but expect little.
@@ -1083,6 +1105,53 @@ export function Guide({ edit = false }: { edit?: boolean }) {
           {keepError && <p className="error">{keepError}</p>}
         </div>
       </>)}
+    </div>
+  );
+}
+
+/** Below this share of a model's practical card (nominal GB, against a slot's GiB), the
+ * survey warns that it will do little. */
+const VRAM_WARN_SHARE = 0.8;
+
+/** Models by their practical card, largest first; those without one last, as "other". */
+function grouped<T extends { min_vram?: number }>(models: T[]): [number | null, T[]][] {
+  const by = new Map<number | null, T[]>();
+  for (const m of models) {
+    const key = m.min_vram || null;
+    by.set(key, [...(by.get(key) ?? []), m]);
+  }
+  return [...by.entries()].sort(([a], [b]) => (a === null ? 1 : b === null ? -1 : b - a));
+}
+
+/** A colour a rung, the same in its separator and its place on the range. */
+function rungColour(rungs: number[], rung: number | null): string {
+  if (rung === null) return "var(--muted)";
+  const i = rungs.indexOf(rung);
+  return `hsl(${Math.round(220 - (i / Math.max(rungs.length - 1, 1)) * 200)} 60% 50%)`;
+}
+
+/** Two handles on one track, over the catalogue's practical cards: the lowest and highest
+ * shown. Two range inputs laid on each other, each thumb live and the track not. */
+function RungRange({ rungs, range, onChange }: {
+  rungs: number[];
+  range: [number, number];
+  onChange: (r: [number, number]) => void;
+}) {
+  const [lo, hi] = range;
+  return (
+    <div className="rungrange" aria-label="practical card range">
+      <div className="rungtrack">
+        <input type="range" min={0} max={rungs.length - 1} step={1} value={lo} aria-label="smallest card"
+               onChange={(e) => onChange([Math.min(Number(e.target.value), hi), hi])} />
+        <input type="range" min={0} max={rungs.length - 1} step={1} value={hi} aria-label="largest card"
+               onChange={(e) => onChange([lo, Math.max(Number(e.target.value), lo)])} />
+      </div>
+      <div className="rungticks">
+        {rungs.map((r, i) => (
+          <span key={r} className={i >= lo && i <= hi ? "on" : ""} style={{ color: i >= lo && i <= hi ? rungColour(rungs, r) : undefined }}>{r}</span>
+        ))}
+      </div>
+      <span className="quiet">practical card, GB: {rungs[lo]}{hi !== lo ? ` to ${rungs[hi]}` : ""}</span>
     </div>
   );
 }

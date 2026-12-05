@@ -692,3 +692,29 @@ describe("guide, a degraded band", () => {
     expect((created[0].requirements as { degraded: number }).degraded).toBeCloseTo(0.15);
   });
 });
+
+describe("guide, models by their practical card", () => {
+  it("shows the range up to what the box has, grouped largest first, the unrated always", async () => {
+    setup();                                   // the box: one 15.9 GiB card, ~17 GB
+    serve("/api/catalogue", [
+      { id: "c1", name: "Org/Tiny", min_vram: 4, entries: { quant: [] } },
+      { id: "c2", name: "Org/Mid", min_vram: 12, entries: { quant: [] } },
+      { id: "c3", name: "Org/Big", min_vram: 16, entries: { quant: [] } },
+      { id: "c4", name: "Org/Huge", min_vram: 48, entries: { quant: [] } },
+      { id: "c5", name: "Org/Unrated", entries: { quant: [] } }]);
+    render(<Guide />);
+    expect(await screen.findByText("Big", { selector: ".modellist b" })).toBeTruthy();
+    const listed = () => [...document.querySelectorAll(".modellist li")].map((li) =>
+      li.classList.contains("rung") ? `[${li.textContent}]` : li.querySelector("b")!.textContent);
+    // 4 to 16 GB: the nearest rung to ~17 GB. 48 GB is out; the unrated is in, last.
+    await waitFor(() => expect(listed()).toEqual([
+      "[16 GB and up]", "Big", "[12 GB and up]", "Mid", "[4 GB and up]", "Tiny", "[other]", "Unrated"]));
+    // Up to the top: the largest at the top.
+    fireEvent.change(screen.getByLabelText("largest card"), { target: { value: "3" } });
+    expect(listed().slice(0, 2)).toEqual(["[48 GB and up]", "Huge"]);
+    // And from 12: the smallest goes, the unrated stays.
+    fireEvent.change(screen.getByLabelText("smallest card"), { target: { value: "1" } });
+    expect(listed()).not.toContain("Tiny");
+    expect(listed()).toContain("Unrated");
+  });
+});

@@ -250,3 +250,16 @@ table.keys tr.off td { opacity: 0.5; }
 .modelsearch input { width: 100%; box-sizing: border-box; }
 .tag.warn { color: var(--warn); }
 .queue .pill { margin-right: 6px; }
+/* The model list's range of practical cards: two range inputs on one track. */
+.rungrange { display: grid; gap: 2px; font-size: 12px; }
+.rungtrack { position: relative; height: 22px; }
+.rungtrack input[type="range"] { position: absolute; inset: 0; width: 100%; margin: 0; background: none;
+  pointer-events: none; -webkit-appearance: none; appearance: none; }
+.rungtrack input[type="range"]::-webkit-slider-thumb { pointer-events: auto; }
+.rungtrack input[type="range"]::-moz-range-thumb { pointer-events: auto; }
+.rungtrack input[type="range"]:first-child::-webkit-slider-runnable-track { background: var(--line); height: 4px; border-radius: 2px; }
+.rungtrack input[type="range"]:first-child::-moz-range-track { background: var(--line); height: 4px; border-radius: 2px; }
+.rungticks { display: flex; justify-content: space-between; color: var(--muted); }
+.rungticks .on { font-weight: 600; }
+.modellist li.rung { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted);
+  border-left: 4px solid; padding: 2px 6px; margin-top: 4px; }
