@@ -84,6 +84,12 @@ async function send(method: string, path: string, body?: unknown): Promise<Respo
   return r;
 }
 
+/** A fit waiting for the one running to end. `slots` null for every slot. */
+export interface QueuedFit { id: string; intent: string; name: string; slots: string[] | null; queued_at: number }
+
+/** An intent wanting fits: never fitted (every slot), or stale on some slots. */
+export interface FitNeed { intent: string; name: string; handle: string; why: "never fitted" | "stale"; slots: string[] }
+
 export interface User { id: string; name: string; created_at: string; last_login_at: string | null }
 
 export interface Me { user: User | { name: string } | null; required: boolean; accounts?: boolean }
@@ -400,6 +406,10 @@ export const api = {
   createIntent: (body: { name: string; handle: string; model: string; requirements: Requirements;
                          modes?: { mode: string }[] }) =>
     call<Intent>("POST", "/api/intents", body),
+  fitQueue: () => call<QueuedFit[]>("GET", "/api/fit/queue"),
+  unqueueFit: (id: string) => call<void>("DELETE", `/api/fit/queue/${encodeURIComponent(id)}`),
+  fitsNeeded: () => call<FitNeed[]>("GET", "/api/fits/needed"),
+  fitAll: () => call<{ fits: { name: string; slots: string[] }[] }>("POST", "/api/fits/all"),
   cancelDownload: (repo: string, revision: string) =>
     call<unknown>("POST", "/api/downloads/cancel", { repo, revision }),
   me: async (): Promise<Me> => {

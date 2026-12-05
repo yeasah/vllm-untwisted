@@ -341,6 +341,8 @@ class FitIn(BaseModel):
     slot: str | None = None
     #: Slots, by name or id, to leave out of "every slot".
     exclude_slots: list[str] = Field(default_factory=list)
+    #: Only these slots, by name or id: what "fit all" queues for a stale fit.
+    slots: list[str] | None = None
     #: Try at most this many candidates a slot for its first measurement.
     limit: int | None = None
     #: Starts a slot may spend confirming predictions, beyond its first measurement.

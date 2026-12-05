@@ -4,7 +4,7 @@
 // as it happens -- read back whole for a page opened part way through (`GET /api/fit`) --
 // and what each slot's fit found.
 import { useCallback, useEffect, useState } from "react";
-import { api, type Intent, type Point, type SlotInfo } from "../api/client";
+import { api, type Intent, type Point, type SlotInfo, type QueuedFit } from "../api/client";
 import { useEvents } from "../api/events";
 import { Act } from "../components/Act";
 import { PointGrid } from "../components/PointGrid";
@@ -74,16 +74,23 @@ export function FitView() {
 
   // Asked for and not yet begun -- or ended: the buttons say so until the stream does.
   const [asked, setAsked] = useState(false);
+  // Its place in the queue, while it waits behind another fit.
+  const [queuedAt, setQueuedAt] = useState<number | null>(null);
+  useEvents("fit.queue", ({ data }) => {
+    const at = (data.queue as QueuedFit[]).findIndex((q) => q.intent === id);
+    setQueuedAt(at < 0 ? null : at + 1);
+  });
   const [cancelling, setCancelling] = useState(false);
   const start = async () => {
     setError(null);
     setAsked(true);
     try {
-      await api.fit(id!, null, {
+      const r = await api.fit(id!, null, {
         exclude_slots: excluded,
         limit: limit.trim() ? Number(limit) : null,
         confirms: confirms.trim() ? Number(confirms) : null,
-      });
+      }) as { queued?: number };
+      if (r?.queued) { setQueuedAt(r.queued); setAsked(false); }
     } catch (e) { setError((e as Error).message); setAsked(false); }
   };
 
@@ -114,11 +121,12 @@ export function FitView() {
               return api.cancelFit().catch((e) => { setCancelling(false); setError(e.message); }); }}>
               {cancelling ? "Cancelling…" : "Cancel the fit"}</Act>
           ) : (
-            <Act className="primary" disabled={!!other || !req} busy={asked} run={start}>
-              {asked ? "Starting…" : events.length ? "Fit again" : "Fit"}
+            <Act className="primary" disabled={!req || queuedAt !== null} busy={asked} run={start}>
+              {asked ? "Starting…" : other ? "Queue the fit" : events.length ? "Fit again" : "Fit"}
             </Act>
           )}
-          {other && <span className="quiet">a fit of {other} is running: one at a time</span>}
+          {other && queuedAt === null && <span className="quiet">a fit of {other} is running: this one would wait its turn</span>}
+          {queuedAt !== null && <span className="quiet">queued, {queuedAt === 1 ? "next" : `number ${queuedAt}`} in line, behind a fit of {other ?? "another model"}</span>}
         </div>
         <details className="advanced">
           <summary>

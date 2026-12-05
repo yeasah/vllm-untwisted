@@ -247,3 +247,5 @@ table.keys tr.off td { opacity: 0.5; }
 .newkey h3 { margin: 0 0 4px; font-size: 14px; }
 .modelsearch { display: grid; gap: 6px; align-content: start; }
 .modelsearch input { width: 100%; box-sizing: border-box; }
+.tag.warn { color: var(--warn); }
+.queue .pill { margin-right: 6px; }

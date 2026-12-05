@@ -1,7 +1,7 @@
 // What clients can ask for, what each needs, and what fitting found -- fits fetched when an
 // intent is opened, and again whenever a fit of it finishes.
 import { useCallback, useEffect, useState } from "react";
-import { api, type CatalogueEntry, type Fit, type Intent, type Loras } from "../api/client";
+import { api, type CatalogueEntry, type Fit, type Intent, type Loras, type FitNeed, type QueuedFit } from "../api/client";
 import { useEvents } from "../api/events";
 import { Act } from "../components/Act";
 import { PointGrid } from "../components/PointGrid";
@@ -44,6 +44,19 @@ export function Intents() {
   useEvents("fit.done", () => setFitting(null));
   // Made, changed or removed anywhere -- the guide, the CLI -- the list follows.
   useEvents("intent.changed", load);
+  // What wants fitting, and what is queued to be: said on each card, and fitted all at once.
+  const [needs, setNeeds] = useState<FitNeed[]>([]);
+  const [queue, setQueue] = useState<QueuedFit[]>([]);
+  const loadFits = useCallback(() => {
+    api.fitsNeeded().then(setNeeds).catch(() => {});
+    api.fitQueue().then(setQueue).catch(() => {});
+  }, []);
+  useEffect(loadFits, [loadFits]);
+  useEvents("fit.done", loadFits);
+  useEvents("fit.started", loadFits);
+  useEvents("intent.changed", loadFits);
+  useEvents("slots.changed", loadFits);
+  useEvents("fit.queue", ({ data }) => { setQueue(data.queue as QueuedFit[]); api.fitsNeeded().then(setNeeds).catch(() => {}); });
 
   if (error) return <p className="error">{error}</p>;
   if (!intents) return <p className="quiet">Loading…</p>;
@@ -51,8 +64,23 @@ export function Intents() {
     <div className="cards">
       <div className="row">
         <a className="button primary" href="#/new">Add new model</a>
+        {needs.length > 0 && (
+          <Act run={() => api.fitAll().then(loadFits).catch((e) => setError(e.message))}
+               title={needs.map((n) => `${n.handle}: ${n.why === "stale" ? `stale on ${n.slots.join(", ")}` : "never fitted"}`).join("\n")}>
+            Fit all ({needs.length})</Act>
+        )}
         {!intents.length && <span className="quiet">No models yet.</span>}
       </div>
+      {queue.length > 0 && (
+        <p className="quiet queue">
+          Queued to fit, in turn:{" "}
+          {queue.map((q) => (
+            <span key={q.id} className="pill">{q.name}{q.slots ? ` (${q.slots.length} slot${q.slots.length > 1 ? "s" : ""})` : ""}
+              <button title="take it out of the queue" onClick={() => api.unqueueFit(q.id).catch((e) => setError(e.message))}>×</button>
+            </span>
+          ))}
+        </p>
+      )}
       {intents.map((i) => {
         const req = i.requirements as Requirements | null;
         return (
@@ -64,6 +92,13 @@ export function Intents() {
                 <span className="mono">{i.handle}</span>
                 {i.name !== i.handle && <span className="quiet"> {i.name}</span>}
                 {i.id === defaultId && <span className="tag" title="kept running whenever a slot that holds it is free (Settings)">default</span>}
+                {(() => {
+                  const need = needs.find((n) => n.intent === i.id);
+                  const queued = queue.find((q) => q.intent === i.id);
+                  if (queued) return <span className="tag" title="waiting its turn to be fitted">queued</span>;
+                  return need ? <span className="tag warn" title={`fits wanted on ${need.slots.join(", ")}`}>
+                    {need.why === "stale" ? `stale on ${need.slots.join(", ")}` : "never fitted"}</span> : null;
+                })()}
               </h2>
               <span className="ops">
                 {req && (

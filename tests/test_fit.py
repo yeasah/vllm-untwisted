@@ -314,7 +314,11 @@ async def test_cancelling_stops_the_trial_and_keeps_nothing_half_done(box, monke
             e = await asyncio.wait_for(queue.get(), 10)
             if e.type == "fit.attempt":
                 break
-        assert (await c.post("/api/intents/Coder/fit", json={})).status_code == 409
+        # Asked for again while it runs: queued, not refused -- and taken out of the queue.
+        r = await c.post("/api/intents/Coder/fit", json={})
+        assert r.status_code == 202 and r.json()["queued"] == 1
+        [job] = (await c.get("/api/fit/queue")).json()
+        assert (await c.delete(f"/api/fit/queue/{job['id']}")).status_code == 204
         assert (await c.post("/api/fit/cancel")).json() == {"cancelled": True}
         seen = []
         with contextlib.suppress(asyncio.QueueEmpty):
@@ -1346,3 +1350,50 @@ def test_a_base_knows_its_sliding_layers_and_their_reach():
     assert _base(attempt, None, None, None, req,
                  sliding_shape=shape).sliding.reach == 1023 + 16384 + SLIDING_BLOCK_SLACK
     assert _base(attempt, None, None, None, req).sliding is None
+
+
+
+async def test_fits_queue_and_run_one_after_another(box):
+    """A second intent asked for while the first fits waits its turn, and starts when the
+    first ends -- and asked for again meanwhile, it is widened, not queued twice."""
+    c, store, app = box
+    req = store.get_intent("Coder").requirements
+    store.add_intent("Other", "other", model="Org/M", requirements=req)
+    async with app.state.events.subscribe() as queue:
+        assert (await c.post("/api/intents/Coder/fit", json={"slot": "card0"})).json()["queued"] == 0
+        assert (await c.post("/api/intents/Other/fit", json={"slots": ["card0"]})).json()["queued"] == 1
+        assert (await c.post("/api/intents/Other/fit", json={"slots": ["card1"]})).json()["queued"] == 1
+        [job] = (await c.get("/api/fit/queue")).json()
+        assert job["slots"] == ["card0", "card1"]
+        done = []
+        while len(done) < 2:
+            e = await asyncio.wait_for(queue.get(), 120)
+            if e.type == "fit.done":
+                done.append(e.data["name"])
+    assert done == ["Coder", "Other"]
+    await app.state.fitting
+    assert {(store.get_intent(f.intent_id).name, f.slot_id) for f in store.fits()} >= {
+        ("Coder", store.get_slot("card0").id), ("Other", store.get_slot("card0").id),
+        ("Other", store.get_slot("card1").id)}
+    assert (await c.get("/api/fit/queue")).json() == []
+
+
+async def test_fit_all_queues_what_was_never_fitted_and_what_went_stale(box):
+    c, store, app = box
+    req = store.get_intent("Coder").requirements
+    store.add_intent("Other", "other", model="Org/M", requirements=req)
+    needed = (await c.get("/api/fits/needed")).json()
+    assert {(n["name"], n["why"], tuple(n["slots"])) for n in needed} == {
+        ("Coder", "never fitted", ("card0", "card1")), ("Other", "never fitted", ("card0", "card1"))}
+    await run_fit(c, app, slot="card0")                   # Coder fitted to card0 only
+    needed = (await c.get("/api/fits/needed")).json()
+    assert [n["name"] for n in needed] == ["Other"]       # card1 alone is not "never fitted"
+    # Coder's fit made stale: more context than it kept, though the model takes it.
+    store.update_intent("Coder", requirements=dataclasses.replace(req, context=250_000))
+    needed = {n["name"]: n for n in (await c.get("/api/fits/needed")).json()}
+    assert needed["Coder"]["why"] == "stale" and needed["Coder"]["slots"] == ["card0"]
+    r = await c.post("/api/fits/all")
+    assert {f["name"] for f in r.json()["fits"]} == {"Coder", "Other"}
+    # Running or queued, none is wanted again.
+    assert (await c.get("/api/fits/needed")).json() == []
+    await c.post("/api/fit/cancel")

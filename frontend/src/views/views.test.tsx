@@ -101,6 +101,35 @@ describe("intents, deleted", () => {
 });
 
 describe("intents, made elsewhere", () => {
+  it("says which models want fitting, fits them all, and shows the queue", async () => {
+    const one = (id: string, handle: string) => ({
+      id, name: handle, handle, configuration_id: null, configuration: null, description: null,
+      idle_release_minutes: null, origin: "authored", former_handles: [], model: null,
+      modes: [], runs: [], requirements: null });
+    serve("/api/intents", [one("int_1", "coder"), one("int_2", "chat"), one("int_3", "small")]);
+    serve("/api/fits/needed", [
+      { intent: "int_1", name: "coder", handle: "coder", why: "stale", slots: ["dual", "half"] },
+      { intent: "int_2", name: "chat", handle: "chat", why: "never fitted", slots: ["dual"] }]);
+    serve("/api/fit/queue", [{ id: "fitq_1", intent: "int_3", name: "small", slots: null, queued_at: 0 }]);
+    const sent: string[] = [];
+    const previous = globalThis.fetch;
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (init?.method === "POST" || init?.method === "DELETE") {
+        sent.push(`${init.method} ${path}`);
+        return new Response(JSON.stringify({ fits: [] }), { status: 202 });
+      }
+      return previous(path, init);
+    });
+    render(<Intents />);
+    expect(await screen.findByText("stale on dual, half")).toBeTruthy();
+    expect(screen.getByText("never fitted")).toBeTruthy();
+    expect(screen.getByText("queued")).toBeTruthy();                     // small, waiting its turn
+    fireEvent.click(screen.getByText("Fit all (2)"));
+    await vi.waitFor(() => expect(sent).toContain("POST /api/fits/all"));
+    fireEvent.click(screen.getByTitle("take it out of the queue"));
+    await vi.waitFor(() => expect(sent).toContain("DELETE /api/fit/queue/fitq_1"));
+  });
+
   it("makes new models from the Models page, with none yet or many", async () => {
     serve("/api/intents", []);
     render(<Intents />);

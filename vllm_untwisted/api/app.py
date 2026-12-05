@@ -516,6 +516,10 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
     app.state.quant_families = {}
     #: Surveys by id, with the base each measured: kept for the manager's life.
     app.state.surveys = {}
+    #: Fits waiting for the one running to end, first first (`fit_intent`): in memory, so a
+    #: restart forgets them -- "fit all" finds them again.
+    app.state.fit_queue = []
+    app.state.fitting_intent = None
     #: The default model's keeper (`keep_default`): why it is not running, if it is not;
     #: the engine it last started, and when it may try again after a failed one.
     app.state.keeper = {"intent": None, "why": None}
@@ -920,18 +924,150 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         outcome are `fit.*` events. One fit at a time."""
         store = app.state.store
         async with app.state.fit_lock:
-            _one_at_a_time()
+            if app.state.shutting_down:
+                raise HTTPException(503, "the manager is shutting down")
             intent = _or_404(store.get_intent(ref), "intent", ref)
             # What can be said wrong at once is; planning -- which can read every quant's
             # facts from the hub -- is the fit's own first step, said as it goes and
             # cancelled as the rest of it is.
-            slots = _slots_for(body.slot)
-            if not [s for s in slots if not {s.id, s.name} & set(body.exclude_slots)]:
+            if not _covered(body):
                 raise HTTPException(422, "every slot is left out: nothing to fit")
-            _clear_trials()
-            task = asyncio.create_task(_fit(intent, body), name=f"fit {intent.name}")
-            app.state.fitting = task
-        return {"intent": intent.id, "name": intent.name}
+            if _busy():
+                # Not refused: queued, to start when what is running ends.
+                position = _enqueue(intent, body)
+                return {"intent": intent.id, "name": intent.name, "queued": position}
+            _start_fit(intent, body)
+        return {"intent": intent.id, "name": intent.name, "queued": 0}
+
+    def _covered(body: FitIn) -> list:
+        """The slots a fit asks for, as they are now."""
+        slots = _slots_for(body.slot)
+        if body.slots is not None:
+            wanted = set(body.slots)
+            slots = [s for s in slots if {s.id, s.name} & wanted]
+        return [s for s in slots if not {s.id, s.name} & set(body.exclude_slots)]
+
+    def _busy() -> bool:
+        return app.state.fitting is not None and not app.state.fitting.done()
+
+    def _start_fit(intent, body: FitIn) -> None:
+        """Start a fit now; when it ends, the next queued one starts."""
+        _clear_trials()
+        task = asyncio.create_task(_fit(intent, body), name=f"fit {intent.name}")
+        app.state.fitting = task
+        app.state.fitting_intent = intent.id      # known now, before the task says so
+        task.add_done_callback(lambda _: _advance())
+
+    def _enqueue(intent, body: FitIn) -> int:
+        """Queue a fit -- or widen one of the same intent already queued to these slots too,
+        rather than fit it twice. Its place in the queue, from 1."""
+        queue = app.state.fit_queue
+        for i, job in enumerate(queue):
+            if job["intent"] == intent.id:
+                was, new = job["body"].slots, body.slots
+                merged = None if was is None or new is None else sorted(set(was) | set(new))
+                job["body"] = body.model_copy(update={"slots": merged})
+                _queue_changed()
+                return i + 1
+        queue.append({"id": ids.mint("fitq"), "intent": intent.id, "name": intent.name,
+                      "body": body, "queued_at": time.time()})
+        _queue_changed()
+        return len(queue)
+
+    def _advance() -> None:
+        """What is running ended: start the next queued fit, if one is and nothing else has
+        taken its turn. Called back from a task's end, so it schedules rather than awaits."""
+        if app.state.shutting_down or not app.state.fit_queue:
+            return
+        asyncio.get_running_loop().create_task(_next_fit())
+
+    async def _next_fit() -> None:
+        async with app.state.fit_lock:
+            while app.state.fit_queue and not _busy() and not app.state.shutting_down:
+                job = app.state.fit_queue.pop(0)
+                _queue_changed()
+                intent = app.state.store.get_intent(job["intent"])
+                if intent is None:
+                    continue                                    # deleted while it waited
+                try:
+                    if not _covered(job["body"]):
+                        continue                                # its slots are gone
+                except HTTPException:
+                    continue
+                _start_fit(intent, job["body"])
+
+    def _queue_out() -> list[dict]:
+        return [{"id": j["id"], "intent": j["intent"], "name": j["name"],
+                 "slots": j["body"].slots, "queued_at": j["queued_at"]}
+                for j in app.state.fit_queue]
+
+    def _queue_changed() -> None:
+        app.state.events.publish("fit.queue", queue=_queue_out())
+
+    @api.get("/fit/queue")
+    def fit_queue() -> list[dict]:
+        """Fits waiting their turn, first first."""
+        return _queue_out()
+
+    @api.delete("/fit/queue/{qid}", status_code=204)
+    def unqueue(qid: str) -> None:
+        before = len(app.state.fit_queue)
+        app.state.fit_queue[:] = [j for j in app.state.fit_queue if j["id"] != qid]
+        if len(app.state.fit_queue) == before:
+            raise HTTPException(404, f"nothing queued as {qid!r}")
+        _queue_changed()
+
+    def _needs() -> list[dict]:
+        """What wants fitting: every slot of an intent never fitted, and the slots whose
+        fits are stale -- less what is being fitted now or already queued."""
+        store, manager = app.state.store, app.state.manager
+        slots = manager.slots()
+        running = app.state.fitting_intent if _busy() else None
+        queued = {j["intent"]: j["body"].slots for j in app.state.fit_queue}
+        out = []
+        for intent in store.intents():
+            if intent.requirements is None:
+                continue                          # runs what it was linked to by hand
+            if intent.id == running:
+                continue                          # being fitted now
+            fits = store.fits(intent.id)
+            rank = manager.lora_rank(intent)
+            if not fits:
+                want, why = [s for s in slots], "never fitted"
+            else:
+                by_slot = {f.slot_id: f for f in fits}
+                want = [s for s in slots if s.id in by_slot
+                        and fit.stale(by_slot[s.id], intent, s, lora_rank=rank)]
+                why = "stale"
+            if intent.id in queued:
+                q = queued[intent.id]
+                want = [] if q is None else [s for s in want if s.id not in q and s.name not in q]
+            if want:
+                out.append({"intent": intent.id, "name": intent.name, "handle": intent.handle,
+                            "why": why, "slots": [s.name for s in want],
+                            "slot_ids": [s.id for s in want]})
+        return out
+
+    @api.get("/fits/needed")
+    def fits_needed() -> list[dict]:
+        """Intents with fits missing or stale, and which slots: what "fit all" would queue."""
+        return [{k: v for k, v in n.items() if k != "slot_ids"} for n in _needs()]
+
+    @api.post("/fits/all", status_code=202)
+    async def fit_all() -> dict:
+        """Queue every fit wanted (`fits_needed`): an intent never fitted, to every slot; one
+        with stale fits, to those slots. The first starts now if nothing is running."""
+        queued = []
+        async with app.state.fit_lock:
+            for need in _needs():
+                intent = app.state.store.get_intent(need["intent"])
+                body = FitIn(slots=None if need["why"] == "never fitted" else need["slot_ids"])
+                if _busy():
+                    _enqueue(intent, body)
+                else:
+                    _start_fit(intent, body)
+                queued.append({"name": need["name"], "slots": need["slots"]})
+        return {"fits": queued}
 
     def _slots_for(slot_ref: str | None):
         """The slots a fit or survey of `slot_ref` covers -- all, for None -- or a 404."""
@@ -944,6 +1080,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         return found
 
     def _one_at_a_time() -> None:
+        """For a survey: it is asked for to be watched, and is refused rather than queued
+        behind fits that may take an hour."""
         if app.state.shutting_down:
             raise HTTPException(503, "the manager is shutting down")
         if app.state.fitting is not None and not app.state.fitting.done():
@@ -968,6 +1106,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
             plan = await _plan(intent, body.slot, say=lambda detail: bus.publish(
                 "fit.planning", intent=intent.id, name=intent.name, detail=detail))
             plan = [p for p in plan if not {p[0].id, p[0].name} & set(body.exclude_slots)]
+            if body.slots is not None:
+                plan = [p for p in plan if {p[0].id, p[0].name} & set(body.slots)]
             bus.publish("fit.planned", intent=intent.id, name=intent.name,
                         slots=[s.name for s, _, _ in plan])
             for slot, cands, why in plan:
@@ -1129,6 +1269,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                                   "attempts": [], "error": None, "planning": None}
         task = asyncio.create_task(_survey(stand_in, slot_ref), name=f"survey {model.name}")
         app.state.fitting = task
+        task.add_done_callback(lambda _: _advance())     # a fit may have queued behind it
         app.state.events.publish("survey.started", id=sid, model=model.name, slot=slot.name)
         return {"id": sid, "slot": slot.name, "model": model.name}
 

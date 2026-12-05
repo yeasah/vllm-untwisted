@@ -18,6 +18,9 @@ export function Activity() {
   useEvents("fit.done", load);
   useEvents("survey.started", load);
   useEvents("survey.done", load);
+  const [queued, setQueued] = useState(0);
+  useEffect(() => { api.fitQueue().then((q) => setQueued(q.length)).catch(() => {}); }, []);
+  useEvents("fit.queue", ({ data }) => setQueued((data.queue as unknown[]).length));
   if (!running) return null;
   const where = running.kind === "fit" && running.intent ? `#/fit/${encodeURIComponent(running.intent)}` : "#/new";
   return (
@@ -25,6 +28,7 @@ export function Activity() {
       <span className="spinner" aria-hidden />
       <a className="quietlink" href={where}>
         {running.kind === "fit" ? `Fitting ${running.name}` : `Surveying ${running.name}${running.slot ? ` in ${running.slot}` : ""}`}
+        {queued > 0 && <span className="quiet"> (+{queued} queued)</span>}
       </a>
       <Act className="add" run={() => api.cancelFit().then(load)}>cancel</Act>
     </span>
