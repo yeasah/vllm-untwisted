@@ -680,11 +680,35 @@ class Store:
 
     @_locked
     def delete_slot(self, ref: str) -> None:
+        """A slot, and what was fitted to it -- a fit for a slot that is gone can never be
+        used again -- with the configurations those fits found, unless linked by hand."""
         slot = self.get_slot(ref)
         if slot is None:
             raise KeyError(f"no slot {ref!r}")
         self.db.execute("DELETE FROM slots WHERE id = ?", (slot.id,))
+        self._drop_fits_where("slot_id = ?", (slot.id,))
         self.db.commit()
+
+    def _drop_fits_where(self, where: str, args: tuple) -> int:
+        found = [r["config_id"] for r in self.db.execute(
+            f"SELECT config_id FROM fits WHERE {where} AND config_id IS NOT NULL", args)]
+        gone = self.db.execute(f"DELETE FROM fits WHERE {where}", args).rowcount
+        linked = {i.configuration_id for i in self.intents()}
+        kept = {r["config_id"] for r in self.db.execute(
+            "SELECT config_id FROM fits WHERE config_id IS NOT NULL")}
+        for cid in found:
+            if cid not in linked and cid not in kept:
+                self.db.execute("DELETE FROM configs WHERE id = ?", (cid,))
+        return gone
+
+    @_locked
+    def drop_orphan_fits(self, whole_box: str) -> int:
+        """Fits for slots that no longer exist -- left by a store from before slots took
+        theirs with them. The whole box is not a stored slot, and is not an orphan."""
+        n = self._drop_fits_where("slot_id != ? AND slot_id NOT IN (SELECT id FROM slots)",
+                                  (whole_box,))
+        self.db.commit()
+        return n
 
     @_locked
     def add_share_slot(self, name: str, devices: list[str], share: float,

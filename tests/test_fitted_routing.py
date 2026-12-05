@@ -172,12 +172,15 @@ async def test_a_stale_fit_is_refused_until_refitted(manager, endpoint):
     assert manager.engines == {}
 
 
-async def test_a_slot_resized_since_its_fit_no_longer_runs_it(manager):
+async def test_a_slot_replaced_takes_its_fit_with_it(manager):
+    """A fit for a slot that is gone can never be used again: it goes with the slot, and a
+    slot of the same name made since is one to fit afresh."""
     fitted(manager.store, "card0")
     slot = manager.store.get_slot("card0")
     manager.store.delete_slot(slot.id)
+    assert manager.store.fits() == []
     manager.store.add_slot("card0", [0], 12.0)
-    with pytest.raises(Unfitted, match="slot"):
+    with pytest.raises(Unfitted, match="fit it first"):
         manager.intent_options(manager.store.get_intent("Coder"))
 
 
@@ -284,3 +287,28 @@ async def test_an_adapter_not_yet_cached_is_judged_when_it_starts(manager, endpo
     assert "rank 64" in r.json()["error"]["message"]
     assert "refit" in r.json()["error"]["message"]
     assert manager.engines == {}
+
+
+async def test_more_room_is_a_chance_to_improve_and_less_is_stale(manager):
+    """A slot whose budget grew still runs what was kept -- its share is the card's at
+    launch -- and says a refit may find more; one that shrank does not run it."""
+    from dataclasses import replace
+    fitted(manager.store, "card0")
+    [f] = manager.store.fits()
+    intent = manager.store.get_intent("Coder")
+    slot = manager.store.get_slot("card0")
+    grown = fit.assess(f, intent, replace(slot, vram_gib=slot.vram_gib + 2))
+    assert grown.stale == [] and any("grew" in b for b in grown.improvable)
+    shrunk = fit.assess(f, intent, replace(slot, vram_gib=slot.vram_gib - 2))
+    assert any("shrank" in s for s in shrunk.stale)
+    moved = fit.assess(f, intent, replace(slot, gpus=(1,)))
+    assert moved.stale == ["the slot's cards have changed"]
+
+
+async def test_fits_of_slots_already_gone_are_swept_away(manager):
+    """From a store older than slots taking their fits with them."""
+    cid = fitted(manager.store, "card0")
+    slot = manager.store.get_slot("card0")
+    manager.store.db.execute("DELETE FROM slots WHERE id = ?", (slot.id,))   # as before
+    assert manager.store.drop_orphan_fits("whole-box") == 1
+    assert manager.store.fits() == [] and manager.store.get(cid) is None

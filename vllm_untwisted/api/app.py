@@ -33,8 +33,8 @@ from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 
 from vllm_untwisted.api import access
 from vllm_untwisted.api.events import CLOSED, EventBus
-from vllm_untwisted import (adapters, choose, devices, engine_env, evals, facts, fit, render,
-                            selection, storage, templates)
+from vllm_untwisted import (adapters, choose, devices, engine_env, evals, facts, fit, placement,
+                            render, selection, storage, templates)
 from vllm_untwisted.store import Intent, ids
 from vllm_untwisted.store.db import ModeLink
 from vllm_untwisted.adapters import hub_cache, snapshot
@@ -491,6 +491,9 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
     # loading is idempotent -- ids kept, renames followed, removals withdrawn.
     for warning in load_shipped(app.state.store).warnings:
         log.warning("catalogue: %s", warning)
+    # Fits for slots deleted before a slot took its fits with it: never usable again.
+    if dropped := app.state.store.drop_orphan_fits(placement.WHOLE_BOX):
+        log.info("dropped %d fits of slots that are gone", dropped)
     app.state.manager = manager or Manager(app.state.store)
     app.state.events = EventBus()
     #: The last fit of an intent, as it went: its events, kept so a page opened part way

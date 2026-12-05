@@ -1065,8 +1065,18 @@ def assess(fit, intent: Intent, slot: Slot | None, *, lora_rank=UNKNOWN) -> Asse
         # Any one of like cards: one card more or less is not another budget.
         if slot.any_of and was.get("any_of"):
             where = (None, None)
-        if where[0] != where[1] or was.get("vram_gib") != slot.vram_gib:
-            stale_.append("the slot's budget has changed")
+        before = was.get("vram_gib")
+        if where[0] != where[1]:
+            stale_.append("the slot's cards have changed")
+        elif before is not None and slot.vram_gib > before:
+            # More room: what was kept still starts -- its share is of the cards as they
+            # are at launch -- and a refit may find more.
+            better.append(f"the slot's budget grew from {before:.1f} to "
+                          f"{slot.vram_gib:.1f} GiB a card")
+        elif before != slot.vram_gib:
+            stale_.append(f"the slot's budget shrank from {before:.1f} to "
+                          f"{slot.vram_gib:.1f} GiB a card" if before is not None
+                          else "the slot's budget has changed")
     req = intent.requirements
     if req is None:
         stale_.append("the intent states no requirements now")
