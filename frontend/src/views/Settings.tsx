@@ -1,7 +1,7 @@
 // The box's own settings (`GET/PATCH /api/settings`), its API keys and its accounts
 // (`api/access.py`). A key is shown once, when made or reset -- the page says so while it
 // shows one, and forgets it when told to.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type ApiKey, type Intent, type Settings as Box, type User } from "../api/client";
 import { Act } from "../components/Act";
 
@@ -41,6 +41,8 @@ export function Settings() {
         <p className="quiet">Sleeping an idle engine, rather than stopping it, is not built yet.</p>
       </section>
 
+      <DefaultModel value={settings.default_intent} onSet={(v) => set({ default_intent: v })} />
+
       <section className="card">
         <h2>The router</h2>
         <label className="check">
@@ -72,14 +74,64 @@ export function Settings() {
   );
 }
 
-/** A number set when left, not as it is typed. */
+/** The model kept hot: started whenever a slot that holds it is free, on standby until
+ * asked for -- anything that wants its slot takes it at once -- and back on standby when
+ * idle rather than stopped. Why it is not running, when it is not. */
+function DefaultModel({ value, onSet }: { value: string; onSet: (v: string) => void }) {
+  const [intents, setIntents] = useState<Intent[]>([]);
+  const [why, setWhy] = useState<string | null>(null);
+  useEffect(() => { api.intents().then(setIntents).catch(() => {}); }, []);
+  useEffect(() => {
+    const look = () => api.defaultStatus().then((s) => setWhy(s.why)).catch(() => {});
+    look();
+    const every = setInterval(look, 5000);
+    return () => clearInterval(every);
+  }, [value]);
+  return (
+    <section className="card">
+      <h2>Default model</h2>
+      <p className="quiet">
+        Kept running whenever a slot that holds it is free, so it answers at once. Until it is asked for it is on
+        standby: a request for another model, a fit, or a start by hand takes its slot straight away. Idle again,
+        it goes back on standby rather than stopping.
+      </p>
+      <label>Model
+        <select value={value} onChange={(e) => onSet(e.target.value)}>
+          <option value="">none</option>
+          {intents.map((i) => <option key={i.id} value={i.id}>{i.handle}{i.name !== i.handle ? ` (${i.name})` : ""}</option>)}
+        </select>
+      </label>
+      {value && why && <p className="warn">Not running: {why}.</p>}
+    </section>
+  );
+}
+
+/** A number, set a moment after it stops changing -- and when left. Not only when left:
+ * Firefox's spinner arrows change the value without ever focusing the field, so it is
+ * never left either (found by the user, 2026-12-05). */
+const SETTLE_MS = 600;
+
 function Minutes({ label, value, hint, onSet }: { label: string; value: number; hint: string; onSet: (v: number) => void }) {
   const [text, setText] = useState(String(value));
   useEffect(() => setText(String(value)), [value]);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const valid = (t: string) => t.trim() !== "" && Number.isFinite(Number(t)) && Number(t) >= 0;
+  const commit = (t: string) => {
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = null;
+    if (valid(t) && Number(t) !== value) onSet(Number(t));
+  };
+  useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
   return (
     <label>{label}
-      <input type="number" min={0} value={text} onChange={(e) => setText(e.target.value)}
-             onBlur={() => { const v = Number(text); if (text.trim() && Number.isFinite(v) && v >= 0 && v !== value) onSet(v); else setText(String(value)); }} />
+      <input type="number" min={0} value={text}
+             onChange={(e) => {
+               const t = e.target.value;
+               setText(t);
+               if (timer.current) clearTimeout(timer.current);
+               timer.current = setTimeout(() => commit(t), SETTLE_MS);
+             }}
+             onBlur={() => { commit(text); if (!valid(text)) setText(String(value)); }} />
       <span className="hint">{hint}</span>
     </label>
   );

@@ -390,6 +390,9 @@ SETTINGS_DEFAULTS: dict[str, object] = {
     # Whether the router asks for an API key. Off only for a box nobody else can reach:
     # the interface says so while it is.
     "router_requires_key": True,
+    # The intent kept running whenever a slot that holds it is free (`keep_default`),
+    # on standby until asked for: its id, or empty for none.
+    "default_intent": "",
 }
 
 #: What a router key may reach beyond the OpenAI endpoints (`router.py`).
@@ -950,6 +953,8 @@ class Store:
         for cid in found:
             if cid not in linked:
                 self.db.execute("DELETE FROM configs WHERE id = ?", (cid,))
+        if self.settings()["default_intent"] == intent.id:
+            self.db.execute("DELETE FROM settings WHERE key = 'default_intent'")
         # Keys that could use it can no longer -- and one that could use nothing else now
         # uses nothing, rather than everything.
         for row in self.db.execute("SELECT id, models FROM api_keys "

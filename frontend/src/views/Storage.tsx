@@ -12,7 +12,11 @@ interface Rev {
   own_bytes: number; downloaded_at: number; used_by: string[]; running: string[];
 }
 interface CachedRepo { kind: string; repo: string; bytes: number; incomplete_bytes: number; revisions: Rev[] }
-interface Download { key: string; repo: string; revision: string; state: string; bytes: number; total: number | null; error: string | null }
+interface Download {
+  key: string; repo: string; revision: string; state: string; bytes: number; total: number | null; error: string | null;
+  /** Fits or surveys about to start on it: while any are, it is theirs to cancel. */
+  waiting: number;
+}
 interface Listing { cache: string; disk: { total: number; free: number } | null; repos: CachedRepo[]; downloads: Download[] }
 
 const size = (b: number) => (b >= 2 ** 30 ? `${(b / 2 ** 30).toFixed(1)} GiB`
@@ -64,6 +68,11 @@ export function Storage() {
             <span className="mono">{d.key}</span>
             <div className="bar"><div style={{ width: `${d.total ? (100 * d.bytes) / d.total : 0}%` }} /></div>
             <span className="quiet">{size(d.bytes)}{d.total ? ` of ${size(d.total)}` : ""}</span>
+            <Act className="add" disabled={d.waiting > 0}
+                 title={d.waiting ? "a fit or survey is waiting on it: cancel that instead"
+                   : "stop it; what it fetched stays, and a later download carries on from it"}
+                 run={() => api.cancelDownload(d.repo, d.revision).catch((e) => setError(e.message))}>
+              cancel</Act>
           </div>
         ))}
       </section>

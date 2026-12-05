@@ -110,6 +110,8 @@ export interface Settings {
   evals_repo: string;
   evals_dir: string;
   router_requires_key: boolean;
+  /** The model kept running whenever a slot that holds it is free: an intent id, or "". */
+  default_intent: string;
 }
 
 export interface CatalogueModel {
@@ -398,6 +400,8 @@ export const api = {
   createIntent: (body: { name: string; handle: string; model: string; requirements: Requirements;
                          modes?: { mode: string }[] }) =>
     call<Intent>("POST", "/api/intents", body),
+  cancelDownload: (repo: string, revision: string) =>
+    call<unknown>("POST", "/api/downloads/cancel", { repo, revision }),
   me: async (): Promise<Me> => {
     // A 401 here is an answer -- nobody is logged in -- not an error.
     const r = await fetch("/api/auth/me");
@@ -419,6 +423,7 @@ export const api = {
   deleteKey: (id: string) => call<void>("DELETE", `/api/keys/${encodeURIComponent(id)}`),
   settings: () => call<Settings>("GET", "/api/settings"),
   setSettings: (body: Partial<Settings>) => call<Settings>("PATCH", "/api/settings", body),
+  defaultStatus: () => call<{ intent: string | null; why: string | null }>("GET", "/api/settings/default"),
   fit: (intent: string, slot: string | null,
         options: { exclude_slots?: string[]; limit?: number | null; confirms?: number | null } = {}) =>
     call<unknown>("POST", `/api/intents/${encodeURIComponent(intent)}/fit`, { slot, ...options }),

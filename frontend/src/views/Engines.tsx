@@ -97,7 +97,7 @@ export function Engines() {
       {!engines.size ? <p className="quiet">Nothing is running.</p> : (
         <table>
           <thead>
-            <tr><th>engine</th><th>runs</th><th>slot</th><th>state</th><th>port</th>
+            <tr><th>engine</th><th>runs</th><th>slot</th><th>state</th>
               <th>started in</th><th>in flight</th><th /></tr>
           </thead>
           <tbody>
@@ -107,11 +107,11 @@ export function Engines() {
                   <i className="chip" style={{ background: colourOf(ids, e.id) }} />
                   <a className="quietlink" href={`#/engine/${encodeURIComponent(e.id)}`}>{e.id}</a>
                 </td>
-                <td>{e.intent ?? e.config}{e.trial ? <span className="tag">fit trial</span> : null}</td>
+                <td>{e.intent ?? e.config}{e.trial ? <span className="tag">fit trial</span> : null}
+                  {e.standby ? <span className="tag" title="the default model, kept ready: anything that needs its slot takes it at once">standby</span> : null}</td>
                 <td>{e.slot}</td>
                 <td><span className={`state ${e.state}`}>{e.state}</span>
                   {e.paging && <span className="paging" title={e.paging}> ⚠ paged to host RAM</span>}</td>
-                <td className="mono">{e.port ?? "–"}</td>
                 <td>{e.startup_seconds ? `${e.startup_seconds.toFixed(0)}s` : "–"}</td>
                 <td>{e.in_flight ?? 0}</td>
                 <td><button disabled={e.state === "stopping"} onClick={() => stop(e.id)}>

@@ -138,6 +138,8 @@ export function Guide({ edit = false }: { edit?: boolean }) {
 
   // -- what ---------------------------------------------------------------------------
   const [catalogue, setCatalogue] = useState<CatalogueModel[]>([]);
+  // The model list's search: any part of a name, case ignored ("qw" for every Qwen).
+  const [search, setSearch] = useState("");
   const [box, setBox] = useState<Box | null>(null);
   const slots: BoxSlot[] = box?.slots ?? [];
   /** Each catalogue model's own checkpoint, summarized: what it is before any quant. */
@@ -649,8 +651,11 @@ export function Guide({ edit = false }: { edit?: boolean }) {
         <h2>The model</h2>
         <p className="quiet">What to serve. Each is a base model; how it is quantized comes later, under Quality.</p>
         <div className="modelpane">
+          <div className="modelsearch">
+            <input type="search" placeholder="search models" value={search} aria-label="search models"
+                   onChange={(e) => setSearch(e.target.value)} />
           <ul className="modellist">
-            {catalogue.map((m) => {
+            {catalogue.filter((m) => m.name.toLowerCase().includes(search.trim().toLowerCase())).map((m) => {
               const f = modelFacts[m.name];
               return (
                 <li key={m.id}>
@@ -685,6 +690,7 @@ export function Guide({ edit = false }: { edit?: boolean }) {
               );
             })}
           </ul>
+          </div>
           <div className="modeldetail">
             {!entry && <p className="quiet">Choose a model on the left.</p>}
             {entry && <>
@@ -912,6 +918,12 @@ export function Guide({ edit = false }: { edit?: boolean }) {
             {!handle && <span> (give it a handle below first)</span>}
           </p>
         )}
+        {/* The intent's own, and kept with it: settled here with or without a survey, which
+            only shows what each order would choose. */}
+        <h3>What matters most</h3>
+        <Priorities prefer={bounds.prefer}
+                    offered={PRIORITIES.filter((p) => p !== "quality" || quantMode !== "exact")}
+                    onChange={(prefer) => set((b) => { b.prefer = prefer; return b; })} />
         <div className="row">
           <label>Slot
             <select value={slot} onChange={(e) => update({ slot: e.target.value })}>
@@ -970,9 +982,6 @@ export function Guide({ edit = false }: { edit?: boolean }) {
           <p className="warn">Survey {survey.state}{survey.error ? `: ${survey.error}` : ""}</p>
         )}
         <div className={survey?.state === "done" ? "" : "inert"}>
-          <Priorities prefer={bounds.prefer}
-                      offered={PRIORITIES.filter((p) => p !== "quality" || quantMode !== "exact")}
-                      onChange={(prefer) => set((b) => { b.prefer = prefer; return b; })} />
           {pinned && (
             <p className="pinned note">
               Chosen by hand: {pinned.point.quant ? `${pinned.point.quant}, ` : ""}

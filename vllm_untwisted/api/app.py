@@ -20,6 +20,7 @@ import dataclasses
 import contextlib
 import json
 import logging
+import math
 import re
 import shutil
 import time
@@ -225,6 +226,66 @@ async def _release_idle_forever(app: FastAPI) -> None:
         await asyncio.sleep(RELEASE_EVERY)
         with contextlib.suppress(Exception):
             await release_idle(app)
+        with contextlib.suppress(Exception):
+            keep_default(app)
+
+
+#: After a start of the default model failed, how long before another is tried: a start
+#: that fails tends to fail again, and each holds a slot for its length.
+KEEP_RETRY_S = 300.0
+
+
+def keep_default(app: FastAPI) -> Engine | None:
+    """Start the default model (`default_intent`) if it is not running and a slot that
+    holds it is free -- on standby, so that anything needing the slot takes it at once.
+    Not while a fit or survey runs, nor while a card settles (an engine just stopped, so
+    that another can start where it was: the router's switch stops one, then starts the
+    other). Says why not, for the settings page (`app.state.keeper`). The engine started,
+    if one was."""
+    store, manager = app.state.store, app.state.manager
+    ref = store.settings()["default_intent"]
+
+    def say(why: str | None) -> None:
+        app.state.keeper = {"intent": ref or None, "why": why}
+    if not ref or app.state.shutting_down:
+        return say(None)
+    intent = store.get_intent(ref)
+    if intent is None:
+        return say("that model no longer exists")
+    last = app.state.keeper_engine
+    if last is not None and last.state is EngineState.FAILED:
+        app.state.keeper_retry = time.monotonic() + KEEP_RETRY_S
+        app.state.keeper_engine = None
+    running = manager.engine_for(intent)
+    if running is not None:
+        return say(None)
+    if time.monotonic() < app.state.keeper_retry:
+        return say("its last start failed; trying again in "
+                   f"{math.ceil((app.state.keeper_retry - time.monotonic()) / 60)} min")
+    if app.state.fitting is not None and not app.state.fitting.done():
+        return say("waiting for the fit or survey to finish")
+    if manager.settling():
+        return None
+    try:
+        engine = manager.reserve_intent(intent)
+    except Unfitted as exc:
+        return say(str(exc))
+    except NoRoom:
+        return say("waiting for a free slot that holds it")
+    engine.standby = True
+    app.state.keeper_engine = engine
+    start_in_background(app, engine)
+    say(None)
+    return engine
+
+
+async def clear_standby(app: FastAPI) -> list[str]:
+    """Stop the default model where it is on standby: it is there only until something
+    else wants the slot, and a fit or a start by hand is something else."""
+    gone = [e.id for e in app.state.manager.live() if e.standby and e.in_flight == 0]
+    for engine_id in gone:
+        await stop_engines(app, engine_id)
+    return gone
 
 
 async def release_idle(app: FastAPI) -> list[str]:
@@ -239,6 +300,7 @@ async def release_idle(app: FastAPI) -> list[str]:
     manager: Manager = app.state.manager
     default = float(app.state.store.settings()["idle_release_minutes"])
     released = []
+    keep = app.state.store.settings()["default_intent"]
     for engine in list(manager.live()):
         limit = default
         if engine.intent is not None and engine.intent.idle_release_minutes is not None:
@@ -246,6 +308,11 @@ async def release_idle(app: FastAPI) -> list[str]:
         if (limit > 0 and not engine.trial and engine.state is EngineState.READY
                 and engine.in_flight == 0
                 and engine.idle_for() >= limit * 60):
+            if engine.intent is not None and engine.intent.id == keep:
+                # The default model is kept, not released: back on standby, where
+                # anything that wants its slot takes it.
+                engine.standby = True
+                continue
             app.state.events.publish("engine.released", id=engine.id,
                                      idle_seconds=round(engine.idle_for()))
             await stop_engines(app, engine.id)
@@ -342,6 +409,7 @@ def engine_event(engine: Engine, **extra) -> dict:
         "config_id": engine.entry.id, "slot": engine.slot.name,
         "intent": engine.intent.handle if engine.intent else None,
         "trial": engine.trial,
+        "standby": engine.standby,
         "port": record.port if record else None,
         "startup_seconds": record.startup_seconds if record else None,
         "compile_state": engine.supervisor.compile_state,
@@ -443,6 +511,11 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
     app.state.quant_families = {}
     #: Surveys by id, with the base each measured: kept for the manager's life.
     app.state.surveys = {}
+    #: The default model's keeper (`keep_default`): why it is not running, if it is not;
+    #: the engine it last started, and when it may try again after a failed one.
+    app.state.keeper = {"intent": None, "why": None}
+    app.state.keeper_engine = None
+    app.state.keeper_retry = 0.0
     #: Downloads by repo@revision: in progress, and how each ended.
     app.state.downloads = {}
     #: Eval sets fetched, by base model: when, and where.
@@ -885,6 +958,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         cancelled = False
         store = app.state.store
         try:
+            # The default model on standby makes way: a fit measures empty slots.
+            await clear_standby(app)
             plan = await _plan(intent, body.slot, say=lambda detail: bus.publish(
                 "fit.planning", intent=intent.id, name=intent.name, detail=detail))
             plan = [p for p in plan if not {p[0].id, p[0].name} & set(body.exclude_slots)]
@@ -1061,6 +1136,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
             survey["planning"] = detail
             bus.publish("survey.planning", id=stand_in.id, detail=detail)
         try:
+            await clear_standby(app)
             [(slot, cands, why)] = await _plan(stand_in, slot_ref, say)
             survey["planning"] = None
             quants = cands if stand_in.requirements.select else None
@@ -1114,6 +1190,21 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
     def list_downloads() -> list[dict]:
         return [_download_out(j) for j in app.state.downloads.values()]
 
+    @api.post("/downloads/cancel")
+    async def cancel_download(body: DownloadIn) -> dict:
+        """Stop a download nothing is waiting on -- a fit or survey about to start on it
+        is, and cancelling that is cancelling the fit. What it fetched stays, partly
+        written, and a later download of the same revision picks up from it."""
+        job = app.state.downloads.get(f"{body.repo}@{body.revision}")
+        if job is None or job["state"] != "running":
+            raise HTTPException(404, f"no download of {body.repo}@{body.revision} under way")
+        if job["waiting"]:
+            raise HTTPException(409, "a fit or survey is waiting on it: cancel that instead")
+        job["task"].cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await job["task"]
+        return _download_out(job)
+
     async def _download(job: dict) -> None:
         bus: EventBus = app.state.events
         request = {"repo": job["repo"], "revision": job["revision"]}
@@ -1125,6 +1216,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
             start = _tree_bytes(blobs)
             fetching = asyncio.ensure_future(templates.run(
                 {"op": "snapshot", **request}, DEFAULT_LAUNCHER, timeout=24 * 3600.0))
+            job["fetching"] = fetching
             while not fetching.done():
                 await asyncio.wait({fetching}, timeout=1.0)
                 # The blobs this download writes, as they grow -- of the whole revision,
@@ -1137,6 +1229,12 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
             await fetching
             job.update(state="done", bytes=job["total"])
         except asyncio.CancelledError:
+            # The fetch is a task of its own: cancelled too, or it would go on downloading
+            # with nobody to say so (its process is killed with it).
+            if job.get("fetching") is not None and not job["fetching"].done():
+                job["fetching"].cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await job["fetching"]
             job.update(state="cancelled")
             raise
         except Exception as exc:
@@ -1467,7 +1565,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         if job is not None and job["state"] == "running":
             return job
         job = {"key": key, "repo": repo, "revision": revision, "state": "running",
-               "bytes": 0, "total": None, "error": None}
+               "bytes": 0, "total": None, "error": None, "waiting": 0}
         app.state.downloads[key] = job
         job["task"] = asyncio.create_task(_download(job), name=f"download {key}")
         return job
@@ -1482,7 +1580,12 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
             return None
         announce()
         job = _download_job(repo, revision)
-        await asyncio.shield(job["task"])
+        # Counted while it waits: a download something waits on is not one to cancel.
+        job["waiting"] += 1
+        try:
+            await asyncio.shield(job["task"])
+        finally:
+            job["waiting"] -= 1
         if job["state"] == "done":
             return None
         return f"downloading {job['key']} {job['state']}" + (f": {job['error']}"
@@ -1773,8 +1876,21 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
     def get_settings() -> dict:
         return app.state.store.settings()
 
+    @api.get("/settings/default")
+    def default_status() -> dict:
+        """The default model's keeper: which model, and why it is not running if not."""
+        return app.state.keeper
+
     @api.patch("/settings")
-    def patch_settings(body: dict) -> dict:
+    async def patch_settings(body: dict) -> dict:
+        # On the loop, not a worker thread: setting a default model may start it.
+        ref = body.get("default_intent")
+        if ref:
+            intent = app.state.store.get_intent(ref) or getattr(
+                app.state.store.resolve(ref), "intent", None)
+            if intent is None:
+                raise HTTPException(404, f"no intent {ref!r}")
+            body = {**body, "default_intent": intent.id}
         try:
             for key, value in body.items():
                 app.state.store.set_setting(key, value)
@@ -1782,6 +1898,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
             raise HTTPException(404, str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
+        if "default_intent" in body:
+            keep_default(app)            # now, rather than at the next look
         return app.state.store.settings()
 
     # -- engines ----------------------------------------------------------------
@@ -1824,13 +1942,27 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
             intent = app.state.store.get_intent(body.intent)
             if intent is None:
                 raise HTTPException(404, f"no intent {body.intent!r}")
-            if manager.engine_for(intent) is not None:
+            running = manager.engine_for(intent)
+            if running is not None and running.standby:
+                running.standby = False          # the default model, asked for by hand
+                return _engine_out(running)
+            if running is not None:
                 raise HTTPException(409, f"{intent.handle!r} is already running")
         elif ref is None:
             raise HTTPException(422, "name a configuration (ref) or an intent")
+
+        def reserve():
+            return (manager.reserve_intent(intent, slot=body.slot) if intent is not None
+                    else manager.reserve(ref, slot=body.slot))
         try:
-            engine = (manager.reserve_intent(intent, slot=body.slot) if intent is not None
-                      else manager.reserve(ref, slot=body.slot))
+            try:
+                engine = reserve()
+            except NoRoom:
+                # The default model on standby is as good as not running: out of the way,
+                # and again. Nothing else is stopped for a start.
+                if not await clear_standby(app):
+                    raise
+                engine = reserve()
         except Unfitted as exc:
             raise HTTPException(409, str(exc)) from exc
         except KeyError as exc:
@@ -2067,7 +2199,8 @@ def host_memory() -> dict | None:
 
 
 def _download_out(job: dict) -> dict:
-    return {k: job[k] for k in ("key", "repo", "revision", "state", "bytes", "total", "error")}
+    return {k: job[k] for k in ("key", "repo", "revision", "state", "bytes", "total", "error",
+                                "waiting")}
 
 
 def _tree_bytes(root: Path) -> int:
@@ -2098,7 +2231,7 @@ def _engine_out(engine: Engine, usage: dict | None = None) -> EngineOut:
         failure_kind=event["failure_kind"], failure_summary=event["failure_summary"],
         facts=event["facts"], reclaimed_shm=event["reclaimed_shm"],
         in_flight=engine.in_flight, idle_seconds=round(engine.idle_for(), 1),
-        trial=engine.trial, paging=engine.paging, resources=usage or {},
+        trial=engine.trial, standby=engine.standby, paging=engine.paging, resources=usage or {},
         config_yaml=fit.launched_as(engine)[0] if engine.launched else None,
         command=fit.launched_as(engine)[1] if engine.launched else None,
         launched={k: (engine.launched or engine.entry.config).option(k) for k in (

@@ -9,7 +9,8 @@ import { useEvents } from "../api/events";
 import { Act } from "../components/Act";
 
 const gib = (v: number | null | undefined) => (v == null ? "–" : `${v.toFixed(1)} GiB`);
-const SHARES = [1, 0.5, 1 / 3, 0.25];
+// 3/4 pairs with 1/4: a big slot and a little one on one card.
+const SHARES = [1, 0.75, 0.5, 0.25];
 
 export function Slots() {
   const [wsl, setWsl] = useState(false);
@@ -328,7 +329,7 @@ function NewSlot({ devices, onMade }: { devices: Device[]; onMade: () => void })
         {SHARES.map((v) => (
           <label key={v} className="check">
             <input type="radio" name="share" checked={Math.abs(share - v) < 1e-6} onChange={() => setShare(v)} />
-            {v === 1 ? "all" : `1/${Math.round(1 / v)}`}
+            {v === 1 ? "all" : v === 0.75 ? "3/4" : `1/${Math.round(1 / v)}`}
           </label>
         ))}
         <label>or %

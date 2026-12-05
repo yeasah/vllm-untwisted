@@ -26,9 +26,12 @@ export function Intents() {
   const [intents, setIntents] = useState<Intent[] | null>(null);
   const [open, setOpen] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // The default model (Settings), marked on its card.
+  const [defaultId, setDefaultId] = useState<string>("");
 
   const load = useCallback(() => {
     api.intents().then(setIntents).catch((e) => setError(e.message));
+    api.settings().then((s) => setDefaultId(s.default_intent)).catch(() => {});
   }, []);
   useEffect(load, [load]);
   useEvents("fit.done", load);
@@ -60,6 +63,7 @@ export function Intents() {
                 <span className="chevron">{open === i.id ? "▾" : "▸"}</span>
                 <span className="mono">{i.handle}</span>
                 {i.name !== i.handle && <span className="quiet"> {i.name}</span>}
+                {i.id === defaultId && <span className="tag" title="kept running whenever a slot that holds it is free (Settings)">default</span>}
               </h2>
               <span className="ops">
                 {req && (

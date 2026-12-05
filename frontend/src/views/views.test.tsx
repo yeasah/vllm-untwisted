@@ -16,9 +16,10 @@ describe("engines", () => {
     serve("/api/engines", [engine]);
     render(<Engines />);
     expect(await screen.findByText("starting")).toBeTruthy();
-    act(() => FakeSource.last!.emit("engine.state", { ...engine, state: "ready", port: 5000 }));
+    act(() => FakeSource.last!.emit("engine.state", { ...engine, state: "ready", port: 5000, standby: true }));
     expect(await screen.findByText("ready")).toBeTruthy();
-    expect(screen.getByText("5000")).toBeTruthy();
+    expect(screen.queryByText("5000")).toBeNull();           // the port is the router's business
+    expect(screen.getByText("standby")).toBeTruthy();        // the default model, kept ready
     act(() => FakeSource.last!.emit("engine.state", { ...engine, state: "stopped" }));
     expect(await screen.findByText("Nothing is running.")).toBeTruthy();
   });
@@ -160,16 +161,17 @@ describe("slots", () => {
     expect(screen.getByText(/Windows pages the excess to host RAM/)).toBeTruthy();
     expect((await screen.findAllByText(/at most 3.5 GiB used/)).length).toBe(2);   // each card
     expect(screen.getByText(/1 engine running/)).toBeTruthy();
-    // A third of GPU 1.
+    // Three quarters of GPU 1 -- the big of a big and a little.
     fireEvent.click(screen.getByText(/GPU 1 RTX 5060 Ti/).closest("label")!.querySelector("input")!);
-    fireEvent.click(screen.getByText("1/3").closest("label")!.querySelector("input")!);
-    fireEvent.change(screen.getByPlaceholderText("e.g. half-gpu0"), { target: { value: "third" } });
-    expect(screen.getByText(/room for 3 engines of it at once/)).toBeTruthy();
+    expect(screen.queryByText("1/3")).toBeNull();
+    fireEvent.click(screen.getByText("3/4").closest("label")!.querySelector("input")!);
+    fireEvent.change(screen.getByPlaceholderText("e.g. half-gpu0"), { target: { value: "big" } });
+    expect(screen.getByText(/room for 1 engine of it at once/)).toBeTruthy();
     fireEvent.click(screen.getByText("Add slot"));
     await vi.waitFor(() => expect(sent.some((x) => x.path === "/api/slots")).toBe(true));
     const made = sent.find((x) => x.path === "/api/slots")!.body as { devices: string[]; share: number };
     expect(made.devices).toEqual(["GPU-b"]);
-    expect(made.share).toBeCloseTo(1 / 3);
+    expect(made.share).toBeCloseTo(0.75);
     // The space for the appliance: all but the most seen used otherwise.
     fireEvent.click(screen.getAllByText(/use observed safe/)[0]);
     await vi.waitFor(() => expect(sent.some((x) => x.path === "/api/devices/GPU-a")).toBe(true));

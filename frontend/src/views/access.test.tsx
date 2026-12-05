@@ -83,3 +83,32 @@ describe("settings", () => {
     await waitFor(() => expect(screen.queryByText("utw_abcdefSECRET")).toBeNull());
   });
 });
+
+describe("settings fields", () => {
+  it("keeps a timer changed without ever being focused -- Firefox's spinner arrows", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    serve("/api/settings", { on_demand: true, switch_idle_minutes: 5, idle_release_minutes: 30,
+                             evals_repo: "", evals_dir: "", router_requires_key: true, default_intent: "" });
+    serve("/api/keys", []);
+    serve("/api/users", []);
+    serve("/api/intents", []);
+    serve("/api/settings/default", { intent: null, why: null });
+    const patched: unknown[] = [];
+    const previous = globalThis.fetch;
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (path === "/api/settings" && init?.method === "PATCH") {
+        patched.push(JSON.parse(String(init.body)));
+        return new Response(JSON.stringify({ on_demand: true, switch_idle_minutes: 6, idle_release_minutes: 30,
+          evals_repo: "", evals_dir: "", router_requires_key: true, default_intent: "" }));
+      }
+      return previous(path, init);
+    });
+    render(<Settings />);
+    const field = (await screen.findByText(/Switch after idle/)).closest("label")!.querySelector("input")!;
+    fireEvent.change(field, { target: { value: "6" } });       // no focus, no blur
+    expect(patched).toEqual([]);
+    await vi.advanceTimersByTimeAsync(700);
+    expect(patched).toEqual([{ switch_idle_minutes: 6 }]);
+    vi.useRealTimers();
+  });
+});

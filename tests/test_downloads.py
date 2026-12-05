@@ -59,6 +59,34 @@ async def test_a_download_says_how_far_it_has_got_and_when_it_is_done(client):
     assert (await c.get("/api/downloads")).json()[0]["state"] == "done"
 
 
+async def test_a_download_nothing_waits_on_can_be_cancelled_and_stops(client, monkeypatch):
+    """The fetch itself stops, not just the progress -- and one a fit waits on is the
+    fit's to cancel."""
+    c, app = client
+    stopped = []
+    fetch = templates.run
+
+    async def watched(request, launcher, timeout=0):
+        try:
+            return await fetch(request, launcher, timeout)
+        except asyncio.CancelledError:
+            stopped.append(request["op"])
+            raise
+    monkeypatch.setattr(templates, "run", watched)
+    body = {"repo": "org/m", "revision": "4.0bpw"}
+    await c.post("/api/downloads", json=body)
+    await asyncio.sleep(0.3)
+    job = app.state.downloads["org/m@4.0bpw"]
+    job["waiting"] = 1                                   # a fit about to start on it
+    r = await c.post("/api/downloads/cancel", json=body)
+    assert r.status_code == 409 and "waiting" in r.json()["detail"]
+    job["waiting"] = 0
+    r = await c.post("/api/downloads/cancel", json=body)
+    assert r.status_code == 200 and r.json()["state"] == "cancelled"
+    assert stopped == ["snapshot"]
+    assert (await c.post("/api/downloads/cancel", json=body)).status_code == 404
+
+
 def test_a_grid_shows_a_readable_number_of_contexts():
     cols = choose.columns(2048, 262144, 8192)
     assert len(cols) <= choose.COLUMNS + 1 and cols[0] == 2048 and cols[-1] == 262144

@@ -124,6 +124,10 @@ class Engine:
     #: Started by a fit to be measured, not to serve: it holds its slot like any engine,
     #: but no request is routed to it, and nothing stops it to make room or for idling.
     trial: bool = False
+    #: The default model, kept hot (`keep_default`) and not yet asked for -- or idle long
+    #: enough since: anything that needs its slot takes it at once, as if it were not
+    #: running. Its first request ends that.
+    standby: bool = False
 
     @property
     def state(self) -> EngineState:

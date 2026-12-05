@@ -238,3 +238,81 @@ async def test_a_pinned_context_is_known_before_anything_has_run(manager, endpoi
     b = manager.store.get("b")
     manager.store.update(b.id, b.config.with_options(max_model_len=8192))
     assert listed((await endpoint.get("/v1/models")).json(), "beta")["max_model_len"] == 8192
+
+
+# -- the default model: kept hot, on standby until asked for -------------------------------
+
+async def until(check, within: float = 15.0):
+    deadline = time.monotonic() + within
+    while not check():
+        assert time.monotonic() < deadline, "never happened"
+        await asyncio.sleep(0.05)
+
+
+def running(manager) -> list[tuple[str, bool]]:
+    return [(e.intent.handle, e.standby) for e in manager.live()]
+
+
+async def test_the_default_model_is_kept_running_and_gives_way_at_once(app, manager, endpoint):
+    """Alpha, the default, starts with the slot free -- on standby, so a request for beta
+    takes the slot now, not after the switch grace (5 min); and with the slot taken, alpha
+    waits for it rather than displacing anything."""
+    from vllm_untwisted.api.app import keep_default
+    c = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t")
+    r = await c.patch("/api/settings", json={"default_intent": "alpha"})        # by handle
+    assert r.json()["default_intent"] == manager.store.get_intent("Alpha, for testing").id
+    await until(lambda: any(e.state is EngineState.READY for e in manager.live()))
+    assert running(manager) == [("alpha", True)]
+    r = await endpoint.post("/v1/chat/completions", json=chat("beta"))
+    assert r.status_code == 200 and running(manager) == [("beta", False)]
+    await asyncio.sleep(10.5)                                   # the card has settled
+    assert keep_default(app) is None and running(manager) == [("beta", False)]
+    assert (await c.get("/api/settings/default")).json()["why"] == \
+        "waiting for a free slot that holds it"
+    await c.aclose()
+
+
+async def test_the_default_model_asked_for_is_switched_like_any_other(app, manager, endpoint):
+    from vllm_untwisted.api.app import keep_default, release_idle
+    # Released after 0.3 s idle -- set before it starts, which reads it then.
+    manager.store.update_intent("Alpha, for testing", idle_release_minutes=0.005)
+    manager.store.set_setting("default_intent", manager.store.get_intent("Alpha, for testing").id)
+    keep_default(app)
+    await until(lambda: any(e.state is EngineState.READY for e in manager.live()))
+    assert (await endpoint.post("/v1/chat/completions", json=chat("alpha"))).status_code == 200
+    assert running(manager) == [("alpha", False)]
+    # In use now: beta waits for the grace, as for any engine used a moment ago.
+    assert (await endpoint.post("/v1/chat/completions", json=chat("beta"))).status_code == 429
+    # Idle past its release: back on standby, not stopped.
+    await asyncio.sleep(0.5)
+    assert await release_idle(app) == [] and running(manager) == [("alpha", True)]
+    assert (await endpoint.post("/v1/chat/completions", json=chat("beta"))).status_code == 200
+
+
+async def test_a_default_model_that_fails_to_start_is_not_tried_again_at_once(app, manager):
+    from vllm_untwisted.api.app import keep_default
+    store = manager.store
+    cid = store.add(EngineConfig(name="broken", launcher=(sys.executable, "-c", "raise SystemExit(3)"),
+                                 options={"model": "m"}))
+    store.add_intent("Broken", "broken", cid)
+    store.set_setting("default_intent", store.get_intent("Broken").id)
+    first = keep_default(app)
+    assert first is not None and first.standby
+    await until(lambda: first.state is EngineState.FAILED or not manager.live())
+    await until(lambda: not manager.settling(), within=12.0)
+    assert keep_default(app) is None
+    assert "last start failed" in app.state.keeper["why"]
+
+
+async def test_a_start_by_hand_takes_the_slot_from_the_default_model(app, manager):
+    from vllm_untwisted.api.app import keep_default
+    manager.store.set_setting("default_intent", manager.store.get_intent("Alpha, for testing").id)
+    keep_default(app)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
+        r = await c.post("/api/engines", json={"intent": "Beta, for testing"})
+        assert r.status_code == 202, r.text
+        assert [h for h, _ in running(manager)] == ["beta"]
+        manager.store.delete_intent("Beta, for testing")
+    assert manager.store.settings()["default_intent"]       # alpha's, untouched
+    manager.store.delete_intent("Alpha, for testing")
+    assert manager.store.settings()["default_intent"] == ""  # gone with its model

@@ -55,7 +55,7 @@ table.grid td.measured { font-weight: 700; }
 .row { display: flex; flex-wrap: wrap; gap: 14px; align-items: end; margin: 6px 0; }
 label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted); }
 label.check { flex-direction: row; align-items: center; gap: 5px; color: var(--fg); font-size: 13px; }
-select, input[type="number"], input[type="password"], input:not([type]) {
+select, input[type="number"], input[type="password"], input[type="search"], input:not([type]) {
   font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--line);
   border-radius: 6px; padding: 4px 8px; min-width: 120px;
 }
@@ -245,3 +245,5 @@ table.keys td, table.users td { padding: 4px 6px; vertical-align: middle; }
 table.keys tr.off td { opacity: 0.5; }
 .newkey { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 8px; }
 .newkey h3 { margin: 0 0 4px; font-size: 14px; }
+.modelsearch { display: grid; gap: 6px; align-content: start; }
+.modelsearch input { width: 100%; box-sizing: border-box; }

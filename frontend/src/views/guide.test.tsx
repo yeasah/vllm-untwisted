@@ -646,3 +646,33 @@ describe("guide, waiting rather than guessing", () => {
     expect(await screen.findByText("read the facts of 2 of 9 quants…")).toBeTruthy();
   });
 });
+
+describe("guide, without a survey", () => {
+  it("finds models by any part of their name, case ignored", async () => {
+    setup();
+    serve("/api/catalogue", [
+      { id: "cat_a", name: "Qwen/Qwen3.5-9B", entries: { quant: [] } },
+      { id: "cat_b", name: "google/gemma-4-12B-it", entries: { quant: [] } },
+      { id: "cat_c", name: "Qwen/Qwen4-35B-A3B", entries: { quant: [] } }]);
+    render(<Guide />);
+    expect(await screen.findByText("gemma-4-12B-it", { selector: ".modellist b" })).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("search models"), { target: { value: "qW" } });
+    expect(screen.queryByText("gemma-4-12B-it", { selector: ".modellist b" })).toBeNull();
+    expect(screen.getAllByText(/^Qwen/, { selector: ".modellist b" }).length).toBe(2);
+  });
+
+  it("settles what matters most before any survey, and keeps it with the intent", async () => {
+    const { created } = setup();
+    render(<Guide />);
+    await chooseModel();
+    fireEvent.click(screen.getByText(/· Explore$/));
+    const ups = screen.getAllByTitle("higher").filter((b) => !(b as HTMLButtonElement).disabled);
+    expect(ups[0].closest(".inert")).toBeNull();
+    fireEvent.click(ups[ups.length - 1]);                       // the last priority up one
+    fireEvent.change(screen.getByPlaceholderText("e.g. coder"), { target: { value: "coder" } });
+    fireEvent.click(screen.getByText("Create it"));
+    await waitFor(() => expect(created.length).toBe(1));
+    // Quality, then KV precision by default: swapped, and kept that way.
+    expect((created[0].requirements as { prefer: string[] }).prefer).toEqual(["kv_precision", "quality"]);
+  });
+});

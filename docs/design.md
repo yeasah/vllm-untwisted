@@ -310,6 +310,19 @@ safe" sets it to the safe band. No easier way into caution or danger is offered:
 safe is the person's own call. **Open**: whether the caution band belongs only on WSL, where
 getting it wrong slows rather than fails -- the user will look at a shared non-WSL box first.
 
+### The default model (2026-12-05)
+
+Recorded from the user: one model kept hot. The `default_intent` setting names an intent the
+manager starts whenever a slot that holds it is free (`keep_default`, every 15 s and when the
+setting changes) -- not while a fit or survey runs, nor while a card settles, which is the
+gap between the router stopping one engine and starting another where it was. Its engine is
+on **standby** until a request names it: a request for another model, a fit or survey, or a
+start by hand takes its slot at once, as if nothing were running -- no switch grace. The
+first request ends standby, and the usual rules apply; idle past its release time it goes
+back on standby rather than stopping, so it stays hot without holding a slot against
+anything. A start that fails is not tried again for five minutes. Deleting the model clears
+the setting.
+
 ### Accounts and keys (2026-12-05)
 
 Recorded from the user: the appliance asks who is calling. Loopback is not taken as trust --

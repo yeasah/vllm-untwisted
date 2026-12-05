@@ -348,6 +348,8 @@ class Router:
                 engine = await self._place(intent)
                 if isinstance(engine, Response):
                     return engine
+            # Asked for: the default model is in use now, and switched like any other.
+            engine.standby = False
         if engine.state is EngineState.STARTING:
             # Hold the request while the engine starts -- watching the client, since a
             # start is tens of seconds and a client that gives up should not be waited
@@ -494,7 +496,10 @@ def _idle(engine: Engine) -> bool:
 def _switchable(engine: Engine, threshold: float) -> bool:
     """Whether a request for something else may stop this engine: serving nothing now,
     and nothing for `threshold` seconds. A starting engine is never switchable -- someone
-    is waiting for it. Nor is a fit's trial: it is being measured, and stops by itself."""
+    is waiting for it. Nor is a fit's trial: it is being measured, and stops by itself.
+    The default model on standby always is, starting or not: nobody has asked for it."""
+    if engine.standby and engine.in_flight == 0:
+        return True
     return not engine.trial and _idle(engine) and engine.idle_for() >= threshold
 
 
