@@ -342,19 +342,19 @@ async def test_what_vllm_sees_of_a_card_is_learned_without_a_start(tmp_path, mon
 
 
 def test_a_whole_card_slot_is_budgeted_at_what_vllm_sees_of_it(tmp_path):
-    """15.93 GiB by NVML, 15.52 to vLLM: a model the larger figure fits is offloaded to
-    fit the smaller -- Gemma 4 26B at 4.10bpw, refused twice before (2026-12-04)."""
+    """15.93 GiB by NVML, 15.52 to vLLM: a model the larger figure fits does not fit the
+    smaller -- Gemma 4 26B at 4.10bpw estimated a fit, and was refused twice (2026-12-04)."""
     from test_render import MODEL, QUANT, facts, req
     from vllm_untwisted import render as R
     store, m = manager_with(tmp_path, slots=[lambda s: s.add_share_slot("card", [CARD], 1.0)])
     [card] = m.slots()
     f = facts(weights=14.4, experts=11.0, layers=4)    # 15.7 GiB needed: between the two
-    want = req(context=8192, offload_gib=12.0, offload=("experts",))
+    want = req(context=8192)
     [nvml] = [c for c in R.render("n", want, MODEL, QUANT, f, card, m.gpus)
               if not c.config.option("kv_cache_dtype")]
-    assert nvml.fits and not nvml.estimate.offloaded
+    assert nvml.fits
     store.observe(f"card:{CARD}", {"total_gib": 15.52})
     [seen] = [c for c in R.render("n", want, MODEL, QUANT, f, card, m.as_vllm_sees())
               if not c.config.option("kv_cache_dtype")]
     assert seen.estimate.budget == pytest.approx(15.52 * 2**30)
-    assert seen.estimate.offloaded > 0
+    assert not seen.fits

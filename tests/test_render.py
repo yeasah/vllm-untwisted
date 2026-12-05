@@ -290,3 +290,21 @@ def test_a_bit_rate_comes_to_the_same_on_the_gpu_however_its_embedding_is_stored
     assert bf16["embedding_on_host"] and bf16["embedding_gib"] == 2.37
     stock = F.summary(facts(weights=12.0, embedding=1.0, exl3=False))
     assert not stock["embedding_on_host"] and stock["vram_gib"] == pytest.approx(12.0, abs=0.01)
+
+
+def test_two_cards_hold_more_than_half_each_and_a_near_fit_uses_the_expert_cache():
+    """A tensor-parallel engine holds more than its share of the weights on each card; and
+    a fit the estimate makes by a hair is not counted on where the expert cache can be had --
+    a 6.00bpw 35B-A3B on two 16 GB cards ran out of memory with nothing offloaded."""
+    dual = Slot("slot_d", "dual", (0, 1), 15.5)
+    alone = R.render("n", req(context=8192), MODEL, QUANT, facts(weights=26.0), dual, TWO)[0]
+    assert alone.estimate.overhead == pytest.approx(2 * (R.OVERHEAD_PER_GPU + R.TP_EXTRA_PER_GPU))
+    near = facts(weights=24.0, experts=18.0)
+    cached = req(context=8192, offload_gib=24.0, offload=("experts",))
+    whole = R.render("n", req(context=8192), MODEL, QUANT, near, dual, TWO)[0]
+    assert whole.fits and whole.estimate.headroom < R.EXPERT_CACHE_MARGIN * whole.estimate.budget
+    c = R.render("n", cached, MODEL, QUANT, near, dual, TWO)[0]
+    assert c.config.option("cpu_offload_gb") == 18
+    # With room to spare, the experts stay where they are.
+    roomy = R.render("n", cached, MODEL, QUANT, facts(weights=16.0, experts=12.0), dual, TWO)[0]
+    assert roomy.config.option("cpu_offload_gb") is None

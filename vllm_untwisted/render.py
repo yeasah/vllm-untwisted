@@ -47,6 +47,16 @@ GiB = 2**30
 #: memory. A round number from what this box has measured (0.4 to 0.8 GiB of activation,
 #: ~0.4 GiB of context, graphs negligible), for ranking only.
 OVERHEAD_PER_GPU = 1.2 * GiB
+#: What each card of a tensor-parallel engine holds beyond its share of the weights, as
+#: loaded: 0.97 GiB on Qwen3.6-35B-A3B and 1.46 on Qwen3.8-27B at TP=2, 4.00bpw, on 5060 Tis
+#: (2026-12-05) -- the larger taken. Without it a 6.00bpw 35B-A3B estimated a fit on two
+#: cards with nothing offloaded, and ran out of memory on the first while profiling.
+TP_EXTRA_PER_GPU = 1.5 * GiB
+#: Within this share of the budget, a fit by the estimate is not counted on where the expert
+#: cache can be had: an estimate is not good to the last percent, the cache keeps in VRAM
+#: every expert that fits after KV -- so offloading to it when all of them would have fitted
+#: costs nearly nothing -- and a fit gives back the host RAM it did not use.
+EXPERT_CACHE_MARGIN = 0.10
 
 #: KV dtypes tried, most precise first. The two 4-bit caches are peers: neither is the more
 #: precise -- they differ numerically, in speed, in size (turboquant holds about a third
@@ -148,7 +158,7 @@ def render(name: str, req: Requirements, model: CatalogueEntry, quant: Catalogue
 
     budget = sum(min(slot.vram_gib * GiB, g.total_gib * GiB) for g in cards) if cards \
         else slot.vram_gib * GiB * max(degree, 1)
-    overhead = OVERHEAD_PER_GPU * max(degree, 1)
+    overhead = (OVERHEAD_PER_GPU + (TP_EXTRA_PER_GPU if degree > 1 else 0)) * max(degree, 1)
     # The plugin keeps an EXL3 checkpoint's token embedding in host RAM (re-quantized,
     # `EXL3_EMBED_HOST`, on by default): bf16 in the file, next to nothing in VRAM.
     weights = F.weight_bytes(facts, vision=vision, embedding=not F.exl3(facts))
@@ -161,8 +171,9 @@ def render(name: str, req: Requirements, model: CatalogueEntry, quant: Catalogue
         kv = F.kv_bytes(facts, req.context, dtype) * req.kv_reserve
         short = weights + kv + overhead - budget
         offloaded = 0.0
-        if short > 0 and offloadable > 0:
-            if _expert_cache(req, facts):
+        cache = _expert_cache(req, facts)
+        if (short > 0 or (cache and short > -EXPERT_CACHE_MARGIN * budget)) and offloadable > 0:
+            if cache:
                 # The whole allowance. The plugin's expert cache keeps in VRAM what fits
                 # there however much the host is allowed, so a smaller allowance keeps no
                 # more in VRAM -- it only leaves the rest on disk. A fit then gives back
