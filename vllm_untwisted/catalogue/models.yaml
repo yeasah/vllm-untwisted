@@ -282,6 +282,7 @@ models:
     revisions: '[0-9.]*bpw'
 
 - model: 'meta-models/Muse-Glimmer-30B'
+  min_vram: 24
   tool_parser: muse_glimmer
   reasoning_parser: muse_glimmer
   spec_models:
