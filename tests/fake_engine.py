@@ -145,6 +145,9 @@ class Engine(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
         record(f"request {self.path}")
         record("body " + json.dumps(body, sort_keys=True))
+        for header in ("authorization", "x-api-key"):
+            if self.headers.get(header):
+                record(f"header {header}")
         if self.path != "/v1/chat/completions":
             self._json(404, {"error": {"message": "not found"}})
             return

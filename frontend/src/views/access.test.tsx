@@ -1,0 +1,85 @@
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { serve } from "../test-setup";
+import { App } from "../App";
+import { Settings } from "./Settings";
+
+afterEach(cleanup);
+
+/** The manager's answers: `me` as given, everything else as served. */
+function manager(me: { status: number; body: unknown }, posted: { path: string; body: unknown }[] = []) {
+  const previous = globalThis.fetch;
+  vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+    if (path === "/api/auth/me") return new Response(JSON.stringify(me.body), { status: me.status });
+    if (init?.method === "POST") posted.push({ path, body: init.body ? JSON.parse(String(init.body)) : null });
+    if (path === "/api/auth/login") {
+      const ok = (posted.at(-1)!.body as { password: string }).password === "right password";
+      return new Response(JSON.stringify(ok ? { user: { id: "user_1", name: "admin" } } : { detail: "no such account, or not its password" }),
+                          { status: ok ? 200 : 401 });
+    }
+    return previous(path, init);
+  });
+  return posted;
+}
+
+describe("logging in", () => {
+  it("shows nothing of the appliance until someone has", async () => {
+    manager({ status: 401, body: { user: null, required: true, accounts: true } });
+    render(<App />);
+    expect(await screen.findByRole("button", { name: "Log in" })).toBeTruthy();
+    expect(screen.queryByText("Dashboard")).toBeNull();
+    fireEvent.change(screen.getByLabelText("Account"), { target: { value: "admin" } });
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "wrong password" } });
+    fireEvent.click(screen.getByRole("button", { name: "Log in" }));
+    expect(await screen.findByText(/not its password/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "right password" } });
+    fireEvent.click(screen.getByRole("button", { name: "Log in" }));
+    expect(await screen.findByText("Dashboard")).toBeTruthy();
+    expect(screen.getByText("log out")).toBeTruthy();
+  });
+
+  it("says how to make the first account when there is none", async () => {
+    manager({ status: 401, body: { user: null, required: true, accounts: false } });
+    render(<App />);
+    expect(await screen.findByText("untwisted user add NAME")).toBeTruthy();
+  });
+
+  it("goes back to the login when a login ends while the page is open", async () => {
+    manager({ status: 200, body: { user: { id: "user_1", name: "admin" }, required: true } });
+    render(<App />);
+    expect(await screen.findByText("Dashboard")).toBeTruthy();
+    window.dispatchEvent(new CustomEvent("untwisted:logged-out"));
+    expect(await screen.findByRole("button", { name: "Log in" })).toBeTruthy();
+  });
+});
+
+describe("settings", () => {
+  it("shows a new key once, and the router's state", async () => {
+    serve("/api/settings", { on_demand: true, switch_idle_minutes: 5, idle_release_minutes: 30,
+                             evals_repo: "yeasah/exl3-evals", evals_dir: "", router_requires_key: false });
+    serve("/api/keys", []);
+    serve("/api/users", [{ id: "user_1", name: "admin", created_at: "", last_login_at: null }]);
+    serve("/api/intents", [{ id: "int_1", handle: "coder", name: "Coder" }]);
+    const posted: { path: string; body: unknown }[] = [];
+    const previous = globalThis.fetch;
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (path === "/api/keys" && init?.method === "POST") {
+        posted.push({ path, body: JSON.parse(String(init.body)) });
+        return new Response(JSON.stringify({ id: "key_1", name: "laptop", shown: "utw_abcdef…", scope: "serve",
+          user: null, enabled: true, models: [{ id: "int_1", handle: "coder" }], extras: [],
+          created_at: "", last_used_at: null, secret: "utw_abcdefSECRET" }), { status: 201 });
+      }
+      return previous(path, init);
+    });
+    render(<Settings />);
+    expect(await screen.findByText(/Anyone who can reach the router/)).toBeTruthy();
+    fireEvent.change(screen.getByPlaceholderText("e.g. laptop, ci, opencode"), { target: { value: "laptop" } });
+    fireEvent.click(screen.getByLabelText(/only some models/));
+    fireEvent.click(await screen.findByText("coder"));
+    fireEvent.click(screen.getByText("Make key"));
+    expect(await screen.findByText("utw_abcdefSECRET")).toBeTruthy();
+    expect(posted[0].body).toEqual({ name: "laptop", scope: "serve", models: ["int_1"], extras: [] });
+    fireEvent.click(screen.getByText("done"));
+    await waitFor(() => expect(screen.queryByText("utw_abcdefSECRET")).toBeNull());
+  });
+});

@@ -206,7 +206,7 @@ async def client(tmp_path, monkeypatch):
     store.add_intent("Coder", "coder", model="Org/M",
                      requirements=Requirements(quant="EXL3", revision="4.0bpw", tools=True))
     app = create_app(store, Manager(store, lambda: Supervisor(), fingerprint={},
-                                    reap_orphans=False, gpus=TWO))
+                                    reap_orphans=False, gpus=TWO), require_login=False)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
                                  base_url="http://t") as c:
         yield c, store

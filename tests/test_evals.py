@@ -110,7 +110,7 @@ async def api(tree, tmp_path, monkeypatch):
     monkeypatch.setattr(facts, "gather", fake_facts)
     monkeypatch.setattr(templates, "run", fake_hub)
     store = Store(tmp_path / "s.db")
-    app = create_app(store, Manager(store, fingerprint={}, reap_orphans=False, gpus=[]))
+    app = create_app(store, Manager(store, fingerprint={}, reap_orphans=False, gpus=[]), require_login=False)
     # After the app, whose start reloads the shipped catalogue and withdraws what it lacks.
     (tmp_path / "models.yaml").write_text(textwrap.dedent("""\
         models:

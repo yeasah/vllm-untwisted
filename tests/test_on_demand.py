@@ -182,7 +182,7 @@ async def test_in_flight_and_last_activity_are_tracked(manager, endpoint):
 @pytest.fixture
 def app(manager):
     from vllm_untwisted.api import create_app
-    return create_app(manager.store, manager)
+    return create_app(manager.store, manager, require_login=False)
 
 
 async def test_an_idle_engine_is_released(app, manager, endpoint):

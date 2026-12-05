@@ -310,6 +310,36 @@ safe" sets it to the safe band. No easier way into caution or danger is offered:
 safe is the person's own call. **Open**: whether the caution band belongs only on WSL, where
 getting it wrong slows rather than fails -- the user will look at a shared non-WSL box first.
 
+### Accounts and keys (2026-12-05)
+
+Recorded from the user: the appliance asks who is calling. Loopback is not taken as trust --
+under WSL and in containers it is forwarded more often than it looks.
+
+- **The management API and UI** want a login: accounts with scrypt-hashed passwords
+  (`auth.py`), the first made with `untwisted user add NAME`; a session is an HttpOnly,
+  SameSite=Strict cookie holding a random token the store keeps only the SHA-256 of, good
+  for 14 days past its last use, ended by logging out or a new password. A changing
+  request on the cookie from another origin is refused; failed logins for a name from an
+  address are told to wait after five in five minutes. The UI's files load without one, to
+  show the login; nothing else does, the event stream included (`api/access.py`).
+- **The CLI** run on the store starts a manager of its own for the command and is let in by
+  a token that manager made, never written down; with `--url` it sends a *managing key*
+  (`--key`, `UNTWISTED_KEY`), made for an account and acting as it.
+- **The router** wants an API key -- a bearer token, or `x-api-key` as Anthropic's clients
+  send it -- unless `router_requires_key` is off, which the interface flags. A key is
+  `utw_` and 256 random bits, kept as its SHA-256 and its first characters, shown once when
+  made or reset; it has a name, can be disabled, and may be limited to some models
+  (intents, by id): a key sees only those in `/v1/models`, and any other reads as not
+  existing. A model deleted leaves such a key with fewer, never with all. Keys go no
+  further than the router. `/health` answers without one. A key's extras are endpoints
+  beyond the OpenAI ones: `metrics`, reserved for the router's Prometheus endpoint, which
+  comes with the engine-metrics work.
+- **Settings** has a page: when engines run (on demand, the switch grace, idle release),
+  whether the router wants keys, keys, accounts, and where evals come from. Sleeping an
+  idle engine is a knob for when sleep is built.
+
+One role for now: every account may do everything.
+
 **A slot's budget is what vLLM sees of its cards** (2026-12-05). vLLM multiplies
 `gpu_memory_utilization` by CUDA's total, not NVML's -- 15.52 GiB against 15.93 on a 5060 Ti,
 the driver's own reservation between them -- and rendering budgeted a whole-card slot at

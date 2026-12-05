@@ -44,7 +44,7 @@ from starlette.types import Receive, Scope, Send
 from vllm_untwisted import modes, placement
 from vllm_untwisted.engine import EngineState
 from vllm_untwisted.manager import Engine, Manager, Unfitted
-from vllm_untwisted.store import CatalogueEntry, Intent
+from vllm_untwisted.store import ApiKey, CatalogueEntry, Intent
 
 log = logging.getLogger(__name__)
 
@@ -99,6 +99,8 @@ SCRUBBED_TEMPLATE_KWARGS = frozenset({"chat_template", "tokenize"})
 HOP_BY_HOP = frozenset({
     "connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te",
     "trailer", "transfer-encoding", "upgrade", "host", "content-length",
+    # The client's key is the router's to check, and goes no further.
+    "authorization", "x-api-key",
 })
 
 #: No read timeout: a long prompt's prefill produces nothing for as long as it takes, and
@@ -125,12 +127,24 @@ class Target:
     mode: CatalogueEntry | None = None
 
 
+def presented_key(request: Request) -> str | None:
+    """The key a client sent: as a bearer token, as OpenAI's clients do, or in `x-api-key`,
+    as Anthropic's do."""
+    bearer = request.headers.get("authorization", "")
+    if bearer[:7].lower() == "bearer ":
+        return bearer[7:].strip() or None
+    return request.headers.get("x-api-key") or None
+
+
 class Router:
     def __init__(self, manager: Manager, *,
                  start: Callable[[Engine], object] | None = None,
-                 stop: Callable[[str], Awaitable[None]] | None = None) -> None:
+                 stop: Callable[[str], Awaitable[None]] | None = None,
+                 keys: Callable[[], bool] | None = None) -> None:
         self.manager = manager
         self.store = manager.store
+        #: Whether a request needs a key now (`router_requires_key`); never, without one.
+        self._keys = keys or (lambda: False)
         #: How an engine is started and stopped on a request's account. The management
         #: app passes its own, which publish on the event stream as a person's would.
         self._start = start or self._launch
@@ -162,11 +176,14 @@ class Router:
         return JSONResponse({"status": "ok",
                              "engines": {e.id: str(e.state) for e in self.manager.live()}})
 
-    def models(self) -> Response:
-        """What a client may ask for: every intent's handle, running or not. Availability
-        is the appliance's to arrange, not something a client should have to watch."""
+    def models(self, key: ApiKey | None = None) -> Response:
+        """What a client may ask for: every intent's handle, running or not -- of those its
+        key may use. Availability is the appliance's to arrange, not something a client
+        should have to watch."""
         data = []
         for intent in self.store.intents():
+            if key is not None and key.models is not None and intent.id not in key.models:
+                continue
             context = self._context_of(intent)
             sized = {"max_model_len": context} if context else {}
             data.append({"id": intent.handle, "object": "model", "created": 0,
@@ -207,13 +224,30 @@ class Router:
                 return int(run.facts["max_model_len"])
         return None
 
+    def _key(self, request: Request) -> ApiKey | Response | None:
+        """The key the request came with, None where none is needed, or the refusal."""
+        if not self._keys():
+            return None
+        secret = presented_key(request)
+        key = self.store.key_for(secret, "serve") if secret else None
+        if key is None:
+            return openai_error(
+                401, "an API key is required: send it as a bearer token" if not secret
+                else "that API key is not valid, or is disabled", type_="invalid_request_error",
+                code="invalid_api_key", headers={"WWW-Authenticate": "Bearer"})
+        return key
+
     async def relay(self, request: Request) -> Response:
+        key = self._key(request)
+        if isinstance(key, Response):
+            return key
+        request.state.key = key
         if (request.method, request.url.path) not in ALLOWED:
             return openai_error(403, f"{request.method} {request.url.path} is not available "
                                 "through this endpoint", type_="invalid_request_error",
                                 code="endpoint_not_allowed")
         if request.url.path == "/v1/models" and self.store.intents():
-            return self.models()
+            return self.models(key)
         body = await request.body()
         doc: dict = {}
         scrubbed: list[str] = []
@@ -244,16 +278,22 @@ class Router:
 
     async def route(self, request: Request, doc: dict) -> Target | Response:
         """Where this request goes, starting an engine for it if need be."""
+        key: ApiKey | None = getattr(request.state, "key", None)
         if not self.store.intents():
             # Nothing resolves by handle yet: relay to the one engine that is ready, which
-            # is how a store with only configurations, started by hand, is used.
+            # is how a store with only configurations, started by hand, is used -- by a key
+            # for every model, since there is none to restrict it to.
+            if key is not None and key.models is not None:
+                return _not_found("this key may use no model here")
             return self._only_engine()
         model = doc.get("model")
         if not isinstance(model, str) or not model:
             return openai_error(400, "a model is required", type_="invalid_request_error",
                                 code="model_required")
         found = self.store.resolve(model)
-        if found is None:
+        # One the key may not use is one that does not exist, as far as it is concerned.
+        if found is None or (key is not None and key.models is not None
+                             and found.intent.id not in key.models):
             return _not_found(f"the model {model!r} does not exist")
         if found.via == "retired":
             return _not_found(f"the model {model!r} has been renamed to "

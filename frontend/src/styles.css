@@ -55,7 +55,7 @@ table.grid td.measured { font-weight: 700; }
 .row { display: flex; flex-wrap: wrap; gap: 14px; align-items: end; margin: 6px 0; }
 label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted); }
 label.check { flex-direction: row; align-items: center; gap: 5px; color: var(--fg); font-size: 13px; }
-select, input[type="number"], input:not([type]) {
+select, input[type="number"], input[type="password"], input:not([type]) {
   font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--line);
   border-radius: 6px; padding: 4px 8px; min-width: 120px;
 }
@@ -232,3 +232,16 @@ h3.inline { display: inline; font-size: 14px; }
 .runsas pre { margin: 2px 0 8px; }
 .runsas p { margin: 4px 0 0; }
 .legend .key i.seg.nowkey { width: 14px; height: 4px; border-radius: 2px; }
+
+/* Logging in, and who is. */
+.login { max-width: 340px; margin: 12vh auto; display: grid; gap: 12px; }
+.login h2 { cursor: default; }
+.who { font-size: 13px; color: var(--muted); display: inline-flex; gap: 6px; align-items: center; }
+/* Settings: a key shown its one time, and the tables of keys and accounts. */
+.secret { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
+.secret .mono { word-break: break-all; user-select: all; flex-basis: 100%; }
+table.keys, table.users { width: 100%; font-size: 13px; }
+table.keys td, table.users td { padding: 4px 6px; vertical-align: middle; }
+table.keys tr.off td { opacity: 0.5; }
+.newkey { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 8px; }
+.newkey h3 { margin: 0 0 4px; font-size: 14px; }

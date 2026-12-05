@@ -74,9 +74,42 @@ async function send(method: string, path: string, body?: unknown): Promise<Respo
     } catch {
       /* not JSON: the status text will do */
     }
+    // A login that ended -- expired, or logged out elsewhere: back to the login page,
+    // except for the asking itself.
+    if (r.status === 401 && !path.startsWith("/api/auth/")) {
+      window.dispatchEvent(new CustomEvent("untwisted:logged-out"));
+    }
     throw new ApiError(r.status, detail);
   }
   return r;
+}
+
+export interface User { id: string; name: string; created_at: string; last_login_at: string | null }
+
+export interface Me { user: User | { name: string } | null; required: boolean; accounts?: boolean }
+
+export interface ApiKey {
+  id: string;
+  name: string;
+  /** Its first characters, to tell it by: the key itself is shown only when made or reset. */
+  shown: string;
+  scope: "serve" | "manage";
+  user: string | null;
+  enabled: boolean;
+  /** The models it may use; null for every one. */
+  models: { id: string; handle: string | null }[] | null;
+  extras: string[];
+  created_at: string;
+  last_used_at: string | null;
+}
+
+export interface Settings {
+  on_demand: boolean;
+  switch_idle_minutes: number;
+  idle_release_minutes: number;
+  evals_repo: string;
+  evals_dir: string;
+  router_requires_key: boolean;
 }
 
 export interface CatalogueModel {
@@ -365,6 +398,27 @@ export const api = {
   createIntent: (body: { name: string; handle: string; model: string; requirements: Requirements;
                          modes?: { mode: string }[] }) =>
     call<Intent>("POST", "/api/intents", body),
+  me: async (): Promise<Me> => {
+    // A 401 here is an answer -- nobody is logged in -- not an error.
+    const r = await fetch("/api/auth/me");
+    return r.json();
+  },
+  login: (name: string, password: string) => call<{ user: User }>("POST", "/api/auth/login", { name, password }),
+  logout: () => call<unknown>("POST", "/api/auth/logout"),
+  users: () => call<User[]>("GET", "/api/users"),
+  addUser: (name: string, password: string) => call<User>("POST", "/api/users", { name, password }),
+  setPassword: (ref: string, password: string) =>
+    call<User>("PATCH", `/api/users/${encodeURIComponent(ref)}`, { password }),
+  deleteUser: (ref: string) => call<void>("DELETE", `/api/users/${encodeURIComponent(ref)}`),
+  keys: () => call<ApiKey[]>("GET", "/api/keys"),
+  addKey: (body: { name: string; scope?: "serve" | "manage"; models?: string[] | null; extras?: string[] }) =>
+    call<ApiKey & { secret: string }>("POST", "/api/keys", body),
+  editKey: (id: string, body: { name?: string; enabled?: boolean; models?: string[] | null; extras?: string[] }) =>
+    call<ApiKey>("PATCH", `/api/keys/${encodeURIComponent(id)}`, body),
+  resetKey: (id: string) => call<ApiKey & { secret: string }>("POST", `/api/keys/${encodeURIComponent(id)}/reset`),
+  deleteKey: (id: string) => call<void>("DELETE", `/api/keys/${encodeURIComponent(id)}`),
+  settings: () => call<Settings>("GET", "/api/settings"),
+  setSettings: (body: Partial<Settings>) => call<Settings>("PATCH", "/api/settings", body),
   fit: (intent: string, slot: string | null,
         options: { exclude_slots?: string[]; limit?: number | null; confirms?: number | null } = {}) =>
     call<unknown>("POST", `/api/intents/${encodeURIComponent(intent)}/fit`, { slot, ...options }),

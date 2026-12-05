@@ -27,7 +27,7 @@ def app(tmp_path):
     app = create_app(store, Manager(
         store, lambda: Supervisor(start_timeout=15.0, poll_interval=0.05,
                                   shm_root=str(tmp_path)),
-        fingerprint={"test": "1"}, gpus=[]))
+        fingerprint={"test": "1"}, gpus=[]), require_login=False)
     yield app
     store.close()
 

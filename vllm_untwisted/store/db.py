@@ -184,6 +184,38 @@ CREATE TABLE IF NOT EXISTS observations (
     value       TEXT NOT NULL,
     observed_at TEXT NOT NULL
 );
+-- Accounts for the management interface (auth.py): a name, and scrypt's hash of a password.
+CREATE TABLE IF NOT EXISTS users (
+    id            TEXT PRIMARY KEY,
+    name          TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    password      TEXT NOT NULL,
+    created_at    TEXT NOT NULL,
+    last_login_at TEXT
+);
+-- A browser's login: the SHA-256 of its cookie's token, never the token.
+CREATE TABLE IF NOT EXISTS sessions (
+    digest     TEXT PRIMARY KEY,
+    user_id    TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    seen_at    TEXT NOT NULL
+);
+-- API keys: `serve` for the router, `manage` for the management API on an account's
+-- behalf (the CLI with --url). The SHA-256 of the key, and its first characters to tell
+-- it by. `models`: intent ids it may use, or NULL for every one; `extras`: endpoints
+-- beyond the OpenAI ones.
+CREATE TABLE IF NOT EXISTS api_keys (
+    id           TEXT PRIMARY KEY,
+    name         TEXT NOT NULL,
+    shown        TEXT NOT NULL,
+    digest       TEXT NOT NULL UNIQUE,
+    scope        TEXT NOT NULL,
+    user_id      TEXT,
+    enabled      INTEGER NOT NULL,
+    models       TEXT,
+    extras       TEXT NOT NULL,
+    created_at   TEXT NOT NULL,
+    last_used_at TEXT
+);
 -- Box-wide policy, one JSON value per key.
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
@@ -355,7 +387,41 @@ SETTINGS_DEFAULTS: dict[str, object] = {
     # which is read instead when set. An empty repo for none.
     "evals_repo": "yeasah/exl3-evals",
     "evals_dir": "",
+    # Whether the router asks for an API key. Off only for a box nobody else can reach:
+    # the interface says so while it is.
+    "router_requires_key": True,
 }
+
+#: What a router key may reach beyond the OpenAI endpoints (`router.py`).
+KEY_EXTRAS = ("metrics",)
+#: A login lasts this long past its last use.
+SESSION_DAYS = 14
+#: A key's last use is written at most this often: a key in steady use is a write a request
+#: otherwise.
+KEY_USE_EVERY_S = 60
+
+
+@dataclass(frozen=True, slots=True)
+class User:
+    id: str
+    name: str
+    created_at: str
+    last_login_at: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class ApiKey:
+    id: str
+    name: str
+    shown: str
+    scope: str                       # "serve" or "manage"
+    user_id: str | None
+    enabled: bool
+    #: Intent ids it may use; None for every one.
+    models: tuple[str, ...] | None
+    extras: tuple[str, ...]
+    created_at: str
+    last_used_at: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -884,6 +950,14 @@ class Store:
         for cid in found:
             if cid not in linked:
                 self.db.execute("DELETE FROM configs WHERE id = ?", (cid,))
+        # Keys that could use it can no longer -- and one that could use nothing else now
+        # uses nothing, rather than everything.
+        for row in self.db.execute("SELECT id, models FROM api_keys "
+                                   "WHERE models IS NOT NULL").fetchall():
+            models = json.loads(row["models"])
+            if intent.id in models:
+                self.db.execute("UPDATE api_keys SET models = ? WHERE id = ?",
+                                (json.dumps([m for m in models if m != intent.id]), row["id"]))
         self.db.commit()
 
     def _claim_handle(self, handle: str, for_intent: str | None = None) -> None:
@@ -1141,6 +1215,213 @@ class Store:
         self.db.execute("INSERT OR REPLACE INTO settings VALUES (?, ?)",
                         (key, json.dumps(value)))
         self.db.commit()
+
+    # -- accounts, logins and keys (auth.py) ------------------------------------------
+
+    @_locked
+    def add_user(self, name: str, password: str) -> str:
+        from vllm_untwisted import auth
+        ids.check_name(name)
+        uid = ids.mint(ids.USER)
+        try:
+            self.db.execute("INSERT INTO users VALUES (?,?,?,?,NULL)",
+                            (uid, name.strip(), auth.hash_password(password), _now()))
+        except sqlite3.IntegrityError:
+            raise ValueError(f"an account named {name!r} already exists") from None
+        self.db.commit()
+        return uid
+
+    @_locked
+    def users(self) -> list[User]:
+        return [self._user(r) for r in self.db.execute("SELECT * FROM users ORDER BY name")]
+
+    @_locked
+    def get_user(self, ref: str) -> User | None:
+        row = self.db.execute("SELECT * FROM users WHERE id = ? OR name = ?",
+                              (ref, ref)).fetchone()
+        return None if row is None else self._user(row)
+
+    @_locked
+    def set_password(self, ref: str, password: str) -> None:
+        """A new password, and every login and personal key of the old one ended: whoever
+        held them may be why it changed."""
+        from vllm_untwisted import auth
+        user = self.get_user(ref)
+        if user is None:
+            raise KeyError(f"no account {ref!r}")
+        self.db.execute("UPDATE users SET password = ? WHERE id = ?",
+                        (auth.hash_password(password), user.id))
+        self.db.execute("DELETE FROM sessions WHERE user_id = ?", (user.id,))
+        self.db.commit()
+
+    @_locked
+    def delete_user(self, ref: str) -> None:
+        user = self.get_user(ref)
+        if user is None:
+            raise KeyError(f"no account {ref!r}")
+        for table in ("sessions", "api_keys"):
+            self.db.execute(f"DELETE FROM {table} WHERE user_id = ?", (user.id,))
+        self.db.execute("DELETE FROM users WHERE id = ?", (user.id,))
+        self.db.commit()
+
+    @_locked
+    def check_login(self, name: str, password: str) -> User | None:
+        """The account, if the password is its own. As slow to refuse an unknown name as a
+        wrong password, so a name cannot be found out by timing."""
+        from vllm_untwisted import auth
+        row = self.db.execute("SELECT * FROM users WHERE name = ?", (name.strip(),)).fetchone()
+        ok = auth.check_password(password, row["password"] if row else auth.decoy())
+        if row is None or not ok:
+            return None
+        self.db.execute("UPDATE users SET last_login_at = ? WHERE id = ?", (_now(), row["id"]))
+        self.db.commit()
+        return self._user(row)
+
+    @_locked
+    def open_session(self, user_id: str) -> str:
+        """A login: the token for its cookie, which is not kept."""
+        from vllm_untwisted import auth
+        secret = auth.token()
+        now = _now()
+        self.db.execute("INSERT INTO sessions VALUES (?,?,?,?)",
+                        (auth.digest(secret), user_id, now, now))
+        self.db.commit()
+        return secret
+
+    @_locked
+    def session_user(self, secret: str) -> User | None:
+        """Whose login this is, if it is one and has been used within `SESSION_DAYS` --
+        and it is used now, which keeps it."""
+        from vllm_untwisted import auth
+        digest = auth.digest(secret)
+        row = self.db.execute("SELECT * FROM sessions WHERE digest = ?", (digest,)).fetchone()
+        if row is None:
+            return None
+        seen = datetime.fromisoformat(row["seen_at"])
+        now = datetime.now(UTC)
+        if (now - seen).total_seconds() > SESSION_DAYS * 86400:
+            self.db.execute("DELETE FROM sessions WHERE digest = ?", (digest,))
+            self.db.commit()
+            return None
+        if (now - seen).total_seconds() > KEY_USE_EVERY_S:
+            self.db.execute("UPDATE sessions SET seen_at = ? WHERE digest = ?", (_now(), digest))
+            self.db.commit()
+        user = self.db.execute("SELECT * FROM users WHERE id = ?", (row["user_id"],)).fetchone()
+        return None if user is None else self._user(user)
+
+    @_locked
+    def close_session(self, secret: str) -> None:
+        from vllm_untwisted import auth
+        self.db.execute("DELETE FROM sessions WHERE digest = ?", (auth.digest(secret),))
+        self.db.commit()
+
+    @_locked
+    def add_key(self, name: str, scope: str = "serve", *, user_id: str | None = None,
+                models: list[str] | None = None,
+                extras: list[str] | tuple[str, ...] = ()) -> tuple[ApiKey, str]:
+        """A key, and the key itself -- shown this once."""
+        from vllm_untwisted import auth
+        ids.check_name(name)
+        self._check_key(scope, user_id, models, extras)
+        secret = auth.new_key()
+        kid = ids.mint(ids.KEY)
+        self.db.execute("INSERT INTO api_keys VALUES (?,?,?,?,?,?,1,?,?,?,NULL)",
+                        (kid, name.strip(), auth.shown(secret), auth.digest(secret), scope,
+                         user_id, None if models is None else json.dumps(list(models)),
+                         json.dumps(list(extras)), _now()))
+        self.db.commit()
+        return self.get_key(kid), secret
+
+    def _check_key(self, scope, user_id, models, extras) -> None:
+        if scope not in ("serve", "manage"):
+            raise ValueError("a key is for serving (the router) or managing (the API)")
+        if scope == "manage" and (user_id is None or models is not None or extras):
+            raise ValueError("a managing key acts for an account, on everything it may")
+        unknown = [x for x in extras if x not in KEY_EXTRAS]
+        if unknown:
+            raise ValueError(f"no extra {unknown[0]!r}; there are {', '.join(KEY_EXTRAS)}")
+        for ref in models or ():
+            if self.db.execute("SELECT 1 FROM intents WHERE id = ?", (ref,)).fetchone() is None:
+                raise ValueError(f"no intent {ref!r}")
+
+    @_locked
+    def keys(self, scope: str | None = None, user_id: str | None = None) -> list[ApiKey]:
+        rows = self.db.execute("SELECT * FROM api_keys ORDER BY created_at").fetchall()
+        return [k for k in map(self._key, rows)
+                if (scope is None or k.scope == scope)
+                and (user_id is None or k.user_id == user_id)]
+
+    @_locked
+    def get_key(self, kid: str) -> ApiKey | None:
+        row = self.db.execute("SELECT * FROM api_keys WHERE id = ?", (kid,)).fetchone()
+        return None if row is None else self._key(row)
+
+    @_locked
+    def update_key(self, kid: str, *, name: str | None = None, enabled: bool | None = None,
+                   models: list[str] | None = None, clear_models: bool = False,
+                   extras: list[str] | None = None) -> ApiKey:
+        key = self.get_key(kid)
+        if key is None:
+            raise KeyError(f"no key {kid!r}")
+        if name is not None:
+            ids.check_name(name)
+        new_models = None if clear_models else (models if models is not None else key.models)
+        new_extras = extras if extras is not None else key.extras
+        self._check_key(key.scope, key.user_id, None if new_models is None else list(new_models),
+                        list(new_extras))
+        self.db.execute(
+            "UPDATE api_keys SET name = ?, enabled = ?, models = ?, extras = ? WHERE id = ?",
+            ((name or key.name).strip(), int(key.enabled if enabled is None else enabled),
+             None if new_models is None else json.dumps(list(new_models)),
+             json.dumps(list(new_extras)), kid))
+        self.db.commit()
+        return self.get_key(kid)
+
+    @_locked
+    def reset_key(self, kid: str) -> tuple[ApiKey, str]:
+        """The same key -- its name, what it may use -- under a new secret; the old one
+        stops working now."""
+        from vllm_untwisted import auth
+        if self.get_key(kid) is None:
+            raise KeyError(f"no key {kid!r}")
+        secret = auth.new_key()
+        self.db.execute("UPDATE api_keys SET shown = ?, digest = ?, last_used_at = NULL "
+                        "WHERE id = ?", (auth.shown(secret), auth.digest(secret), kid))
+        self.db.commit()
+        return self.get_key(kid), secret
+
+    @_locked
+    def delete_key(self, kid: str) -> None:
+        if self.db.execute("DELETE FROM api_keys WHERE id = ?", (kid,)).rowcount == 0:
+            raise KeyError(f"no key {kid!r}")
+        self.db.commit()
+
+    @_locked
+    def key_for(self, secret: str, scope: str) -> ApiKey | None:
+        """The enabled key of this scope this is, if any -- and it is used now."""
+        from vllm_untwisted import auth
+        row = self.db.execute("SELECT * FROM api_keys WHERE digest = ? AND scope = ?",
+                              (auth.digest(secret), scope)).fetchone()
+        if row is None or not row["enabled"]:
+            return None
+        last = row["last_used_at"]
+        if last is None or (datetime.now(UTC)
+                            - datetime.fromisoformat(last)).total_seconds() > KEY_USE_EVERY_S:
+            self.db.execute("UPDATE api_keys SET last_used_at = ? WHERE id = ?",
+                            (_now(), row["id"]))
+            self.db.commit()
+        return self._key(row)
+
+    @staticmethod
+    def _user(row: sqlite3.Row) -> User:
+        return User(row["id"], row["name"], row["created_at"], row["last_login_at"])
+
+    @staticmethod
+    def _key(row: sqlite3.Row) -> ApiKey:
+        return ApiKey(row["id"], row["name"], row["shown"], row["scope"], row["user_id"],
+                      bool(row["enabled"]),
+                      None if row["models"] is None else tuple(json.loads(row["models"])),
+                      tuple(json.loads(row["extras"])), row["created_at"], row["last_used_at"])
 
     # -- engine sessions ----------------------------------------------------------
 

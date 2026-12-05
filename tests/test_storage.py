@@ -96,7 +96,7 @@ async def api(cache, tmp_path, monkeypatch):
     monkeypatch.setenv("HF_HUB_CACHE", str(cache))
     store = Store(tmp_path / "s.db")
     store.add(EngineConfig(name="six", options={"model": "org/m-exl3", "revision": "6.0bpw"}))
-    app = create_app(store, Manager(store, fingerprint={}, reap_orphans=False, gpus=[]))
+    app = create_app(store, Manager(store, fingerprint={}, reap_orphans=False, gpus=[]), require_login=False)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
                                  base_url="http://t") as c:
         yield c

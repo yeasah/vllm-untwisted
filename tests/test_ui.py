@@ -22,7 +22,7 @@ def built(tmp_path, monkeypatch):
 
 async def client(tmp_path):
     store = Store(tmp_path / "s.db")
-    app = create_app(store, Manager(store, fingerprint={}, reap_orphans=False, gpus=[]))
+    app = create_app(store, Manager(store, fingerprint={}, reap_orphans=False, gpus=[]), require_login=False)
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t")
 
 

@@ -223,7 +223,7 @@ async def test_one_process_serves_the_management_api_and_the_router_apart(manage
     from vllm_untwisted.api.serve import bind, by_listener
     from vllm_untwisted.engine import EngineState
 
-    app = create_app(manager.store, manager)
+    app = create_app(manager.store, manager, require_login=False)
     management, routing = bind("127.0.0.1", 0), bind("127.0.0.1", 0)
     mport, rport = management.getsockname()[1], routing.getsockname()[1]
     server = uvicorn.Server(uvicorn.Config(

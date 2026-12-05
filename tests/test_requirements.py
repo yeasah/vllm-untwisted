@@ -127,7 +127,7 @@ async def test_an_unfitted_intent_is_listed_and_refused_with_what_to_do(store, t
 
 async def test_requirements_over_the_api(store):
     app = create_app(store, Manager(store, lambda: Supervisor(), fingerprint={},
-                                    reap_orphans=False, gpus=[]))
+                                    reap_orphans=False, gpus=[]), require_login=False)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
                                  base_url="http://t") as c:
         r = await c.post("/api/intents", json={
@@ -165,7 +165,7 @@ async def test_revisions_are_the_hubs_branches_through_the_pattern(store, monkey
         return {"branches": ["3.00bpw", "4.00bpw", "SC_3.00bpw_H4", "main"]}
     monkeypatch.setattr(templates, "run", branches)
     app = create_app(store, Manager(store, lambda: Supervisor(), fingerprint={},
-                                    reap_orphans=False, gpus=[]))
+                                    reap_orphans=False, gpus=[]), require_login=False)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
                                  base_url="http://t") as c:
         got = (await c.get("/api/revisions", params={"model": "Org/Base",

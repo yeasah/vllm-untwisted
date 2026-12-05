@@ -82,8 +82,10 @@ class Proc:
 
 
 @pytest.fixture
-def store(tmp_path, request):
-    """A store with one fake configuration, `e`; options from the test's `engine` mark."""
+def store(tmp_path, request, monkeypatch):
+    """A store with one fake configuration, `e`; options from the test's `engine` mark --
+    and an account with a managing key for the CLI at --url (in the environment, as
+    UNTWISTED_KEY), and a router key for the clients (ROUTER_KEY)."""
     marker = request.node.get_closest_marker("engine")
     options = {"model": "m", **(marker.kwargs if marker else {})}
     path = tmp_path / "s.db"
@@ -92,6 +94,12 @@ def store(tmp_path, request):
                                 "launcher": [sys.executable, FAKE]}]))
     subprocess.run([sys.executable, "-m", "vllm_untwisted.cli", "--store", str(path),
                     "import-json", str(doc)], cwd=ROOT, check=True, capture_output=True)
+    from vllm_untwisted.store import Store
+    s = Store(path)
+    uid = s.add_user("tester", "a long enough password")
+    monkeypatch.setenv("UNTWISTED_KEY", s.add_key("cli", "manage", user_id=uid)[1])
+    monkeypatch.setenv("ROUTER_KEY", s.add_key("client")[1])
+    s.close()
     yield path
     for pid in engines(path):  # never leave one behind, whatever the test did
         os.kill(pid, signal.SIGKILL)
@@ -195,7 +203,8 @@ def test_serve_is_not_held_open_by_an_event_stream(store, processes, signals):
     """A follower's stream never ends by itself, and the server waits for connections
     before it shuts down -- this was a server that never exited."""
     proc, url, _ = serve(store, processes)
-    follower = subprocess.Popen(["curl", "-sN", f"{url}/api/events"],
+    follower = subprocess.Popen(["curl", "-sN", f"{url}/api/events", "-H",
+                                 f"Authorization: Bearer {os.environ['UNTWISTED_KEY']}"],
                                 stdout=subprocess.DEVNULL)
     try:
         time.sleep(0.5)
@@ -211,7 +220,8 @@ def test_serve_is_not_held_open_by_a_streaming_completion(store, processes):
     proc, _, rport = serve(store, processes)
     client = subprocess.Popen(
         ["curl", "-sN", f"http://127.0.0.1:{rport}/v1/chat/completions", "-H",
-         "content-type: application/json", "-d",
+         "content-type: application/json", "-H",
+         f"Authorization: Bearer {os.environ['ROUTER_KEY']}", "-d",
          json.dumps({"model": "m", "messages": [], "stream": True, "chunks": 1000,
                      "interval": 0.5})], stdout=subprocess.DEVNULL)
     try:

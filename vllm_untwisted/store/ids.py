@@ -13,6 +13,7 @@ import uuid
 
 #: The kinds there are. A prefix is the kind; nothing else about an id means anything.
 CONFIGURATION, RUN, INTENT, SLOT, KEY, CATALOGUE = "cfg", "run", "int", "slot", "key", "cat"
+USER = "user"
 
 ID_SHAPE = re.compile(r"[a-z]+_[0-9a-f]{12}")
 HANDLE = re.compile(r"[A-Za-z0-9._-]{1,64}")

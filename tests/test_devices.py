@@ -57,7 +57,7 @@ async def api(tmp_path):
     from vllm_untwisted.store import Store
     store = Store(tmp_path / "s.db")
     gpus = [Gpu(0, 15.93, "RTX", CARD), Gpu(1, 15.93, "RTX", "GPU-bbbb")]
-    app = create_app(store, Manager(store, fingerprint={}, reap_orphans=False, gpus=gpus))
+    app = create_app(store, Manager(store, fingerprint={}, reap_orphans=False, gpus=gpus), require_login=False)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
                                  base_url="http://t") as c:
         yield c, app, lambda samples: watch_once(app, samples)

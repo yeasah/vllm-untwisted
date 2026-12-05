@@ -34,7 +34,7 @@ async def client(tmp_path, monkeypatch):
     monkeypatch.setattr(templates, "run", hub_fetch)
 
     store = Store(tmp_path / "s.db")
-    app = create_app(store, Manager(store, fingerprint={}, reap_orphans=False, gpus=[]))
+    app = create_app(store, Manager(store, fingerprint={}, reap_orphans=False, gpus=[]), require_login=False)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
                                  base_url="http://t") as c:
         yield c, app

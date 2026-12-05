@@ -30,6 +30,7 @@ import yaml
 from fastapi import APIRouter, FastAPI, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 
+from vllm_untwisted.api import access
 from vllm_untwisted.api.events import CLOSED, EventBus
 from vllm_untwisted import (adapters, choose, devices, engine_env, evals, facts, fit, render,
                             selection, storage, templates)
@@ -257,7 +258,9 @@ def router_for(app: FastAPI):
     request caused shows on the event stream as one a person asked for does."""
     from vllm_untwisted.router import Router
     return Router(app.state.manager, start=lambda engine: start_in_background(app, engine),
-                  stop=lambda engine_id: stop_engines(app, engine_id))
+                  stop=lambda engine_id: stop_engines(app, engine_id),
+                  keys=lambda: (app.state.require_login
+                                and bool(app.state.store.settings()["router_requires_key"])))
 
 
 async def begin_shutdown(app: FastAPI) -> None:
@@ -408,7 +411,10 @@ SURVEY_CONTEXT = 8192
 FACTS_AT_ONCE = 4
 
 
-def create_app(store: Store | None = None, manager: Manager | None = None) -> FastAPI:
+def create_app(store: Store | None = None, manager: Manager | None = None, *,
+               require_login: bool = True) -> FastAPI:
+    """The manager's API and UI. `require_login` False lets every request in, and the router
+    every client -- for tests, which are no one's."""
     app = FastAPI(title="vllm-untwisted", version="0.0.1", lifespan=_lifespan)
     app.state.store = store or Store(_default_store())
     # Every start: a new image's catalogue reaches a store that outlived the old one, and
@@ -465,6 +471,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
     app.state.manager.log_sinks.append(lambda eid, line: _paging(app, eid, line))
 
     api = APIRouter(prefix="/api")
+    access.install(app, api, require_login=require_login)
 
     # -- configurations ---------------------------------------------------------
 

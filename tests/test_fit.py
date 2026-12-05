@@ -125,7 +125,7 @@ async def box(tmp_path, monkeypatch):
                                                context=200_000))
     app = create_app(store, Manager(store, lambda: Supervisor(start_timeout=30),
                                     fingerprint={"vllm": "0.34"}, reap_orphans=False,
-                                    gpus=TWO))
+                                    gpus=TWO), require_login=False)
     app.state.launcher = (sys.executable, FAKE)
     # After the app, whose start reloads the shipped catalogue and withdraws what it lacks.
     load_shipped(store, path)

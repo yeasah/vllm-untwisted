@@ -35,13 +35,17 @@ DEFAULT_STORE = Path(
     / "vllm-untwisted" / "configs.db"
 )
 DEFAULT_URL = os.environ.get("UNTWISTED_URL")
+#: A managing key, for a manager at `--url` (`untwisted key add NAME --manage --user U`).
+DEFAULT_KEY = os.environ.get("UNTWISTED_KEY")
 STATUS_MARK = {"known-good": "ok", "regressed": "!!", "draft": "--"}
 
 
 @contextlib.asynccontextmanager
 async def connect(args: argparse.Namespace) -> AsyncIterator[httpx.AsyncClient]:
     if args.url:
-        async with httpx.AsyncClient(base_url=args.url, timeout=30.0) as client:
+        headers = {"Authorization": f"Bearer {args.key}"} if args.key else {}
+        async with httpx.AsyncClient(base_url=args.url, timeout=30.0,
+                                     headers=headers) as client:
             yield client
         return
     # No server given: run one here for the length of the command. Not an in-process
@@ -51,10 +55,17 @@ async def connect(args: argparse.Namespace) -> AsyncIterator[httpx.AsyncClient]:
     from vllm_untwisted.api.serve import running_server
     from vllm_untwisted.store import Store
 
+    from vllm_untwisted import auth
     store = Store(args.store)
     try:
-        async with running_server(create_app(store)) as url:
-            async with httpx.AsyncClient(base_url=url, timeout=30.0) as client:
+        # Let in by a token of its own, made for this command and never written down:
+        # whoever can open the store can do anything the API can, and nobody else.
+        app = create_app(store)
+        app.state.local_token = auth.token()
+        async with running_server(app) as url:
+            async with httpx.AsyncClient(
+                    base_url=url, timeout=30.0,
+                    headers={"Authorization": f"Bearer {app.state.local_token}"}) as client:
                 yield client
     finally:
         store.close()
@@ -96,6 +107,78 @@ async def cmd_slot(client: httpx.AsyncClient, args) -> int:
         return _fail(r)
     if r.content:
         print(f"{args.action:<6} {r.json()['name']}")
+    return 0
+
+
+def _password(args) -> str | None:
+    """A password from stdin when asked (`--password-stdin`, for scripts), else typed twice
+    at a prompt that does not echo it."""
+    import getpass
+    if args.password_stdin:
+        return sys.stdin.readline().rstrip("\n")
+    first = getpass.getpass("password: ")
+    if first != getpass.getpass("again: "):
+        print("error: the two did not match", file=sys.stderr)
+        return None
+    return first
+
+
+async def cmd_user(client: httpx.AsyncClient, args) -> int:
+    """Accounts for the management interface. The first is made here: there is no one yet
+    to log in and make it."""
+    if args.action in ("add", "passwd"):
+        password = _password(args)
+        if password is None:
+            return 1
+        r = (await client.post("/api/users", json={"name": args.name, "password": password})
+             if args.action == "add" else
+             await client.patch(f"/api/users/{args.name}", json={"password": password}))
+    elif args.action == "rm":
+        r = await client.delete(f"/api/users/{args.name}")
+    else:
+        r = await client.get("/api/users")
+        if r.status_code < 400:
+            for u in r.json():
+                print(f"{u['name']:<24} last login {u['last_login_at'] or 'never'}")
+            return 0
+    if r.status_code >= 400:
+        return _fail(r)
+    print(f"{args.action:<6} {args.name}")
+    return 0
+
+
+async def cmd_key(client: httpx.AsyncClient, args) -> int:
+    """API keys: for the router, or with --manage, for this CLI against a manager at --url
+    on an account's behalf. A key is printed once, when made or reset."""
+    if args.action == "add":
+        r = await client.post("/api/keys", json={
+            "name": args.name, "scope": "manage" if args.manage else "serve",
+            "user": args.user, "models": args.model or None, "extras": args.extra or []})
+    elif args.action == "reset":
+        r = await client.post(f"/api/keys/{args.name}/reset")
+    elif args.action in ("enable", "disable"):
+        r = await client.patch(f"/api/keys/{args.name}", json={"enabled": args.action == "enable"})
+    elif args.action == "rm":
+        r = await client.delete(f"/api/keys/{args.name}")
+    else:
+        r = await client.get("/api/keys")
+        if r.status_code < 400:
+            for k in r.json():
+                models = ("every model" if k["models"] is None
+                          else ", ".join(m["handle"] or m["id"] for m in k["models"]))
+                print(f"{k['id']}  {k['shown']:<12} {k['scope']:<7} "
+                      f"{'on ' if k['enabled'] else 'off'} {k['name']:<20} "
+                      f"{k['user'] or models}{' +' + ','.join(k['extras']) if k['extras'] else ''}")
+            return 0
+    if r.status_code >= 400:
+        return _fail(r)
+    doc = r.json() if r.content else {}
+    if doc.get("secret"):
+        print(f"{doc['id']}  {doc['name']}")
+        print(doc["secret"])
+        print("(shown this once: keep it now)", file=sys.stderr)
+    else:
+        print(f"{args.action:<7} {args.name}")
     return 0
 
 
@@ -766,8 +849,9 @@ def cmd_serve(args) -> int:
     """Run the manager. Not an API call -- it is what serves the API.
 
     Two addresses from one process: the management API, and the router clients are
-    pointed at. Both default to loopback. The router has no API keys yet, so exposing it
-    is something to ask for (`--router-host 0.0.0.0`), not a default.
+    pointed at. Both default to loopback, which is not the same as private -- under WSL and
+    in containers it is forwarded often -- so both ask who is calling: a login or managing
+    key for the API, an API key for the router unless that is switched off.
     """
     from vllm_untwisted.api import create_app
     from vllm_untwisted.api.app import router_for
@@ -778,7 +862,17 @@ def cmd_serve(args) -> int:
         print("error: the management API and the router need different addresses",
               file=sys.stderr)
         return 1
-    app = create_app(Store(args.store))
+    store = Store(args.store)
+    app = create_app(store)
+    if not store.users():
+        print("no account yet: make one with `untwisted user add NAME` to log in",
+              file=sys.stderr)
+    if not store.settings()["router_requires_key"]:
+        print("the router takes requests without an API key (router_requires_key is off)",
+              file=sys.stderr)
+    elif not store.keys("serve"):
+        print("the router needs an API key and there is none: `untwisted key add NAME`",
+              file=sys.stderr)
     router = router_for(app)
     management, routing = bind(args.host, args.port), bind(args.router_host, args.router_port)
     dispatch = by_listener(app, {routing.getsockname()[1]: router.app})
@@ -794,6 +888,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--store", type=Path, default=DEFAULT_STORE)
     ap.add_argument("--url", default=DEFAULT_URL,
                     help="a running manager; without it the API is mounted in-process")
+    ap.add_argument("--key", default=DEFAULT_KEY,
+                    help="a managing key for the manager at --url (or UNTWISTED_KEY)")
     sub = ap.add_subparsers(dest="command", required=True)
 
     p = sub.add_parser("serve", help="run the manager")
@@ -835,6 +931,25 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--vram", type=float, help="GiB on each of those GPUs")
     p.add_argument("--description")
     p.set_defaults(func=cmd_slot)
+
+    p = sub.add_parser("user", help="accounts for the management interface")
+    p.add_argument("action", choices=["ls", "add", "passwd", "rm"], nargs="?", default="ls")
+    p.add_argument("name", nargs="?")
+    p.add_argument("--password-stdin", action="store_true",
+                   help="read the password from stdin rather than prompting")
+    p.set_defaults(func=cmd_user)
+
+    p = sub.add_parser("key", help="API keys for the router, or for this CLI (--manage)")
+    p.add_argument("action", choices=["ls", "add", "reset", "enable", "disable", "rm"],
+                   nargs="?", default="ls")
+    p.add_argument("name", nargs="?", help="a name for a new key; a key's id otherwise")
+    p.add_argument("--manage", action="store_true",
+                   help="for the management API, on --user's behalf: the CLI with --url")
+    p.add_argument("--user", help="the account a managing key acts for")
+    p.add_argument("--model", action="append",
+                   help="an intent the key may use (repeat); every one without")
+    p.add_argument("--extra", action="append", help="an endpoint beyond the OpenAI ones: metrics")
+    p.set_defaults(func=cmd_key)
 
     p = sub.add_parser("intent", help="what clients ask for, by handle")
     p.add_argument("action", choices=["ls", "add", "handle", "rm"], nargs="?", default="ls")
