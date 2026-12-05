@@ -43,6 +43,74 @@
 #                        (docs/design.md, "Identity")
 
 models:
+- model: 'thinkingmachines/Inkling-2-Mini'
+  min_vram: 12
+  tool_parser: inkling
+  reasoning_parser: inkling
+  spec_models:
+  - method: dspark
+    num_speculative_tokens: 7
+    draft_sample_method: probabilistic
+  - method: dflash
+    repo: 'incoai/Inkling-2-Mini-DFlash2'
+    num_speculative_tokens: 8
+  quants:
+  - name: 'EXL3-turboderp-SC'
+    repo: 'turboderp/Inkling-2-Mini-exl3'
+    revisions: 'sc_[0-9.]+bpw.*'
+  loras:
+  - name: 'OpenUncensored'
+    repo: 'OpenUncensored/Inkling-2-Mini-Uncensored-LoRA'
+  - name: 'pi-adapted'
+    repo: 'harness-hub/Inkling-2-Mini-pi-adapted'
+    standalone: false
+  - name: 'hermes-adapted'
+    repo: 'harness-hub/Inkling-2-Mini-hermes-adapted'
+    standalone: false
+  - name: 'codex-adapted'
+    repo: 'harness-hub/Inkling-2-Mini-codex-adapted'
+    standalone: false
+  - name: 'Cyber'
+    repo: 'sergiogmn/Inkling-2-Mini-Cyber-LoRA'
+  - name: 'Prime'
+    repo: 'nokeepai/Inkling-2-Mini-Prime-LoRA'
+  chat_templates:
+  - name: 'pi-adapted'
+    type: 'hf_repo'
+    repo: 'harness-hub/Inkling-2-Mini-pi-adapted'
+    standalone: false
+  - name: 'hermes-adapted'
+    type: 'hf_repo'
+    repo: 'harness-hub/Inkling-2-Mini-hermes-adapted'
+    standalone: false
+  - name: 'codex-adapted'
+    type: 'hf_repo'
+    repo: 'harness-hub/Inkling-2-Mini-codex-adapted'
+    standalone: false
+  modes:
+  - name: 'pi-adapted'
+    lora: 'pi-adapted'
+    chat_template: 'pi-adapted'
+  - name: 'hermes-adapted'
+    lora: 'hermes-adapted'
+    chat_template: 'hermes-adapted'
+  - name: 'codex-adapted'
+    lora: 'codex-adapted'
+    chat_template: 'codex-adapted'
+
+# recipe: attention-backend FLASHMLA_SPARSE
+- model: 'tencent/Hy4-flash'
+  min_vram: 24
+  tool_parser: hy_v4
+  reasoning_parser: hy_v4
+  spec_models:
+  - method: 'dfly'
+    num_speculative_tokens: 5
+  quants:
+  - name: 'EXL3-turboderp-SC'
+    repo: 'turboderp/Hy4-flash-exl3'
+    revisions: 'sc_[0-9.]+bpw.*'
+
 # recipe: disable-flashinfer-autotune, attention-config.indexer_kv_dtype fp8
 - model: 'Qwen/Qwen4-35B-A3B'
   min_vram: 12
@@ -56,7 +124,7 @@ models:
   loras:
   - name: 'Heretic'
     type: 'hf_repo'
-    repo: 'UnderTides/Qwen4-35B-A3B-Heretic-LoRA'
+    repo: 'nchapman/Qwen4-35B-A3B-Heretic-LoRA'
   sampling_configs:
   - name: 'Thinking'
     temperature: 1.0
