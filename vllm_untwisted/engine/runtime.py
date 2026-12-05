@@ -170,9 +170,9 @@ class SubprocessHandle:
 #: replaced starts with `unset VLLM_DISABLE_COMPILE_CACHE` for exactly this reason.
 #: On a development box it is the difference between a measurement and a coincidence.
 #:
-#: An environment that means its settings -- the image, which sets `VLLM_WSL2_ENABLE_PIN_
-#: MEMORY` for WSL2 and puts the compilers' caches on the cache volume -- names them in
-#: `UNTWISTED_ENGINE_ENV`, and those pass: declared, not ambient.
+#: An environment that means its settings -- the image, which puts the compilers' caches
+#: on the cache volume -- names them in `UNTWISTED_ENGINE_ENV`, and those pass: declared,
+#: not ambient. What the platform needs is not a setting, and is set (`WSL_ENV`).
 TUNING_PREFIXES = (
     "VLLM_", "EXL3_", "PYTORCH_", "TORCH_", "TRITON_", "CUDA_", "NCCL_", "TORCHINDUCTOR_",
 )
@@ -181,18 +181,36 @@ TUNING_PREFIXES = (
 #: Names, space- or comma-separated, that the environment means engines to have.
 DECLARED_ENV = "UNTWISTED_ENGINE_ENV"
 
+#: What the platform needs, not a tuning: set by untwisted wherever it applies, whatever
+#: the environment says. Under WSL2 vLLM will not pin host RAM without being told it may
+#: -- and offloading, the expert cache, and every configuration that leans on host RAM
+#: fail without it. The image declared it; a shell running the manager did not, and lost
+#: it to the scrub with everything else.
+WSL_ENV = {"VLLM_WSL2_ENABLE_PIN_MEMORY": "1"}
 
-def declared_env(ambient: dict[str, str] | None = None) -> tuple[dict[str, str], list[str]]:
-    """Ambient environment with engine-tuning variables removed.
+
+def platform_env(wsl: bool | None = None) -> dict[str, str]:
+    """What this platform needs every engine to have (`WSL_ENV`, under WSL)."""
+    from vllm_untwisted.devices import wsl as on_wsl
+    return dict(WSL_ENV) if (on_wsl() if wsl is None else wsl) else {}
+
+
+def declared_env(ambient: dict[str, str] | None = None,
+                 wsl: bool | None = None) -> tuple[dict[str, str], list[str]]:
+    """Ambient environment with engine-tuning variables removed, and what the platform
+    needs added (`WSL_ENV`, under WSL -- detected, unless `wsl` says).
 
     Returns the base and the names dropped, because a silently filtered environment is
     its own kind of surprise -- the supervisor reports what it took away.
     """
     ambient = dict(ambient if ambient is not None else os.environ)
+    platform = platform_env(wsl)
     declared = set((ambient.get(DECLARED_ENV) or "").replace(",", " ").split())
-    dropped = [k for k in ambient if k.startswith(TUNING_PREFIXES) and k not in declared]
+    dropped = [k for k in ambient if k.startswith(TUNING_PREFIXES) and k not in declared
+               and k not in platform]
     for k in dropped:
         del ambient[k]
+    ambient.update(platform)
     return ambient, sorted(dropped)
 
 

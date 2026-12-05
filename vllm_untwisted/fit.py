@@ -648,10 +648,17 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
 
 def launched_as(engine) -> tuple[str, str]:
     """An engine's configuration file as it was written, and the command that started it --
-    the port its own, the file wherever it is saved."""
+    the port its own, the file wherever it is saved, and the environment it was given in
+    front: its cards, and what the platform needs (`runtime.platform_env`), which the file
+    carries only as comments vLLM ignores."""
     import shlex
+
+    from vllm_untwisted.engine.runtime import platform_env
     port = engine.record.port if engine.record and engine.record.port else 8000
-    return engine.launched.render(), shlex.join(engine.launched.argv(port, "config.yaml"))
+    env = {**platform_env(), **engine.launched.env}
+    return engine.launched.render(), " ".join(
+        [*(f"{k}={shlex.quote(v)}" for k, v in sorted(env.items())),
+         shlex.join(engine.launched.argv(port, "config.yaml"))])
 
 
 def smaller_quant(options: dict[str, QuantOption], measured: str, attempts: list[Attempt],

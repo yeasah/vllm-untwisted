@@ -748,6 +748,14 @@ engines to have, since untwisted drops ambient tuning variables (`engine/runtime
 which had also been dropping the plugin image's `VLLM_WSL2_ENABLE_PIN_MEMORY`.
 `UNTWISTED_ENGINE_ENV` names them: declared, not ambient.
 
+But pinning under WSL2 is not a setting anyone chooses: without `VLLM_WSL2_ENABLE_PIN_MEMORY=1`
+vLLM pins no host RAM there, and every configuration that offloads fails under untwisted
+while working from the same shell by hand -- the image declared it, a manager run from a
+shell did not (found by the user, 2026-12-04). So untwisted sets what the platform needs
+itself (`runtime.WSL_ENV`, under WSL only), and the command kept with each start, to run it
+by hand, now leads with the environment it was given -- its cards included -- rather than
+leaving that to comments in the file vLLM ignores.
+
 ## The container is not the boundary, and in development it is not there at all
 
 The manager will not be containerized during development -- doing so for every edit is

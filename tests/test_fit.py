@@ -1267,6 +1267,7 @@ async def test_each_start_keeps_the_file_and_command_it_was_started_with(box):
     a = f["attempts"][0]
     assert "max_model_len: 200000" in a["config_yaml"] and "CUDA_VISIBLE_DEVICES" in a["config_yaml"]
     assert "--config config.yaml" in a["command"] and "--host 127.0.0.1" in a["command"]
+    assert a["command"].startswith("CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=0 ")
 
 
 async def test_a_survey_planning_for_ever_is_said_and_can_be_cancelled(box, monkeypatch):
