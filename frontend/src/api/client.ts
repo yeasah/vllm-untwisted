@@ -39,6 +39,8 @@ export interface Fit {
   fitted_at: string;
   stale: string[];
   improvable: string[];
+  /** How it falls short though it runs: a slot shrunk within the band, or accepted short. */
+  degraded?: string[];
   need_tokens: number | null;
   measured: Record<string, unknown> | null;
   attempts: Record<string, unknown>[];
@@ -403,6 +405,7 @@ export const api = {
   removeStorage: (kind: string, repo: string, commit: string) =>
     call<{ freed: number }>("DELETE", `/api/storage?kind=${encodeURIComponent(kind)}&repo=${encodeURIComponent(repo)}&commit=${encodeURIComponent(commit)}`),
   cancelFit: () => call<{ cancelled: boolean }>("POST", "/api/fit/cancel"),
+  acceptFit: () => call<{ slot: string }>("POST", "/api/fit/accept"),
   createIntent: (body: { name: string; handle: string; model: string; requirements: Requirements;
                          modes?: { mode: string }[] }) =>
     call<Intent>("POST", "/api/intents", body),

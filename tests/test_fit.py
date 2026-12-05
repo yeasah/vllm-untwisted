@@ -1397,3 +1397,62 @@ async def test_fit_all_queues_what_was_never_fitted_and_what_went_stale(box):
     # Running or queued, none is wanted again.
     assert (await c.get("/api/fits/needed")).json() == []
     await c.post("/api/fit/cancel")
+
+
+# -- degraded: a slot shrunk within the band, or a fit accepted short ---------------------
+
+async def test_a_slot_shrunk_within_the_band_runs_degraded_at_the_context_that_fits(box):
+    c, store, app = box
+    await run_fit(c, app, slot="card0")
+    req = store.get_intent("Coder").requirements
+    [f] = store.fits()
+    slot = store.get_slot("card0")
+    smaller = dataclasses.replace(slot, vram_gib=slot.vram_gib * 0.92)
+    # No band: any shrink is stale, as before.
+    assert fit.assess(f, store.get_intent("Coder"), smaller).stale
+    store.update_intent("Coder", requirements=dataclasses.replace(req, degraded=0.1))
+    judged = fit.assess(f, store.get_intent("Coder"), smaller)
+    assert judged.stale == [] and "within its 10% band" in judged.degraded[0]
+    assert judged.auto_context                       # no expert cache to give slots up
+    # Past the band: stale again.
+    assert fit.assess(f, store.get_intent("Coder"),
+                      dataclasses.replace(slot, vram_gib=slot.vram_gib * 0.8)).stale
+    # An engine started from it in the shrunk slot is started at the context that fits.
+    m = app.state.manager
+    real = m.slots
+    m.slots = lambda: [smaller if s.id == slot.id else s for s in real()]
+    engine = m.reserve_intent(store.get_intent("Coder"), slot="card0")
+    assert engine.auto_context
+    m.engines.pop(engine.id)
+
+
+async def test_a_fit_accepted_short_keeps_its_best_start_at_what_it_held(box, monkeypatch):
+    """Nothing holds the 200K asked -- each start holds 120K -- and the fit is told to keep
+    the best so far: the start that came closest, kept at what vLLM said it could hold,
+    runs, degraded by what it misses."""
+    c, store, app = box
+    monkeypatch.setenv("FAKE_KV_TOKENS", "120000")
+    async with app.state.events.subscribe() as queue:
+        assert (await c.post("/api/intents/Coder/fit", json={"slot": "card0"})).status_code == 202
+        while True:
+            e = await asyncio.wait_for(queue.get(), 30)
+            if e.type == "fit.attempt" and e.data["outcome"] == "short":
+                break
+        assert (await c.post("/api/fit/accept")).json() == {"slot": "card0"}
+        await app.state.fitting
+        slots = []
+        while not queue.empty():
+            e = queue.get_nowait()
+            if e.type == "fit.slot":
+                slots.append(e.data)
+    [done] = slots
+    assert done["outcome"] == "degraded"
+    assert "of the 200,000 asked" in done["degraded"]
+    kept = store.get(done["config_id"])
+    held = kept.config.option("max_model_len")
+    assert held <= 120000 and held % 1024 == 0
+    [f] = (await c.get("/api/intents/Coder/fits")).json()
+    assert f["stale"] == [] and f["degraded"] and "accepted short" in f["degraded"][0]
+    # It runs: what the intent runs in card0 is what was accepted.
+    assert [r.entry.id for r in app.state.manager.runnables(store.get_intent("Coder"))] == [kept.id]
+    assert (await c.post("/api/fit/accept")).status_code == 409      # nothing fitting now

@@ -120,6 +120,11 @@ export function FitView() {
             <Act busy={cancelling} run={() => { setCancelling(true);
               return api.cancelFit().catch((e) => { setCancelling(false); setError(e.message); }); }}>
               {cancelling ? "Cancelling…" : "Cancel the fit"}</Act>
+          ) : null}
+          {mine ? (
+            <Act title="stop fitting the slot it is measuring, and keep the best start so far -- short of the bounds, as a degraded fit that still runs; the fit goes on to its next slot"
+                 run={() => api.acceptFit().catch((e) => setError(e.message))}>
+              Accept the best so far, degraded</Act>
           ) : (
             <Act className="primary" disabled={!req || queuedAt !== null} busy={asked} run={start}>
               {asked ? "Starting…" : other ? "Queue the fit" : events.length ? "Fit again" : "Fit"}

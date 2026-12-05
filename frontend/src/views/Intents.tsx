@@ -210,7 +210,7 @@ function FormerHandles({ intent, onChanged }: { intent: Intent; onChanged: () =>
 }
 
 /** Where it has been fitted, in a line a slot: the detail is the fit page's. */
-function FitSummary({ intent }: { intent: string }) {
+export function FitSummary({ intent }: { intent: string }) {
   const [fits, setFits] = useState<Fit[] | null>(null);
   const load = useCallback(() => { api.fits(intent).then(setFits).catch(() => setFits([])); }, [intent]);
   useEffect(load, [load]);
@@ -219,9 +219,11 @@ function FitSummary({ intent }: { intent: string }) {
   return (
     <p className="fitsummary">
       {fits.length === 0 ? <span className="quiet">Never fitted. </span> : fits.map((f) => (
-        <span key={f.slot_id ?? f.slot} className={f.config ? (f.stale.length ? "stale" : "fitted") : "none"}
-              title={[...f.stale.map((s) => `stale: ${s}`), ...f.improvable.map((s) => `a refit might do better: ${s}`)].join("\n") || undefined}>
-          {f.slot}: {f.config ? (f.stale.length ? "stale" : "fitted") : "nothing fits"}
+        <span key={f.slot_id ?? f.slot}
+              className={f.config ? (f.stale.length ? "stale" : f.degraded?.length ? "degraded" : "fitted") : "none"}
+              title={[...f.stale.map((s) => `stale: ${s}`), ...(f.degraded ?? []).map((s) => `degraded: ${s}`),
+                      ...f.improvable.map((s) => `a refit might do better: ${s}`)].join("\n") || undefined}>
+          {f.slot}: {f.config ? (f.stale.length ? "stale" : f.degraded?.length ? "degraded" : "fitted") : "nothing fits"}
           {f.improvable.length > 0 ? " ·  could improve" : ""}
         </span>
       ))}
@@ -326,6 +328,7 @@ export function Fits({ intent }: { intent: string }) {
         <div key={f.slot_id ?? f.slot} className="fit">
           <h3>{f.slot}: {f.config ?? "nothing fits"}</h3>
           {f.stale.map((s) => <p key={s} className="warn">stale: {s}</p>)}
+          {(f.degraded ?? []).map((s) => <p key={s} className="warn">degraded, still run: {s}</p>)}
           {f.improvable.map((s) => <p key={s} className="note">a refit might do better: {s}</p>)}
           {f.compromises.map((c) => <p key={c.detail} className="note">would fit with {c.detail}</p>)}
           {f.points.length > 0 && <PointGrid points={f.points} />}

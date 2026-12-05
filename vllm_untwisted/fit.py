@@ -152,6 +152,8 @@ class Attempt:
     batched_tokens: int | None = None
     #: With a quant chosen by a rule: which it started (`choose.Variant.key`).
     quant: str | None = None
+    #: The trial configuration it started, while the fit runs: what accepting it keeps.
+    config_id: str | None = None
     #: The last lines its engine wrote, kept as it was stopped: a trial's log goes with it,
     #: and why a start came up short is often only there.
     log: list[str] = field(default_factory=list)
@@ -198,10 +200,21 @@ class SlotResult:
     variants: list[C.Variant] = field(default_factory=list)
     variant_dtypes: list[str] = field(default_factory=list)
     quant: dict | None = None
+    #: Accepted short of the bounds (`accept`): how, and the start it was kept from.
+    degraded: str | None = None
+    accepted: Attempt | None = None
 
     @property
     def measured(self) -> bool:
         return self.interrupted is None
+
+
+class Accepted(Exception):
+    """The fit of this slot was told to stop and keep the best it has found (`accept`)."""
+
+
+#: What a start that was stopped to accept another is called.
+STOPPED = "stopped"
 
 
 def need_tokens(req: Requirements) -> int:
@@ -291,7 +304,8 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                    kv_shape: Callable[[str], tuple[float, float, int] | None] | None = None,
                    confirms: int = CONFIRMS,
                    fetch: Callable[[str, str, Callable[[], None]], Awaitable[str | None]]
-                   | None = None
+                   | None = None,
+                   accept: asyncio.Event | None = None
                    ) -> SlotResult:
     """Fit an intent to one slot (`docs/design.md`, "Bounds and priorities").
 
@@ -367,6 +381,9 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                         origin="derived", derived_by="fit",
                         description=f"a trial of fitting {intent.name!r} to {slot.name}")
         trials.append(cid)
+        attempt.config_id = cid
+        if accept is not None and accept.is_set():
+            raise Accepted
         try:
             engine = manager.reserve(cid, slot=slot.id or None, intent=intent, trial=True)
         except NoRoom as exc:
@@ -378,7 +395,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         attempt.run_id = engine.id
         _publish_attempt(publish, intent, slot, attempt, of)
         try:
-            started = await launch(engine)
+            started = await _unless_accepted(launch(engine), accept, attempt)
             # Read before stopping it, which settles its state as stopped.
             ready = started is not None and started.ok
             record = started.record if started is not None else None
@@ -650,6 +667,9 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         # 4. The allowance, trimmed.
         await _trim(kept, name, config, need)
         return _settled(store, result)
+    except Accepted:
+        # Told to stop here and keep the best start so far, short of the bounds as it is.
+        return _settled(store, _accepted(store, intent, slot, result, req))
     except asyncio.CancelledError:
         # Nothing is kept from a cancelled fit, even a winner found before the trim.
         result.config_id = None
@@ -860,6 +880,67 @@ def _estimate(attempt: Attempt, moe: tuple[int, int],
     return D.from_measurement(shape, placement, link, attempt.decode["warm_ms"], scale)
 
 
+async def _unless_accepted(start: Awaitable, accept: asyncio.Event | None, attempt: Attempt):
+    """A start, unless the fit is told meanwhile to keep what it has: then the start is
+    stopped where it is -- its engine stopped as any cancelled start's is -- and Accepted."""
+    if accept is None:
+        return await start
+    starting = asyncio.ensure_future(start)
+    told = asyncio.ensure_future(accept.wait())
+    try:
+        await asyncio.wait({starting, told}, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        told.cancel()
+    if starting.done():
+        return starting.result()
+    starting.cancel()
+    with contextlib.suppress(asyncio.CancelledError, Exception):
+        await starting
+    attempt.outcome, attempt.detail = STOPPED, "stopped to keep the best found so far"
+    raise Accepted
+
+
+def _accepted(store: Store, intent: Intent, slot: Slot, result: SlotResult,
+              req: Requirements) -> SlotResult:
+    """Keep the start that came closest, at what it held: the longest context any start
+    showed room for -- its KV cache, or what vLLM said it could have held when it refused
+    -- then the least slowdown. Its configuration is kept at that context, and the fit is
+    degraded by what it misses. Nothing is kept if no start got as far as loading."""
+    def held(a: Attempt) -> int | None:
+        if a.config_id is None or a.context is None:
+            return None
+        if a.tokens:
+            return min(a.context, int(a.tokens / max(req.kv_reserve, 1e-9)))
+        return a.could_hold
+    found = [(h, a) for a in result.attempts if (h := held(a))]
+    if not found:
+        result.interrupted = "accepted before any start loaded: nothing to keep"
+        return result
+    context, best = max(found, key=lambda x: (x[0], -(x[1].slowdown or 0.0)))
+    context = context if context >= best.context else context // 1024 * 1024
+    entry = store.get(best.config_id)
+    if entry is None or context <= 0:
+        result.interrupted = "the start to keep is gone: nothing to keep"
+        return result
+    misses = []
+    if context < req.context:
+        misses.append(f"{context:,} tokens of context of the {req.context:,} asked")
+    if best.slowdown is not None and best.slowdown > req.max_slowdown:
+        misses.append(f"decode ~{best.slowdown:.0%} slower than resident, "
+                      f"{req.max_slowdown:.0%} allowed")
+    name = f"{intent.name} @ {slot.name}"
+    config = EngineConfig(name=f"{name} (accepted)", options={**entry.config.options,
+                                                              "max_model_len": context},
+                          env=entry.config.env, launcher=entry.config.launcher)
+    result.config_id = store.add(config, origin="derived", derived_by="fit",
+                                 description=f"fitted to {slot.name}, accepted short of "
+                                             f"{intent.name!r}'s bounds")
+    result.name = name
+    result.accepted = best
+    result.degraded = "; ".join(misses) or "accepted before the fit could confirm it"
+    return result
+
+
 def _settled(store: Store, result: SlotResult) -> SlotResult:
     """Take the trial-only stats setting off the configuration that is kept."""
     if result.config_id is not None:
@@ -910,14 +991,19 @@ def keep(store: Store, intent: Intent, result: SlotResult, *,
             # The name is someone else's configuration: keep both, and say when.
             store.rename(winner, f"{result.name} (fitted "
                          f"{datetime.now(UTC):%Y-%m-%d %H%M})")
-        won = next(a for a in reversed(result.attempts) if a.outcome == FITS)
-        store.describe(winner, f"fitted {intent.name!r} to {slot.name} (tier {TIER}): "
-                               f"{won.detail}")
+        if result.degraded:
+            store.describe(winner, f"fitted {intent.name!r} to {slot.name} (tier {TIER}), "
+                                   f"accepted short: {result.degraded}")
+        else:
+            won = next(a for a in reversed(result.attempts) if a.outcome == FITS)
+            store.describe(winner, f"fitted {intent.name!r} to {slot.name} (tier {TIER}): "
+                                   f"{won.detail}")
     elif old_cid is not None and not any(i.configuration_id == old_cid
                                          for i in store.intents()):
         store.delete(old_cid)
     # The last that held: a trimmed allowance, when one was kept.
-    winning = next((a for a in reversed(result.attempts) if a.outcome == FITS), None)
+    winning = result.accepted or next((a for a in reversed(result.attempts)
+                                        if a.outcome == FITS), None)
     store.put_fit(intent.id, slot.id, result.config_id, TIER, {
         "requirements": intent.requirements.to_doc(),
         "need_tokens": need_tokens(intent.requirements),
@@ -933,6 +1019,8 @@ def keep(store: Store, intent: Intent, result: SlotResult, *,
         "points": result.points,
         "compromises": result.compromises,
         "software": software or {},
+        # Accepted short of the bounds: what it misses (`assess` runs it, degraded).
+        **({"degraded": result.degraded} if result.degraded else {}),
     })
 
 
@@ -997,6 +1085,12 @@ class Assessment:
     #: Why a refit might do better, though it still holds: a bound loosened, a preference
     #: changed. Reported, never acted on.
     improvable: list[str]
+    #: How it falls short, though it still runs: its slot shrank within the intent's
+    #: degraded band, or it was accepted short of the bounds (`accept`).
+    degraded: list[str] = field(default_factory=list)
+    #: Started with `max_model_len: auto`, not the context it was fitted at: its slot
+    #: shrank, and without an expert cache to give up slots, its KV has less room.
+    auto_context: bool = False
 
 
 def _assess_rule(then: Requirements, req: Requirements, kept: dict | None,
@@ -1050,7 +1144,16 @@ def assess(fit, intent: Intent, slot: Slot | None, *, lora_rank=UNKNOWN) -> Asse
     the features -- has to match. Of the intent's modes, only LoRA rank can make it stale
     (`lora_outgrown`). Software is not judged here -- which changes matter is a question
     for the system-knowledge layer, and the fingerprint is kept for it."""
-    stale_, better = [], []
+    stale_, better, degraded = [], [], []
+    auto_context = False
+    req = intent.requirements
+    accepted = fit.doc.get("degraded")
+    if accepted:
+        degraded.append(f"accepted short of its bounds: {accepted}")
+
+    def short(why: str) -> None:
+        # A bound it falls short of: stale -- or, accepted that way, what it is degraded by.
+        (degraded if accepted else stale_).append(why)
     batch = intent.requirements.loras if intent.requirements is not None else 1
     if (outgrown := lora_outgrown(fit.doc, lora_rank, batch)) is not None:
         stale_.append(outgrown)
@@ -1074,13 +1177,22 @@ def assess(fit, intent: Intent, slot: Slot | None, *, lora_rank=UNKNOWN) -> Asse
             better.append(f"the slot's budget grew from {before:.1f} to "
                           f"{slot.vram_gib:.1f} GiB a card")
         elif before != slot.vram_gib:
-            stale_.append(f"the slot's budget shrank from {before:.1f} to "
-                          f"{slot.vram_gib:.1f} GiB a card" if before is not None
-                          else "the slot's budget has changed")
-    req = intent.requirements
+            band = req.degraded if req is not None else 0.0
+            if before is not None and (before - slot.vram_gib) <= band * before + 1e-6:
+                # Within the intent's band: run as kept -- an expert cache gives up slots;
+                # without one the kept context may not fit, and vLLM finds what does.
+                degraded.append(f"the slot's budget shrank from {before:.1f} to "
+                                f"{slot.vram_gib:.1f} GiB a card, within its "
+                                f"{band:.0%} band")
+                kept_ = fit.doc.get("kept") or {}
+                auto_context = "experts" not in (kept_.get("offload_params") or [])
+            else:
+                stale_.append(f"the slot's budget shrank from {before:.1f} to "
+                              f"{slot.vram_gib:.1f} GiB a card" if before is not None
+                              else "the slot's budget has changed")
     if req is None:
         stale_.append("the intent states no requirements now")
-        return Assessment(stale_, better)
+        return Assessment(stale_, better, degraded, auto_context)
     kept = fit.doc.get("kept")
     try:
         then = Requirements.from_doc(fit.doc["requirements"])
@@ -1090,7 +1202,7 @@ def assess(fit, intent: Intent, slot: Slot | None, *, lora_rank=UNKNOWN) -> Asse
         # A fit from before what it kept was recorded: any change of sizing is stale.
         if _sizing(fit.doc.get("requirements")) != req.sizing():
             stale_.append("the intent's requirements have changed")
-        return Assessment(stale_, better)
+        return Assessment(stale_, better, degraded, auto_context)
 
     if req.select is not None and then.select is not None:
         _assess_rule(then, req, kept.get("quant"), stale_, better)
@@ -1102,8 +1214,8 @@ def assess(fit, intent: Intent, slot: Slot | None, *, lora_rank=UNKNOWN) -> Asse
 
     def floor(name: str, now, was, provided, unit: str = "") -> None:
         if provided is not None and now > provided:
-            stale_.append(f"it needs at least {now:,}{unit} {name} now; the fit provides "
-                          f"{provided:,}{unit}")
+            short(f"it needs at least {now:,}{unit} {name} now; the fit provides "
+                  f"{provided:,}{unit}")
         elif now < was:
             better.append(f"{name} needed fell from {was:,}{unit} to {now:,}{unit}")
 
@@ -1113,14 +1225,13 @@ def assess(fit, intent: Intent, slot: Slot | None, *, lora_rank=UNKNOWN) -> Asse
         better.append(f"LoRAs in a batch needed fell from {then.loras} to {req.loras}")
     need = need_tokens(req)
     if kept.get("tokens") is not None and need > kept["tokens"]:
-        stale_.append(f"it needs {need:,} tokens of KV now; the fit measured "
-                      f"{kept['tokens']:,}")
+        short(f"it needs {need:,} tokens of KV now; the fit measured {kept['tokens']:,}")
     elif req.kv_reserve < then.kv_reserve:
         better.append(f"the KV reserve fell from {then.kv_reserve:g} to {req.kv_reserve:g}")
 
     slowdown = kept.get("slowdown")
     if slowdown is not None and slowdown > req.max_slowdown:
-        stale_.append(f"decode was estimated {slowdown:.0%} slower than resident; "
+        short(f"decode was estimated {slowdown:.0%} slower than resident; "
                       f"{req.max_slowdown:.0%} is allowed now")
     elif req.max_slowdown > then.max_slowdown and slowdown is not None:
         better.append(f"the slowdown allowed rose from {then.max_slowdown:.0%} to "
@@ -1146,4 +1257,5 @@ def assess(fit, intent: Intent, slot: Slot | None, *, lora_rank=UNKNOWN) -> Asse
     if req.prefer != then.prefer:
         better.append(f"the priorities changed from {' > '.join(then.prefer) or 'none'} to "
                       f"{' > '.join(req.prefer) or 'none'}")
-    return Assessment(stale_, better if not stale_ else [])
+    return Assessment(stale_, better if not stale_ else [], degraded if not stale_ else [],
+                      auto_context and not stale_)

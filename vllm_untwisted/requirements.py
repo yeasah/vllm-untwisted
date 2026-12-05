@@ -89,6 +89,10 @@ class Requirements:
     #: with `at_least`, `at_most` or `no_worse_than` a member's label. `rank_by` is what
     #: "quality" means in `prefer`. Resolved when fitting (`selection.py`).
     select: dict | None = None
+    #: How much smaller a slot's budget may become -- a share of what its fit was measured
+    #: on -- before the fit is stale rather than degraded: still run, and said to be short
+    #: (`fit.assess`). 0, the default, takes any shrink as stale.
+    degraded: float = 0.0
 
     def to_doc(self) -> dict:
         """As stored and as the API states it: bounds, exclusions, priorities."""
@@ -103,6 +107,7 @@ class Requirements:
                          "vision": self.vision, "max_pixels": self.max_pixels},
             "offload": {"gib": self.offload_gib, "families": list(self.offload)},
             "select": self.select,
+            "degraded": self.degraded,
         }
 
     @classmethod
@@ -128,7 +133,7 @@ class Requirements:
             tools=features.get("tools", False), reasoning=features.get("reasoning", False),
             vision=features.get("vision", False), max_pixels=features.get("max_pixels"),
             offload_gib=offload.get("gib", 0.0), offload=tuple(offload.get("families", ())),
-            select=doc.get("select"))
+            select=doc.get("select"), degraded=float(doc.get("degraded") or 0.0))
 
     def allows(self, what: str, value: str) -> bool:
         return value not in self.exclude.get(what, ())
@@ -140,7 +145,13 @@ class Requirements:
         doc.pop("prefer")
         doc["at_most"].pop("slowdown")
         doc.pop("select")   # judged against the scores a fit kept (`fit.assess`)
+        doc.pop("degraded")  # how a fit is judged, not what it measures
         return doc
+
+
+#: The most a slot may shrink and its fit still run, degraded: past half, it is another
+#: slot, and what was measured on it says little.
+MAX_DEGRADED = 0.5
 
 
 def _exclusions(raw) -> dict[str, tuple[str, ...]]:
@@ -156,6 +167,9 @@ def check(req: Requirements, store, model_id: str | None) -> Requirements:
     if quant is None or quant.kind != "quant" or quant.parent != model_id:
         raise KeyError(f"the base model has no quant {req.quant!r}")
     pattern = quant.doc.get("revisions")
+    if not 0 <= req.degraded <= MAX_DEGRADED:
+        raise ValueError(f"a degraded band is a share of the budget from 0 to "
+                         f"{MAX_DEGRADED:g}, not {req.degraded:g}")
     if req.select is not None:
         _check_select(req)
     elif pattern is not None and not re.fullmatch(pattern, req.revision):

@@ -33,6 +33,8 @@ export const FIT_NOW = "untwisted.fit-now";
 const EDIT_DRAFT = "untwisted.edit";
 
 interface Draft {
+  /** How much a slot may shrink -- a share of its budget -- and its fit run, degraded. */
+  degraded?: number;
   model: string;
   quant: string;
   revision: string;
@@ -101,6 +103,7 @@ export function draftOf(intent: {
       exclude: req.exclude ?? {}, prefer: req.prefer ?? FRESH.bounds.prefer,
     },
     modes: (intent.modes ?? []).map((m) => m.id),
+    degraded: (req as { degraded?: number }).degraded ?? 0,
     // On the last pane, where saving is: an edit seldom starts from the model.
     pane: "explore",
   };
@@ -370,6 +373,7 @@ export function Guide({ edit = false }: { edit?: boolean }) {
       features: { ...wanted, max_pixels: null },
       offload: families.length && offloadTotal > 0 ? { gib: offloadTotal, families }
                                                    : { gib: 0, families: [] },
+      degraded: draft.degraded ?? 0,
     };
   };
   // What the survey measured: the quant choice, and the modes -- whose adapters take VRAM.
@@ -877,6 +881,19 @@ export function Guide({ edit = false }: { edit?: boolean }) {
       {pane("advanced", <>
         <h2>Advanced</h2>
         <p className="quiet">Choices with good defaults, for when they matter.</p>
+        <div className="row">
+          <label>Run degraded if a slot shrinks by up to (%)
+            <input type="number" min={0} max={50} value={Math.round((draft.degraded ?? 0) * 100)}
+                   onChange={(e) => {
+                     const v = Number(e.target.value);
+                     if (Number.isFinite(v) && v >= 0 && v <= 50) update({ degraded: v / 100 });
+                   }} />
+            <span className="hint">
+              0: any shrink makes its fit stale, to refit. Within this, the fit still runs -- an offloaded MoE
+              with fewer experts resident, anything else at the context that still fits -- and says so.
+            </span>
+          </label>
+        </div>
         <div className="row">
           <span className="quiet">Never use KV:</span>
           {KV_DTYPES.map((d) => (

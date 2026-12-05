@@ -135,6 +135,9 @@ class Engine:
     #: Stopped by someone, not by idling or a switch: a request it was serving is told so,
     #: and not retried into starting it again (`Manager.hold`).
     stopped_by_hand: bool = False
+    #: Its fit is degraded by a shrunk slot, without an expert cache to give up: started
+    #: with `max_model_len: auto`, for vLLM to find the context that fits (`fit.assess`).
+    auto_context: bool = False
 
     @property
     def state(self) -> EngineState:
@@ -457,6 +460,14 @@ class Manager:
         engine = Engine(ids.mint(ids.RUN), entry, free[0].slot,
                         self._supervisor(), intent=intent, trial=trial,
                         utilization=utilization, free_before=free_before)
+        if intent is not None and not trial:
+            # What was fitted there, if it runs degraded: at the context vLLM finds room for.
+            from vllm_untwisted import fit
+            found = self.store.get_fit(intent.id, engine.slot.id)
+            if found is not None and found.config_id == entry.id:
+                template = next((s for s in self.slots() if s.id == engine.slot.id), engine.slot)
+                engine.auto_context = fit.assess(found, intent, template,
+                                                 lora_rank=self.lora_rank(intent)).auto_context
         self.engines[engine.id] = engine
         engine.supervisor.subscribe(
             lambda line, eid=engine.id: [sink(eid, line) for sink in self.log_sinks])
@@ -555,6 +566,8 @@ class Manager:
         """Start a reserved engine and record the run, whatever its outcome."""
         try:
             config = self._sized(engine.entry.config, engine.slot, engine.utilization)
+            if engine.auto_context:
+                config = config.with_options(max_model_len="auto")
             if engine.intent is not None:
                 trust = await self._templates(engine, config.launcher)
                 # Inside the engine, the model is called by the engine's id: an internal

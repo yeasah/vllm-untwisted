@@ -101,6 +101,17 @@ describe("intents, deleted", () => {
 });
 
 describe("intents, made elsewhere", () => {
+  it("says a fit that runs short is degraded, and why", async () => {
+    const { FitSummary } = await import("./Intents");
+    serve("/api/intents/int_1/fits", [{ slot: "dual", slot_id: "slot_d", tier: 2, config: "Coder @ dual",
+      config_id: "cfg_1", fitted_at: "", stale: [], improvable: [], need_tokens: null, measured: null,
+      attempts: [], points: [], compromises: [],
+      degraded: ["accepted short of its bounds: 119,808 tokens of context of the 200,000 asked"] }]);
+    render(<FitSummary intent="int_1" />);
+    const shown = await screen.findByText(/dual: degraded/);
+    expect(shown.getAttribute("title")).toContain("119,808 tokens");
+  });
+
   it("says which models want fitting, fits them all, and shows the queue", async () => {
     const one = (id: string, handle: string) => ({
       id, name: handle, handle, configuration_id: null, configuration: null, description: null,

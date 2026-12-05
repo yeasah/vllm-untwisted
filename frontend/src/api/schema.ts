@@ -684,6 +684,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/fit/accept": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Accept Fit
+         * @description Stop fitting the slot in hand and keep the best start so far, short of the
+         *     bounds as it is: a degraded fit, which runs and says what it misses. The fit goes
+         *     on to its next slot.
+         */
+        post: operations["accept_fit_api_fit_accept_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/fit/cancel": {
         parameters: {
             query?: never;
@@ -1633,6 +1655,11 @@ export interface components {
             select?: {
                 [key: string]: unknown;
             } | null;
+            /**
+             * Degraded
+             * @default 0
+             */
+            degraded: number;
         };
         /** RunOut */
         RunOut: {
@@ -3252,6 +3279,28 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     } | null;
+                };
+            };
+        };
+    };
+    accept_fit_api_fit_accept_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
                 };
             };
         };

@@ -519,6 +519,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
     #: Fits waiting for the one running to end, first first (`fit_intent`): in memory, so a
     #: restart forgets them -- "fit all" finds them again.
     app.state.fit_queue = []
+    #: The slot a fit is measuring now, and what tells it to keep the best so far.
+    app.state.fit_accept = None
     app.state.fitting_intent = None
     #: The default model's keeper (`keep_default`): why it is not running, if it is not;
     #: the engine it last started, and when it may try again after a failed one.
@@ -1122,7 +1124,12 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                 except HTTPException:
                     checkpoint = None
                 max_context, moe = _shape_of(checkpoint)
+                # Set by "accept as degraded" (`accept_fit`): this slot keeps the best start
+                # so far, and the fit goes on to the next.
+                accept = asyncio.Event()
+                app.state.fit_accept = (slot.name, accept)
                 result = await fit.fit_slot(
+                    accept=accept,
                     store=app.state.store, manager=app.state.manager, intent=intent,
                     slot=slot, candidates=[] if quants else cands,
                     launcher=app.state.launcher,
@@ -1154,7 +1161,9 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                 if kept is not None:
                     found.append(kept.name)
                 bus.publish("fit.slot", intent=intent.id, name=intent.name,
-                            slot=slot.name, outcome=fit.FITS if kept else "nothing fits",
+                            slot=slot.name, outcome=("degraded" if kept and result.degraded
+                                                     else fit.FITS if kept else "nothing fits"),
+                            degraded=result.degraded,
                             config=kept.name if kept else None,
                             config_id=kept.id if kept else None, overridden_by=overridden,
                             compromises=result.compromises,
@@ -1169,6 +1178,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                         error=exc.detail if isinstance(exc, HTTPException) else str(exc))
             return
         finally:
+            app.state.fit_accept = None
             if cancelled:
                 bus.publish("fit.done", intent=intent.id, name=intent.name, fitted=found,
                             cancelled=True)
@@ -1473,6 +1483,18 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         it so far -- what a page opened part way through starts from."""
         return app.state.fit_log
 
+    @api.post("/fit/accept")
+    def accept_fit() -> dict:
+        """Stop fitting the slot in hand and keep the best start so far, short of the
+        bounds as it is: a degraded fit, which runs and says what it misses. The fit goes
+        on to its next slot."""
+        held = app.state.fit_accept
+        if held is None:
+            raise HTTPException(409, "no fit is measuring a slot now")
+        slot, accept = held
+        accept.set()
+        return {"slot": slot}
+
     @api.post("/fit/cancel")
     async def fit_cancel() -> dict:
         """Stop the fit in progress, and the trial it is running. What it already kept
@@ -1499,6 +1521,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                         "config": config.name if config else None,
                         "config_id": f.config_id, "fitted_at": f.fitted_at,
                         "stale": stale, "improvable": judged.improvable,
+                        "degraded": judged.degraded if f.config_id else [],
+                        "auto_context": judged.auto_context,
                         "need_tokens": f.doc.get("need_tokens"),
                         "measured": f.doc.get("measured"),
                         "kept": f.doc.get("kept"),

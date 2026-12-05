@@ -207,6 +207,7 @@ a.quietlink:hover { color: var(--accent); }
 .fitsummary { display: flex; flex-wrap: wrap; gap: 14px; align-items: baseline; margin-top: 6px; }
 .fitsummary .fitted { color: var(--ok); }
 .fitsummary .stale { color: var(--warn); }
+.fitsummary .degraded { color: var(--warn); font-style: italic; }
 .fitsummary .none { color: var(--muted); }
 details.advanced input:not([type=checkbox]) { width: 130px; }
 .spinner { display: inline-block; width: 10px; height: 10px; margin-right: 6px; vertical-align: -1px;

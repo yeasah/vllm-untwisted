@@ -226,6 +226,8 @@ class RequirementsIn(BaseModel):
     offload: Offload = Field(default_factory=Offload)
     #: A rule choosing the quant, rather than `quant` and `revision` exactly (requirements.py).
     select: dict | None = None
+    #: How much a slot may shrink, as a share of its budget, and its fit run degraded.
+    degraded: float = 0.0
 
 
 class IntentIn(BaseModel):

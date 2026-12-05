@@ -310,6 +310,33 @@ safe" sets it to the safe band. No easier way into caution or danger is offered:
 safe is the person's own call. **Open**: whether the caution band belongs only on WSL, where
 getting it wrong slows rather than fails -- the user will look at a shared non-WSL box first.
 
+### Fits, managed (2026-12-05)
+
+Recorded from the user: fits are expensive, so they are managed rather than redone by hand.
+
+- **Queued.** A fit asked for while another runs waits its turn rather than being refused;
+  asked for again while it waits, it is widened to the new slots, not queued twice. A
+  survey is still refused while a fit runs: it is asked for to be watched. The queue is in
+  memory -- a restart forgets it, and "fit all" finds the work again.
+- **Fit all.** An intent never fitted wants every slot; one whose fits went stale wants
+  those slots -- less the intent being fitted now and what is queued. The Models page tags
+  each, and queues them all with one button. A slot added since an intent was fitted is not
+  counted as missing: "never fitted" is the intent's, not the slot's.
+- **Gone with their slot.** A fit for a deleted slot can never run again; it goes with the
+  slot, and its configuration with it unless linked by hand. A sweep at startup removes
+  those an older store left.
+- **A bigger budget** is a chance to improve, not staleness: what was kept still starts --
+  its share is the card's at launch -- and a refit may find more. A smaller one is stale,
+  unless within the intent's **degraded band** (`degraded`, a share of the budget, 0 by
+  default): then the fit still runs, and says so -- an offloaded MoE as kept, with fewer
+  experts resident; anything else with `max_model_len: auto`, at the context vLLM finds
+  room for.
+- **Accepted short.** While a slot is being fitted, "accept the best so far" stops there and
+  keeps the start that came closest -- the longest context any start held, its KV cache or
+  what vLLM said it could have held, then the least slowdown -- at that context, as a
+  degraded fit saying what it misses. The fit goes on to its next slot. Its shortfall is
+  not staleness; a change to what it is (quant, features, cards) still is.
+
 ### The default model (2026-12-05)
 
 Recorded from the user: one model kept hot. The `default_intent` setting names an intent the
