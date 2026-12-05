@@ -63,40 +63,14 @@ models:
     repo: 'OpenUncensored/Inkling-2-Mini-Uncensored-LoRA'
   - name: 'pi-adapted'
     repo: 'harness-hub/Inkling-2-Mini-pi-adapted'
-    standalone: false
   - name: 'hermes-adapted'
     repo: 'harness-hub/Inkling-2-Mini-hermes-adapted'
-    standalone: false
   - name: 'codex-adapted'
     repo: 'harness-hub/Inkling-2-Mini-codex-adapted'
-    standalone: false
   - name: 'Cyber'
     repo: 'sergiogmn/Inkling-2-Mini-Cyber-LoRA'
   - name: 'Prime'
     repo: 'nokeepai/Inkling-2-Mini-Prime-LoRA'
-  chat_templates:
-  - name: 'pi-adapted'
-    type: 'hf_repo'
-    repo: 'harness-hub/Inkling-2-Mini-pi-adapted'
-    standalone: false
-  - name: 'hermes-adapted'
-    type: 'hf_repo'
-    repo: 'harness-hub/Inkling-2-Mini-hermes-adapted'
-    standalone: false
-  - name: 'codex-adapted'
-    type: 'hf_repo'
-    repo: 'harness-hub/Inkling-2-Mini-codex-adapted'
-    standalone: false
-  modes:
-  - name: 'pi-adapted'
-    lora: 'pi-adapted'
-    chat_template: 'pi-adapted'
-  - name: 'hermes-adapted'
-    lora: 'hermes-adapted'
-    chat_template: 'hermes-adapted'
-  - name: 'codex-adapted'
-    lora: 'codex-adapted'
-    chat_template: 'codex-adapted'
 
 # recipe: attention-backend FLASHMLA_SPARSE
 - model: 'tencent/Hy4-flash'
