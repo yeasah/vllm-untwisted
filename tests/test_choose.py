@@ -305,40 +305,39 @@ def test_what_a_start_held_corrects_every_prediction_of_its_kv_type():
 
 # -- sliding-window layers: KV that stops growing past the window ------------------------
 
-#: Gemma 4 26B as vLLM pages it: 5 full layers and 25 sliding over 1024 tokens, 8 KiB a
-#: layer a token in bf16 (`facts.sliding_shape`), the reach at the most in flight.
-GEMMA = C.Sliding(full_bytes=40960.0, sliding_bytes=204800.0, reach=1023 + 2 * 8192)
+#: Gemma 4 26B as vLLM pages it: 5 full layers at 4 KiB a token each, 25 sliding at 8 KiB
+#: over 1024 tokens (`facts.sliding_shape`), reaching what a 16 GB card's start held.
+GEMMA = C.Sliding(full_bytes=20480.0, sliding_bytes=204800.0, reach=1023 + 2 * 2048 + 128)
 
 
 def test_a_sliding_model_with_an_expert_cache_grows_only_its_full_layers():
-    """Surveyed at 8K with 2.64 GiB of KV planned, as on the real box: at 128K it is the
-    full layers' 120K tokens more and the sliding ones up to their reach -- about 9 GiB,
-    not the 42 GiB of scaling every layer with the context."""
-    base = C.replace(moe(kv=2.64, context=8192, vram=12.0), sliding=GEMMA)
-    linear = C.point(moe(kv=2.64, context=8192, vram=12.0), "auto", 131072, max_slowdown=1.0)
-    assert "42.24 GiB" in linear.why
-    p = C.point(base, "auto", 131072, max_slowdown=1.0)
-    assert p.feasible, p.why
-    assert 8.5 < C.seq_bytes(base, 131072) / C.GiB < 9.5
-    fp8 = C.point(base, "fp8", 131072, max_slowdown=1.0)
-    assert fp8.feasible
+    """Measured on the 5060 Ti: one 8K sequence needs 1.15 GiB of KV. At 128K it is the full
+    layers' 120K tokens more -- about 3.5 GiB, not the 18 of every layer growing (the 42
+    of the survey reported was that at another start's figure)."""
+    assert (20480 * 8192 + 204800 * min(8192, GEMMA.reach)) / C.GiB == pytest.approx(1.15, abs=0.02)
+    base = C.replace(moe(kv=1.15, context=8192, vram=12.0), sliding=GEMMA)
+    linear = C.point(moe(kv=1.15, context=8192, vram=12.0), "auto", 131072, max_slowdown=1.0)
+    assert "18.40 GiB" in linear.why
+    assert C.seq_bytes(base, 131072) / C.GiB == pytest.approx(1.15 + 20480 * 122880 / C.GiB, abs=0.01)
+    assert C.point(base, "auto", 131072, max_slowdown=1.0).feasible
+    assert C.point(base, "fp8", 131072, max_slowdown=1.0).feasible
 
 
 def test_a_sliding_model_without_one_holds_longer_contexts_than_its_tokens_say():
     """vLLM's token count is sequences times the context it was measured at: four
     sequences of 8K. One of 64K costs far less than four of 8K's tokens scaled up would."""
-    per = 40960 * 8192 + 204800 * 8192              # a sequence at 8K, inside the reach
+    per = 20480 * 8192 + 204800 * GEMMA.reach      # a sequence at 8K, the sliding at reach
     base = C.Base("auto", 8192, 1.0, 4 * 8192, token_bytes=per / 8192, sliding=GEMMA)
     linear = C.point(C.Base("auto", 8192, 1.0, 4 * 8192, token_bytes=per / 8192), "auto",
                      65536, max_slowdown=1.0)
     assert not linear.feasible
     p = C.point(base, "auto", 65536, max_slowdown=1.0)
     assert p.feasible and p.kv_tokens >= 65536, p
-    # The longest it offers is where one sequence no longer fits, bisected: the 7.5 GiB
-    # pool, less the sliding layers at their reach, at 40 KB a token -- about 109K, where
-    # every layer growing would have said 32K.
+    # The longest it offers is where one sequence no longer fits, bisected: the pool of
+    # four, less the sliding layers' one, at 20 KB a token for the rest.
     pts = C.predict(base, floor=8192, max_context=262144, max_slowdown=1.0,
                     dtypes=("auto",), prefer_context=True)
     longest = max(p.context for p in pts if p.feasible)
-    assert 105_000 < longest < 112_000
-    assert not C.point(base, "auto", longest + 4096, max_slowdown=1.0).feasible
+    expect = 8192 + 3 * per / 20480
+    assert expect - 1024 < longest <= expect           # bisected, then a whole KiB
+    assert not C.point(base, "auto", longest + 1024, max_slowdown=1.0).feasible

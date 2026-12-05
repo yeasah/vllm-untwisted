@@ -35,14 +35,16 @@ def test_layer_kinds_from_each_way_configs_say_it():
     assert facts.layer_kinds(synthetic(GEMMA)) == {"full": 5, "sliding": 25, "linear": 0}
 
 
-def test_kv_counts_full_layers_per_token_and_sliding_only_to_their_window():
+def test_kv_counts_full_layers_per_token_and_sliding_only_to_their_reach():
     llama = synthetic(LLAMA)
     assert facts.kv_bytes(llama, 1000) == 16 * 2 * 8 * 64 * 2 * 1000
     assert facts.kv_bytes(llama, 1000, "fp8") == facts.kv_bytes(llama, 1000) / 2
     gemma = synthetic(GEMMA)
     full = 5 * 2 * 2 * 512 * 2          # full layers, their own heads and width
-    sliding = 25 * 2 * 8 * 256 * 2      # sliding layers, up to the window
-    assert facts.kv_bytes(gemma, 100_000) == full * 100_000 + sliding * 1024
+    sliding = 25 * 2 * 8 * 256 * 2      # sliding layers, the window and what is in flight
+    reach = 1023 + facts.SLIDING_IN_FLIGHT
+    assert facts.kv_bytes(gemma, 100_000) == full * 100_000 + sliding * reach
+    assert facts.kv_bytes(gemma, 2048) == (full + sliding) * 2048
     # Linear-attention layers cost nothing per token.
     assert facts.kv_bytes(synthetic(QWEN_HYBRID), 10) == 16 * 2 * 4 * 256 * 2 * 10
 
@@ -151,14 +153,14 @@ async def test_facts_from_an_older_probe_are_stale(store, probes):
 
 def test_sliding_layers_are_paged_as_vllm_pads_them():
     """Gemma 4 26B: 5 full layers of 2 heads of 512, 25 sliding of 8 heads of 256 over 1024
-    tokens -- every layer at the larger page. 8 full and 9 sliding are paged as 9 and 9."""
+    tokens, each at its own page. 8 full and 9 sliding are paged as 9 and 9."""
     gemma = {"config": {"text_config": {
         "num_hidden_layers": 30, "num_key_value_heads": 8, "head_dim": 256,
         "num_global_key_value_heads": 2, "global_head_dim": 512, "sliding_window": 1024,
         "layer_types": ["sliding_attention"] * 5 + ["full_attention"]
                        + (["sliding_attention"] * 5 + ["full_attention"]) * 4}}}
-    assert facts.sliding_shape(gemma) == (5 * 8192, 25 * 8192, 1024)
-    assert facts.sliding_shape(gemma, "fp8") == (5 * 4096, 25 * 4096, 1024)
+    assert facts.sliding_shape(gemma) == (5 * 4096, 25 * 8192, 1024)
+    assert facts.sliding_shape(gemma, "fp8") == (5 * 2048, 25 * 4096, 1024)
     odd = {"config": {"num_hidden_layers": 17, "num_key_value_heads": 4, "head_dim": 128,
                       "sliding_window": 4096,
                       "layer_types": ["full_attention"] * 8 + ["sliding_attention"] * 9}}

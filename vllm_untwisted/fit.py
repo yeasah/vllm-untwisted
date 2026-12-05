@@ -319,6 +319,11 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
     happens."""
     req = intent.requirements
     result = SlotResult(slot)
+    # The tokens a step schedules by vLLM's default for the slot's card, where neither the
+    # configuration nor the engine says: what a sliding layer holds past its window.
+    cards = [g for g in getattr(manager, "gpus", ()) if g.index in slot.gpus]
+    batched = default_batched_tokens(min((g.total_gib for g in cards), default=0.0),
+                                     cards[0].name if cards else "")
     trials: list[str] = []
     unfetchable: dict[str, str] = {}
     rep_key = quants[0].variant.key if quants else None
@@ -401,6 +406,8 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         if facts.get("estimated_max_model_len"):
             attempt.could_hold = int(facts["estimated_max_model_len"])
         launched = engine.launched
+        if launched is not None and launched.option("max_num_batched_tokens"):
+            attempt.batched_tokens = int(launched.option("max_num_batched_tokens"))
         if launched is not None and launched.option("enable_lora"):
             attempt.lora_rank = int(launched.option("max_lora_rank"))
             attempt.max_loras = int(launched.option("max_loras") or 1)
@@ -409,7 +416,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         attempt.experts = {k: facts[k] for k in EXPERT_FACTS if k in facts} or None
         if facts.get("available_kv_cache_gib"):
             attempt.kv_gib = float(facts["available_kv_cache_gib"])
-        if facts.get("max_num_batched_tokens"):
+        if facts.get("max_num_batched_tokens"):         # what the engine settled on
             attempt.batched_tokens = int(facts["max_num_batched_tokens"])
         return cid
 
@@ -534,7 +541,8 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
 
         grid = _base(attempt, est, moe, link, req, quant=rep_key,
                      floor=kv_bytes(attempt.kv_cache_dtype) if kv_bytes else None,
-                     sliding_shape=kv_shape(attempt.kv_cache_dtype) if kv_shape else None)
+                     sliding_shape=kv_shape(attempt.kv_cache_dtype) if kv_shape else None,
+                     batched=batched)
         # Short at the floor is short for the quant measured; another's weights may leave
         # room. Refused is refused for every quant.
         refused = [d for d, a in failed.items() if a.outcome == FAILED]
@@ -706,14 +714,26 @@ def _replace(points: list[C.Point], point: C.Point) -> list[C.Point]:
     return found if any(p.key == point.key for p in points) else [*found, point]
 
 
-#: Tokens a step schedules, where the engine did not say: vLLM's largest default -- the
-#: more a sliding layer is taken to hold, the more its KV is taken to grow.
-DEFAULT_BATCHED_TOKENS = 8192
+def default_batched_tokens(card_gib: float, name: str = "") -> int:
+    """The tokens a step schedules where nothing set it: vLLM's API-server default for the
+    card (`EngineArgs._set_default_max_num_seqs_and_batched_tokens_args`) -- 2048 below
+    70 GiB, as on a 16 GB card, where a Gemma 4 start held its sliding layers to 5.2K tokens
+    (2026-12-04), and more on the largest."""
+    if card_gib >= 160:
+        return 16384
+    if card_gib >= 70 and "a100" not in name.lower():
+        return 8192
+    return 2048
+
+
+#: Past its window and the steps in flight, the block a sliding window may start inside.
+SLIDING_BLOCK_SLACK = 128
 
 
 def _base(attempt: Attempt, est: D.Estimate | None, moe, link, req: Requirements,
           quant: str | None = None, floor: float | None = None,
-          sliding_shape: tuple[float, float, int] | None = None) -> C.Base:
+          sliding_shape: tuple[float, float, int] | None = None,
+          batched: int = 2048) -> C.Base:
     tokens = attempt.tokens or need_tokens(req)
     token_bytes = (attempt.kv_gib * GiB / attempt.tokens
                    if attempt.kv_gib and attempt.tokens else None)
@@ -734,10 +754,10 @@ def _base(attempt: Attempt, est: D.Estimate | None, moe, link, req: Requirements
     sliding = None
     if sliding_shape is not None:
         full, slid, window = sliding_shape
-        batched = attempt.batched_tokens or DEFAULT_BATCHED_TOKENS
+        batched = attempt.batched_tokens or batched
         # The window and what is in flight: two steps' worth, as vLLM reserves with async
-        # scheduling -- which it does not say it has on.
-        sliding = C.Sliding(full, slid, window - 1 + 2 * batched)
+        # scheduling -- which it does not say it has on, and had on the measured start.
+        sliding = C.Sliding(full, slid, window - 1 + 2 * batched + SLIDING_BLOCK_SLACK)
     return C.Base(attempt.kv_cache_dtype, req.context, req.kv_reserve, tokens, experts,
                   token_bytes, floor or None, quant, sliding)
 

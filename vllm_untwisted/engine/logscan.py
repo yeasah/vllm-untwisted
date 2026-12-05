@@ -75,8 +75,8 @@ FACTS: tuple[Pattern, ...] = (
     _p("kv_cache_size_tokens", r"GPU KV cache size:\s*([\d,]+)\s*tokens"),
     # What a sliding-window layer holds beyond its window: the tokens in flight
     # (`SlidingWindowSpec.max_admission_blocks_per_request`). vLLM's own text
-    # (`config/scheduler.py`), but in none of the captures here: the fitter assumes the
-    # most without it (`fit.DEFAULT_BATCHED_TOKENS`).
+    # (`config/scheduler.py`), but in none of the captures here: the fitter takes vLLM's
+    # default for the card without it (`fit.default_batched_tokens`).
     _p("max_num_batched_tokens", r"Chunked prefill is enabled with max_num_batched_tokens=(\d+)",
        LIKELY),
     # Lazy, not [^\d]*: the label and value are separated by the request size --

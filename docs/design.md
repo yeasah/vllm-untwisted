@@ -316,10 +316,16 @@ whole sequence -- its window, and the tokens in flight with it -- and scaling th
 every layer grew counted 25 of Gemma's 30 layers 16 times over. A base now knows how its model
 grows (`choose.Sliding`, from `facts.sliding_shape`): what it measured a sequence at, plus the
 full-attention layers' tokens past it, plus the sliding layers' only up to their reach. Both at
-vLLM's page, which pads every layer to the largest and the layers to uniform groups. The reach
-is the window and twice the tokens a step schedules -- vLLM reserves two steps with async
+vLLM's page, which pads every layer to the largest and the layers to uniform groups. Each kind at its
+own page: vLLM evens out page sizes with larger blocks for the smaller kind, not padding. The
+reach is the window and twice the tokens a step schedules -- vLLM reserves two steps with async
 scheduling, and says neither whether it has it on nor (in any capture here) the step size, so
-the most it defaults to is assumed, which only overstates. Without an expert cache, vLLM's
+its default for the card is taken (2048 on a 16 GB card). The estimate counts the same reach
+(`facts.SLIDING_IN_FLIGHT`): the window alone let every Gemma expert stay in VRAM that then had
+no room for its KV. Checked on the 5060 Ti, 4.10bpw with its experts cached: one 8K sequence
+needs 1.15 GiB (vLLM's refusal and the plugin's plan agree; the estimate now says 1.16), and
+the survey's 3.49 GiB at 128K was what the plugin planned when started there, with the 59% of
+experts in VRAM it predicted. Without an expert cache, vLLM's
 token count is sequences at the measured context times it, and a prediction at another context
 says it the same way, so every comparison with context times the reserve still holds.
 

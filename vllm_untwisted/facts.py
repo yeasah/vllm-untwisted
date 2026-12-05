@@ -79,12 +79,20 @@ def layer_kinds(facts: dict) -> dict[str, int]:
     return {"full": n, "sliding": 0, "linear": 0}
 
 
+#: Tokens a sliding-window layer holds past its window: two steps in flight at vLLM's
+#: default for a card under 70 GiB, and a block (`fit.default_batched_tokens`). Gemma 4 26B
+#: held 5.2K tokens a sliding layer at 8K on a 16 GB card, where the window alone said 1K
+#: and the estimate let every expert stay in VRAM that then had no room for KV.
+SLIDING_IN_FLIGHT = 2 * 2048 + 128
+
+
 def kv_bytes(facts: dict, context: int, dtype: str = "auto") -> float:
     """Estimated KV bytes for one sequence of `context` tokens.
 
     Full-attention layers cost per token at their own head width (Gemma 4 gives them their
     own KV heads and head dimension); sliding-window layers cost only up to their window;
-    linear-attention layers carry constant state and cost nothing per token. An estimate:
+    linear-attention layers carry constant state and cost nothing per token. Sliding
+    layers hold the tokens in flight too (`SLIDING_IN_FLIGHT`). An estimate:
     vLLM's paging, its block sizes and models that share K and V all move the real figure,
     which tier 2 reads from the engine.
     """
@@ -97,7 +105,8 @@ def kv_bytes(facts: dict, context: int, dtype: str = "auto") -> float:
     full_kv = int(c.get("num_global_key_value_heads") or kv_heads)
     full = kinds["full"] * 2 * full_kv * full_head * per * context
     window = int(c.get("sliding_window") or context)
-    sliding = kinds["sliding"] * 2 * kv_heads * head * per * min(context, window)
+    reach = window - 1 + SLIDING_IN_FLIGHT if c.get("sliding_window") else context
+    sliding = kinds["sliding"] * 2 * kv_heads * head * per * min(context, reach)
     return full + sliding
 
 
@@ -106,10 +115,11 @@ def sliding_shape(facts: dict, dtype: str = "auto") -> tuple[float, float, int] 
     of its full-attention layers, of its sliding ones, and the window -- or None without
     sliding layers, whose KV grows with every token.
 
-    Not `kv_bytes`, the attention's own: vLLM pads every layer's page to the largest of
-    them (Gemma 4's full layers, 2 heads of 512, take the page of its sliding ones, 8 of
-    256), and the layers to uniform groups -- the smaller kind's count where it divides the
-    larger, else the larger's (8 full and 9 sliding are paged as 9 and 9)."""
+    Each kind at its own bytes a token -- vLLM evens out page sizes by giving the smaller
+    kind a larger block, not by padding it (Gemma 4's 5 full layers, 2 heads of 512, in
+    128-token blocks beside its sliding ones' 64; measured 2026-12-04) -- but the layers
+    padded to uniform groups: the smaller kind's count where it divides the larger, else
+    the larger's (8 full and 9 sliding are paged as 9 and 9)."""
     kinds = layer_kinds(facts)
     if not kinds["sliding"]:
         return None
@@ -119,7 +129,6 @@ def sliding_shape(facts: dict, dtype: str = "auto") -> tuple[float, float, int] 
     kv_heads = int(c.get("num_key_value_heads") or c.get("num_attention_heads") or 0)
     full_head = int(c.get("global_head_dim") or head)
     full_kv = int(c.get("num_global_key_value_heads") or kv_heads)
-    page = 2 * max(kv_heads * head, full_kv * full_head) * per
     full, sliding = kinds["full"], kinds["sliding"]
     small, big = min(full, sliding), max(full, sliding)
     size = small if small and big % small == 0 else big
@@ -127,7 +136,8 @@ def sliding_shape(facts: dict, dtype: str = "auto") -> tuple[float, float, int] 
     def padded(n: int) -> int:
         return -(-n // size) * size if n else 0
     window = int(c.get("sliding_window") or 0)
-    return padded(full) * page, padded(sliding) * page, window
+    return (padded(full) * 2 * full_kv * full_head * per,
+            padded(sliding) * 2 * kv_heads * head * per, window)
 
 
 def weight_bytes(facts: dict, *, vision: bool = True, mtp: bool = False,
