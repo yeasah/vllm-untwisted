@@ -310,6 +310,19 @@ safe" sets it to the safe band. No easier way into caution or danger is offered:
 safe is the person's own call. **Open**: whether the caution band belongs only on WSL, where
 getting it wrong slows rather than fails -- the user will look at a shared non-WSL box first.
 
+**Sliding-window layers do not grow with context** (2026-12-04, from a survey of Gemma 4 26B
+that predicted 42 GiB of KV at 128K). A survey measures at 8K, where a sliding layer holds the
+whole sequence -- its window, and the tokens in flight with it -- and scaling that start as if
+every layer grew counted 25 of Gemma's 30 layers 16 times over. A base now knows how its model
+grows (`choose.Sliding`, from `facts.sliding_shape`): what it measured a sequence at, plus the
+full-attention layers' tokens past it, plus the sliding layers' only up to their reach. Both at
+vLLM's page, which pads every layer to the largest and the layers to uniform groups. The reach
+is the window and twice the tokens a step schedules -- vLLM reserves two steps with async
+scheduling, and says neither whether it has it on nor (in any capture here) the step size, so
+the most it defaults to is assumed, which only overstates. Without an expert cache, vLLM's
+token count is sequences at the measured context times it, and a prediction at another context
+says it the same way, so every comparison with context times the reserve still holds.
+
 **Any one of its cards** (recorded 2026-12-04, from the user). A slot over several cards is
 all of them by default -- one engine across them, tensor parallel. Marked `any_of`, an engine
 takes any one: placement offers the slot on each card (`placement.instances`), each keeping the

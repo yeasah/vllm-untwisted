@@ -147,3 +147,20 @@ async def test_facts_from_an_older_probe_are_stale(store, probes):
     store.put_model_facts("org/m", "r", old, "p1")
     await facts.gather(store, "org/m", "r", ("vllm",), plugin="p1")
     assert len(probes) == 1
+
+
+def test_sliding_layers_are_paged_as_vllm_pads_them():
+    """Gemma 4 26B: 5 full layers of 2 heads of 512, 25 sliding of 8 heads of 256 over 1024
+    tokens -- every layer at the larger page. 8 full and 9 sliding are paged as 9 and 9."""
+    gemma = {"config": {"text_config": {
+        "num_hidden_layers": 30, "num_key_value_heads": 8, "head_dim": 256,
+        "num_global_key_value_heads": 2, "global_head_dim": 512, "sliding_window": 1024,
+        "layer_types": ["sliding_attention"] * 5 + ["full_attention"]
+                       + (["sliding_attention"] * 5 + ["full_attention"]) * 4}}}
+    assert facts.sliding_shape(gemma) == (5 * 8192, 25 * 8192, 1024)
+    assert facts.sliding_shape(gemma, "fp8") == (5 * 4096, 25 * 4096, 1024)
+    odd = {"config": {"num_hidden_layers": 17, "num_key_value_heads": 4, "head_dim": 128,
+                      "sliding_window": 4096,
+                      "layer_types": ["full_attention"] * 8 + ["sliding_attention"] * 9}}
+    assert facts.sliding_shape(odd) == (9 * 2048, 9 * 2048, 4096)
+    assert facts.sliding_shape({"config": {"num_hidden_layers": 4}}) is None

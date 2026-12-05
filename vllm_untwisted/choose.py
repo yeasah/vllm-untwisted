@@ -121,6 +121,52 @@ class Base:
     token_bytes_min: float | None = None
     #: The quant it measured, with a quant chosen by a rule.
     quant: str | None = None
+    #: With sliding-window layers, how its KV grows: not with every token (`Sliding`).
+    sliding: Sliding | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Sliding:
+    """A model whose sliding-window layers hold only their reach of a sequence: past it,
+    only the full-attention layers' KV grows. Gemma 4 26B has 25 of its 30 layers sliding
+    over 1024 tokens; scaled as if every layer grew, its survey at 8K predicted 42 GiB of KV
+    at 128K where the full layers add about 5 (2026-12-04)."""
+    #: Bytes a token, in the base's KV dtype, as vLLM pages them (`facts.sliding_shape`).
+    full_bytes: float
+    sliding_bytes: float
+    #: Tokens a sliding layer holds at most: its window, and the tokens in flight.
+    reach: int
+
+
+def seq_bytes(base: Base, context: int) -> float | None:
+    """KV bytes one sequence of `context` takes, in the base's dtype: what the base measured
+    a sequence at its own context, and the difference -- the full-attention layers' tokens,
+    and the sliding layers' up to their reach. None without a sliding shape or a measure."""
+    s = base.sliding
+    if s is None:
+        return None
+    if base.experts is not None:
+        at = base.experts.kv_gib * GiB / base.kv_reserve
+    elif base.token_bytes:
+        # vLLM's token count is sequences at the base's context times that context.
+        at = base.token_bytes * base.context
+    else:
+        return None
+    b = base.context
+    grown = (s.full_bytes * (context - b)
+             + s.sliding_bytes * (min(context, s.reach) - min(b, s.reach)))
+    return max(at + grown, s.full_bytes * context, 1.0)
+
+
+def _held(base: Base, ratio: float, context: int) -> int:
+    """KV tokens a sliding model's cache holds at `context`, as vLLM counts them: sequences
+    that fit, times the context."""
+    pool = base.token_bytes * base.tokens
+    return int(pool / (ratio * seq_bytes(base, context)) * context)
+
+
+def _sliding(base: Base) -> bool:
+    return base.sliding is not None and seq_bytes(base, base.context) is not None
 
 
 @dataclass(frozen=True, slots=True)
@@ -192,6 +238,22 @@ def across(base: Base, variants: Sequence[Variant] | None, fn) -> list[Point]:
     return out
 
 
+def _longest(base: Base, ratio: float, limit: int) -> int:
+    """The longest context a sliding model's cache holds at the base's reserve, up to
+    `limit`: a sequence only grows with context, so the sequences that fit only fall, and
+    bisecting finds where they fall below the reserve."""
+    if _held(base, ratio, limit) >= limit * base.kv_reserve:
+        return limit
+    lo, hi = 0, limit
+    while hi - lo > 256:
+        mid = (lo + hi) // 2
+        if _held(base, ratio, mid) >= mid * base.kv_reserve:
+            lo = mid
+        else:
+            hi = mid
+    return lo
+
+
 def contexts(floor: int, cap: int) -> list[int]:
     """The floor, then steps up to `cap` -- which is included, rounded down to a KiB."""
     out = [floor]
@@ -212,15 +274,19 @@ def point(base: Base, dtype: str, context: int, *, max_slowdown: float,
     reserve = base.kv_reserve if reserve is None else reserve
     ratio = F.KV_DTYPE_BYTES[dtype] / F.KV_DTYPE_BYTES[base.kv_cache_dtype]
     if base.experts is None:
-        capacity = int(base.tokens / ratio)
+        capacity = (_held(base, ratio, context) if _sliding(base)
+                    else int(base.tokens / ratio))
         need = math.ceil(context * reserve)
         ok = need <= capacity
         return Point(dtype, context, ok,
                      None if ok else f"{capacity:,} tokens of KV, {need:,} needed",
                      kv_tokens=capacity)
     e = base.experts
-    per_token = e.kv_gib / (base.context * base.kv_reserve)    # GiB, in the base dtype
-    kv = per_token * ratio * context * reserve
+    if _sliding(base):
+        kv = seq_bytes(base, context) / GiB * ratio * reserve
+    else:
+        per_token = e.kv_gib / (base.context * base.kv_reserve)    # GiB, in the base dtype
+        kv = per_token * ratio * context * reserve
     freed = e.kv_gib - kv
     if e.placement.vram + freed <= 0:
         return Point(dtype, context, False,
@@ -248,7 +314,8 @@ def predict(base: Base, *, floor: int, max_context: int | None, max_slowdown: fl
     for dtype in dtypes:
         if base.experts is None:
             ratio = F.KV_DTYPE_BYTES[dtype] / F.KV_DTYPE_BYTES[base.kv_cache_dtype]
-            cap = min(int(base.tokens / ratio / base.kv_reserve), limit)
+            cap = (_longest(base, ratio, limit) if _sliding(base)
+                   else min(int(base.tokens / ratio / base.kv_reserve), limit))
         else:
             cap = limit
         steps = contexts(floor, cap) if prefer_context and cap > floor else [floor]
@@ -319,7 +386,7 @@ def _at_reserve(base: Base, reserve: float) -> Base:
     if base.experts is None:
         return replace(base, kv_reserve=reserve)
     e = base.experts
-    kv = e.kv_gib * reserve / base.kv_reserve
+    kv = e.kv_gib * reserve / base.kv_reserve    # a sequence's KV, as many more or fewer
     placement = D.moved(e.placement, e.kv_gib - kv, e.rows_gib)
     est = D.predict(e.estimate, e.shape, placement, e.link, e.scale)
     return replace(base, kv_reserve=reserve,

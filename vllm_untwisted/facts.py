@@ -101,6 +101,35 @@ def kv_bytes(facts: dict, context: int, dtype: str = "auto") -> float:
     return full + sliding
 
 
+def sliding_shape(facts: dict, dtype: str = "auto") -> tuple[float, float, int] | None:
+    """How a model with sliding-window layers grows its KV, as vLLM pages it: bytes a token
+    of its full-attention layers, of its sliding ones, and the window -- or None without
+    sliding layers, whose KV grows with every token.
+
+    Not `kv_bytes`, the attention's own: vLLM pads every layer's page to the largest of
+    them (Gemma 4's full layers, 2 heads of 512, take the page of its sliding ones, 8 of
+    256), and the layers to uniform groups -- the smaller kind's count where it divides the
+    larger, else the larger's (8 full and 9 sliding are paged as 9 and 9)."""
+    kinds = layer_kinds(facts)
+    if not kinds["sliding"]:
+        return None
+    c = text_config(facts)
+    per = KV_DTYPE_BYTES.get(dtype, 2.0)
+    head = int(c.get("head_dim") or (c.get("hidden_size", 0) // max(c.get("num_attention_heads", 1), 1)))
+    kv_heads = int(c.get("num_key_value_heads") or c.get("num_attention_heads") or 0)
+    full_head = int(c.get("global_head_dim") or head)
+    full_kv = int(c.get("num_global_key_value_heads") or kv_heads)
+    page = 2 * max(kv_heads * head, full_kv * full_head) * per
+    full, sliding = kinds["full"], kinds["sliding"]
+    small, big = min(full, sliding), max(full, sliding)
+    size = small if small and big % small == 0 else big
+
+    def padded(n: int) -> int:
+        return -(-n // size) * size if n else 0
+    window = int(c.get("sliding_window") or 0)
+    return padded(full) * page, padded(sliding) * page, window
+
+
 def weight_bytes(facts: dict, *, vision: bool = True, mtp: bool = False,
                  embedding: bool = True) -> int:
     """Bytes of weights an engine loads into VRAM: all of them, less the vision tower when

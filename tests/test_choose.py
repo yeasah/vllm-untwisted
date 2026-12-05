@@ -301,3 +301,44 @@ def test_what_a_start_held_corrects_every_prediction_of_its_kv_type():
     assert C.best(pts, ["context", "kv_precision"]).key == ("q@3.5", "nvfp4", 61440)
     # Another KV type's predictions are its own.
     assert {p.kv_tokens for p in pts if p.kv_cache_dtype == "auto"} == {26553}
+
+
+# -- sliding-window layers: KV that stops growing past the window ------------------------
+
+#: Gemma 4 26B as vLLM pages it: 5 full layers and 25 sliding over 1024 tokens, 8 KiB a
+#: layer a token in bf16 (`facts.sliding_shape`), the reach at the most in flight.
+GEMMA = C.Sliding(full_bytes=40960.0, sliding_bytes=204800.0, reach=1023 + 2 * 8192)
+
+
+def test_a_sliding_model_with_an_expert_cache_grows_only_its_full_layers():
+    """Surveyed at 8K with 2.64 GiB of KV planned, as on the real box: at 128K it is the
+    full layers' 120K tokens more and the sliding ones up to their reach -- about 9 GiB,
+    not the 42 GiB of scaling every layer with the context."""
+    base = C.replace(moe(kv=2.64, context=8192, vram=12.0), sliding=GEMMA)
+    linear = C.point(moe(kv=2.64, context=8192, vram=12.0), "auto", 131072, max_slowdown=1.0)
+    assert "42.24 GiB" in linear.why
+    p = C.point(base, "auto", 131072, max_slowdown=1.0)
+    assert p.feasible, p.why
+    assert 8.5 < C.seq_bytes(base, 131072) / C.GiB < 9.5
+    fp8 = C.point(base, "fp8", 131072, max_slowdown=1.0)
+    assert fp8.feasible
+
+
+def test_a_sliding_model_without_one_holds_longer_contexts_than_its_tokens_say():
+    """vLLM's token count is sequences times the context it was measured at: four
+    sequences of 8K. One of 64K costs far less than four of 8K's tokens scaled up would."""
+    per = 40960 * 8192 + 204800 * 8192              # a sequence at 8K, inside the reach
+    base = C.Base("auto", 8192, 1.0, 4 * 8192, token_bytes=per / 8192, sliding=GEMMA)
+    linear = C.point(C.Base("auto", 8192, 1.0, 4 * 8192, token_bytes=per / 8192), "auto",
+                     65536, max_slowdown=1.0)
+    assert not linear.feasible
+    p = C.point(base, "auto", 65536, max_slowdown=1.0)
+    assert p.feasible and p.kv_tokens >= 65536, p
+    # The longest it offers is where one sequence no longer fits, bisected: the 7.5 GiB
+    # pool, less the sliding layers at their reach, at 40 KB a token -- about 109K, where
+    # every layer growing would have said 32K.
+    pts = C.predict(base, floor=8192, max_context=262144, max_slowdown=1.0,
+                    dtypes=("auto",), prefer_context=True)
+    longest = max(p.context for p in pts if p.feasible)
+    assert 105_000 < longest < 112_000
+    assert not C.point(base, "auto", longest + 4096, max_slowdown=1.0).feasible

@@ -898,7 +898,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
                     stop=lambda engine_id: stop_engines(app, engine_id),
                     publish=bus.publish, limit=body.limit, moe=moe,
                     max_context=max_context, survey=body.survey, quants=quants,
-                    kv_bytes=_kv_bytes(checkpoint), fetch=_fetch_weights,
+                    kv_bytes=_kv_bytes(checkpoint), kv_shape=_kv_shape(checkpoint), fetch=_fetch_weights,
                     confirms=fit.CONFIRMS if body.confirms is None else body.confirms,
                     bandwidth=lambda slot=slot, repo=quant.doc["repo"], revision=revision:
                         fit.box_link(store, (slot.gpus or (0,))[0],
@@ -957,6 +957,13 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
             c = quants[0].choice
             return store.get_entry(c["quant_id"]), c["revision"]
         return store.get_entry(intent.requirements.quant), intent.requirements.revision
+
+    def _kv_shape(checkpoint):
+        """How a checkpoint with sliding-window layers grows its KV, by dtype -- None
+        without headers; the function says None without sliding layers."""
+        if not checkpoint:
+            return None
+        return lambda dtype: facts.sliding_shape(checkpoint, dtype)
 
     def _kv_bytes(checkpoint):
         """The headers' KV bytes a token, by dtype -- None without headers."""
@@ -1056,7 +1063,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None) -> Fa
                 launch=lambda engine: launch(app, engine),
                 stop=lambda engine_id: stop_engines(app, engine_id),
                 publish=bus.publish, moe=moe, survey=True, quants=quants,
-                kv_bytes=_kv_bytes(checkpoint), fetch=_fetch_weights,
+                kv_bytes=_kv_bytes(checkpoint), kv_shape=_kv_shape(checkpoint), fetch=_fetch_weights,
                 max_context=max_context,
                 bandwidth=lambda: fit.box_link(
                     store, (slot.gpus or (0,))[0], snapshot(quant.doc["repo"], revision),

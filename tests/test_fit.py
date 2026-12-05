@@ -1327,3 +1327,17 @@ async def test_a_slot_of_any_one_card_is_fitted_once_and_runs_on_either(box):
     second = m.reserve_intent(intent)
     assert sorted([first.slot.gpus, second.slot.gpus]) == [(0,), (1,)]
     assert (await c.get("/api/intents/Coder/fits")).json()[0]["stale"] == []
+
+
+def test_a_base_knows_its_sliding_layers_and_their_reach():
+    """The engine's tokens in flight where it said them, else the most vLLM defaults to,
+    twice over for async scheduling -- the more a sliding layer holds, the more it grows."""
+    from vllm_untwisted.fit import DEFAULT_BATCHED_TOKENS, Attempt, _base
+    attempt = Attempt(1, "auto", 0.0, kv_gib=2.0, tokens=4 * 8192)
+    req = Requirements(quant="EXL3", revision="4.0bpw", context=8192)
+    base = _base(attempt, None, None, None, req, sliding_shape=(40960.0, 204800.0, 1024))
+    assert base.sliding.reach == 1023 + 2 * DEFAULT_BATCHED_TOKENS
+    attempt.batched_tokens = 2048
+    assert _base(attempt, None, None, None, req,
+                 sliding_shape=(40960.0, 204800.0, 1024)).sliding.reach == 1023 + 4096
+    assert _base(attempt, None, None, None, req).sliding is None
