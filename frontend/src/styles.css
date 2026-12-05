@@ -174,7 +174,10 @@ table.params th { text-align: left; font-weight: 400; color: var(--muted); paddi
 .seg.caution { background: var(--warn); opacity: 0.45; }
 .seg.danger { background: var(--bad); opacity: 0.6; }
 .seg.unusable { background: var(--muted); opacity: 0.7; }
-.vram .now { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--bad); }
+/* What something else holds right now: a strip under the card's bar, from the right. */
+.nowstrip { position: relative; height: 4px; margin: -4px 0 6px; }
+.nowstrip > div, .seg.nowkey { position: absolute; top: 0; bottom: 0; background: var(--fg); opacity: 0.55;
+  border-radius: 2px; }
 .legend .key i.seg { display: inline-block; position: static; width: 10px; height: 10px; border-radius: 2px; }
 p.legend { display: flex; flex-wrap: wrap; gap: 14px; margin: 2px 0; font-size: 12px; }
 .pointertrack { position: relative; height: 16px; margin-top: 8px; }
@@ -228,3 +231,4 @@ pre.enginelog { max-height: 420px; overflow: auto; font-size: 12px; background: 
 h3.inline { display: inline; font-size: 14px; }
 .runsas pre { margin: 2px 0 8px; }
 .runsas p { margin: 4px 0 0; }
+.legend .key i.seg.nowkey { width: 14px; height: 4px; border-radius: 2px; }

@@ -245,15 +245,30 @@ describe("a card's bands", () => {
       capacity_gib: null, present: true, index: 0, watch }] });
     serve("/api/slots", []);
     render(<Slots />);
-    expect(await screen.findByText(/unusable 0.4 GiB/)).toBeTruthy();
-    expect(screen.getByText(/caution 1.7 GiB/)).toBeTruthy();
-    expect(screen.getByText(/danger 3.9 GiB/)).toBeTruthy();
+    // Worse toward the right: peaks, then most of the time, then always.
+    expect(await screen.findByText(/unusable 0.4 GiB: held always$/)).toBeTruthy();
+    expect(screen.getByText(/danger 1.7 GiB: held most of the time/)).toBeTruthy();
+    expect(screen.getByText(/caution 3.9 GiB: held only at peaks/)).toBeTruthy();
     expect(screen.getByText(/observed safe 9.9 GiB/)).toBeTruthy();
-    // A quiet card: no caution or danger to speak of.
+    const order = () => [...document.querySelectorAll(".vram .seg")]
+      .sort((x, y) => parseFloat((x as HTMLElement).style.left) - parseFloat((y as HTMLElement).style.left))
+      .map((e) => e.className.replace("seg ", ""));
+    expect(order()).toEqual(["safe", "caution", "danger", "unusable"]);
+    // A 12 GiB card whose peaks are 0.1 GiB past most of the time: no sliver of caution, the
+    // tenth goes to danger.
+    act(() => FakeSource.last!.emit("devices.sample", { cards: { "GPU-a": {
+      ...watch, total_gib: 12.0, min_unexpected_gib: 0.7, p95_unexpected_gib: 1.5,
+      max_unexpected_gib: 1.6, unexpected_gib: 0.9 } } }));
+    expect(await screen.findByText(/danger 0.9 GiB: held most of the time/)).toBeTruthy();
+    expect(screen.queryByText(/caution [\d.]+ GiB/)).toBeNull();
+    expect(order()).toEqual(["safe", "danger", "unusable"]);
+    expect(screen.getByText(/held now 0.9 GiB/)).toBeTruthy();
+    // A quiet card: nothing but what is always held, or nearly.
     act(() => FakeSource.last!.emit("devices.sample", { cards: { "GPU-a": {
       ...watch, max_unexpected_gib: 0.45, p95_unexpected_gib: 0.42 } } }));
     await vi.waitFor(() => expect(screen.queryByText(/danger [\d.]+ GiB/)).toBeNull());
     expect(screen.queryByText(/caution [\d.]+ GiB/)).toBeNull();
+    expect(screen.getByText(/held always, or nearly/)).toBeTruthy();
   });
 });
 

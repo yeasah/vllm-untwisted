@@ -80,10 +80,13 @@ export function Slots() {
 }
 
 /** A card on one scale, from the left: what has always been free of anything but the
- * appliance's engines; then, from the right, what something else has always held
- * (unusable), held most of the time (caution: up to the 95th percentile), and held at its
- * worst (danger) -- each band only where it is wide enough to mean something. The space
- * counted as the appliance's is a line on the same scale, and what else holds it now a tick. */
+ * appliance's engines; then, toward the right, what something else holds at its worst
+ * (caution: only at peaks), most of the time (danger: up to the 95th percentile), and always
+ * (unusable) -- worse the further right, as the colours say. A band too narrow to mean
+ * anything (`NARROW`) goes to the worse one beside it. The space counted as the appliance's
+ * is a line on the same scale; what something else holds right now, a strip beneath. */
+const NARROW = 0.25;
+
 function Bands({ watch: w, total, space, onSpace }: {
   watch: Watched;
   total: number;
@@ -91,18 +94,24 @@ function Bands({ watch: w, total, space, onSpace }: {
   onSpace: (gib: number | null) => void;
 }) {
   const at = (v: number) => `${Math.max(0, Math.min(100, (v / total) * 100))}%`;
-  const always = w.min_unexpected_gib ?? 0;
-  const usually = Math.max(w.p95_unexpected_gib ?? w.max_unexpected_gib, always);
+  let always = w.min_unexpected_gib ?? 0;
+  let usually = Math.max(w.p95_unexpected_gib ?? w.max_unexpected_gib, always);
   const worst = Math.max(w.max_unexpected_gib, usually);
-  const wide = (a: number, b: number) => b - a >= 0.1;
+  // Narrow bands join the worse band beside them: peaks into "most of the time", and that
+  // into "always" -- said as "always, or nearly".
+  if (worst - usually < NARROW) usually = worst;
+  const nearly = usually - always > 0 && usually - always < NARROW;
+  if (nearly) always = usually;
   const bands = [
     { cls: "safe", from: 0, to: total - worst, label: `observed safe ${gib(total - worst)}` },
-    wide(usually, worst) && { cls: "danger", from: total - worst, to: total - usually,
-                             label: `danger ${gib(worst - usually)}: held at the worst` },
-    wide(always, usually) && { cls: "caution", from: total - usually, to: total - always,
-                              label: `caution ${gib(usually - always)}: held most of the time` },
-    { cls: "unusable", from: total - always, to: total, label: `unusable ${gib(always)}: always held` },
+    worst > usually && { cls: "caution", from: total - worst, to: total - usually,
+                         label: `caution ${gib(worst - usually)}: held only at peaks` },
+    usually > always && { cls: "danger", from: total - usually, to: total - always,
+                          label: `danger ${gib(usually - always)}: held most of the time` },
+    always > 0 && { cls: "unusable", from: total - always, to: total,
+                    label: `unusable ${gib(always)}: held always${nearly ? ", or nearly" : ""}` },
   ].filter((b): b is { cls: string; from: number; to: number; label: string } => !!b);
+  const now = w.unexpected_gib;
   return (
     <>
       <SpacePointer total={total} space={space} onSpace={onSpace} />
@@ -111,13 +120,15 @@ function Bands({ watch: w, total, space, onSpace }: {
           <div key={b.cls} className={`seg ${b.cls}`} title={b.label}
                style={{ left: at(b.from), width: at(b.to - b.from) }} />
         ))}
-        <div className="now" title={`held now by something else: ${gib(w.unexpected_gib)}`}
-             style={{ left: at(total - w.unexpected_gib) }} />
         <div className="space" title={`the appliance's space: ${gib(space ?? total)}`}
              style={{ left: at(space ?? total) }} />
       </div>
+      <div className="nowstrip" title={`held right now by something else: ${gib(now)}`}>
+        <div style={{ left: at(total - now), width: at(now) }} />
+      </div>
       <p className="legend">
         {bands.map((b) => <span key={b.cls} className="key"><i className={`seg ${b.cls}`} />{b.label}</span>)}
+        <span className="key"><i className="seg nowkey" />held now {gib(now)}</span>
       </p>
     </>
   );
