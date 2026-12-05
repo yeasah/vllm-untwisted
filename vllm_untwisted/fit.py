@@ -209,6 +209,19 @@ class SlotResult:
         return self.interrupted is None
 
 
+def per_rank(kv_bytes, kv_shape, degree: int):
+    """The headers' KV bytes as one rank of a `degree`-way split holds them: what its
+    measured KV -- one rank's -- is compared with, and grown by."""
+    if degree <= 1:
+        return kv_bytes, kv_shape
+    rank_bytes = (lambda d: kv_bytes(d) / degree) if kv_bytes else None
+
+    def rank_shape(d):
+        whole = kv_shape(d)
+        return None if whole is None else (whole[0] / degree, whole[1] / degree, whole[2])
+    return rank_bytes, (rank_shape if kv_shape else None)
+
+
 class Accepted(Exception):
     """The fit of this slot was told to stop and keep the best it has found (`accept`)."""
 
@@ -333,6 +346,10 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
     happens."""
     req = intent.requirements
     result = SlotResult(slot)
+    # The headers' KV bytes are the whole model's; an engine split across cards measures
+    # one rank's share of them, which is what they are compared with.
+    kv_bytes, kv_shape = per_rank(kv_bytes, kv_shape,
+                                  1 if slot.any_of else max(len(slot.gpus), 1))
     # The tokens a step schedules by vLLM's default for the slot's card, where neither the
     # configuration nor the engine says: what a sliding layer holds past its window.
     cards = [g for g in getattr(manager, "gpus", ()) if g.index in slot.gpus]

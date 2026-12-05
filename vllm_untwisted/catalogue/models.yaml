@@ -295,6 +295,7 @@ models:
   - name: 'Agentic-Chat-Template'
     type: 'hf_repo'
     repo: 'sanjxz/Laguna-S-2.1-Agentic-Chat-Template-Jinja'
+    path: 'chat_template_laguna.jinja'
   quants:
   - name: 'EXL3-turboderp'
     repo: 'turboderp/Laguna-S-2.1-exl3'
@@ -315,6 +316,7 @@ models:
   - name: 'Agentic-Chat-Template'
     type: 'hf_repo'
     repo: 'sanjxz/Laguna-S-2.1-Agentic-Chat-Template-Jinja'
+    path: 'chat_template_laguna.jinja'
   quants:
   - name: 'EXL3-turboderp'
     repo: 'turboderp/Laguna-XS-2.1-exl3'

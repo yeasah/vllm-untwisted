@@ -155,7 +155,10 @@ def seq_bytes(base: Base, context: int) -> float | None:
     b = base.context
     grown = (s.full_bytes * (context - b)
              + s.sliding_bytes * (min(context, s.reach) - min(b, s.reach)))
-    return max(at + grown, s.full_bytes * context, 1.0)
+    # The measurement stands, and only the growth comes from the headers: a floor of the
+    # full layers' whole context, as there once was, put a TP=2 Laguna's 2.20 GiB at 320K
+    # at 6.0 -- the whole model's bytes against one rank's measured KV (2026-12-05).
+    return max(at + grown, 1.0)
 
 
 def _held(base: Base, ratio: float, context: int) -> int:

@@ -341,3 +341,20 @@ def test_a_sliding_model_without_one_holds_longer_contexts_than_its_tokens_say()
     expect = 8192 + 3 * per / 20480
     assert expect - 1024 < longest <= expect           # bisected, then a whole KiB
     assert not C.point(base, "auto", longest + 1024, max_slowdown=1.0).feasible
+
+
+def test_a_split_model_grows_by_its_ranks_share_and_its_measure_stands():
+    """Laguna-S-2.1 at TP=2 on two 5060 Tis (2026-12-05): 1.78 GiB of nvfp4 KV planned at
+    256K, 2.20 at 320K, decode 16.0% then 17.5% slower. The headers' bytes are the whole
+    model's: halved for one rank, the prediction lands; a floor of the full layers' whole
+    context once said 6.0 GiB, and 45% slower."""
+    from vllm_untwisted.fit import per_rank
+    whole = (19660.8, 58982.4, 512)
+    _, shape = per_rank(lambda d: 78643.2, lambda d: whole, 2)
+    full, sliding, window = shape("nvfp4")
+    base = C.replace(moe(kv=1.78, context=262144, vram=8.83),
+                     sliding=C.Sliding(full, sliding, window - 1 + 2 * 2048 + 128))
+    assert C.seq_bytes(base, 327680) / C.GiB == pytest.approx(1.78 + 9830.4 * 65536 / C.GiB, abs=0.01)
+    assert C.seq_bytes(base, 327680) / C.GiB < 2.5
+    one, _ = per_rank(lambda d: 100.0, None, 1)
+    assert one("auto") == 100.0
