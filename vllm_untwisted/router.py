@@ -378,6 +378,11 @@ class Router:
         idle long enough to switch (`docs/design.md`, "Engines swap"). Called with the
         decision lock held."""
         settings = self.store.settings()
+        if held := self.manager.held_for(intent):
+            # Not retryable, so that a client retrying what the stop cut off gives up
+            # rather than starting it straight back up.
+            return _stopped(f"{intent.handle!r} was stopped by hand; it starts on demand "
+                            f"again in {_duration(held)}, or when started from the Dashboard")
         if not settings["on_demand"]:
             return openai_error(503, f"{intent.handle!r} is not running, and starting on "
                                 "demand is off", type_="server_error",
@@ -477,10 +482,13 @@ class Router:
         except httpx.HTTPError as exc:
             await client.aclose()
             _finished(engine)
+            if engine is not None and engine.stopped_by_hand:
+                return _stopped("the engine serving this request was stopped by hand")
             return openai_error(503, f"the engine did not answer: {exc}",
                                 type_="server_error", code="engine_unavailable")
         return _Relayed(upstream, client, scrubbed, rename=target.rename,
-                        applied=applied, done=lambda: _finished(engine))
+                        applied=applied, done=lambda: _finished(engine),
+                        stopped=lambda: engine is not None and engine.stopped_by_hand)
 
 
 def _finished(engine: Engine | None) -> None:
@@ -516,6 +524,12 @@ def _name(engine: Engine) -> str:
 
 def _not_found(message: str) -> Response:
     return openai_error(404, message, type_="invalid_request_error", code="model_not_found")
+
+
+def _stopped(message: str) -> Response:
+    """A request cut off -- or refused -- because someone stopped its engine: 410, which
+    the OpenAI and Anthropic SDKs do not retry (they retry 408, 409, 429 and 5xx)."""
+    return openai_error(410, message, type_="invalid_request_error", code="engine_stopped")
 
 
 def _retry_later(message: str, code: str, seconds: int) -> Response:
@@ -572,8 +586,12 @@ class _Relayed(Response):
     def __init__(self, upstream: httpx.Response, client: httpx.AsyncClient,
                  scrubbed: list[str], *, rename: tuple[str, str] | None = None,
                  applied: list[str] = (),
-                 done: Callable[[], None] = lambda: None) -> None:
+                 done: Callable[[], None] = lambda: None,
+                 stopped: Callable[[], bool] = lambda: False) -> None:
         self.upstream = upstream
+        #: Whether the engine was stopped by hand: a stream it cut off ends with an error
+        #: event saying so, rather than just ending.
+        self.stopped = stopped
         self.client = client
         self.rename = rename
         self.done = done
@@ -591,6 +609,17 @@ class _Relayed(Response):
             # Likewise what the mode filled in, so a surprising temperature has a source.
             self.raw_headers.append((b"x-untwisted-applied",
                                      ",".join(applied).encode("latin-1")))
+
+    async def _say_stopped(self, body) -> bool:
+        """End a stream its engine's stop by hand cut off with an error event saying so, as
+        an OpenAI stream reports an error. Whether it did."""
+        if not (self.stopped()
+                and "event-stream" in self.upstream.headers.get("content-type", "")):
+            return False
+        error = {"error": {"message": "the engine serving this request was stopped by hand",
+                           "type": "invalid_request_error", "code": "engine_stopped"}}
+        await body(f"data: {json.dumps(error)}\n\n".encode())
+        return True
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         async def body(chunk: bytes) -> None:
@@ -617,14 +646,21 @@ class _Relayed(Response):
                 # Raw, not decoded: the bytes and their encoding pass through untouched.
                 async for chunk in self.upstream.aiter_raw():
                     await body(chunk)
+            # An engine stopped by hand may close its stream cleanly: ended, not finished.
+            await self._say_stopped(body)
             await send({"type": "http.response.body", "body": b"", "more_body": False})
 
         try:
             await _first(pump(), _disconnected(receive))
         except (OSError, httpx.HTTPError) as exc:
             # The client went away mid-write, or the engine did mid-stream. Either way the
-            # status is long sent; all that is left is to stop.
+            # status is long sent; all that is left is to stop -- saying why, in the
+            # stream's own terms, if the engine was stopped by hand.
             log.info("relay ended early: %s", exc)
+            with contextlib.suppress(Exception):
+                if await self._say_stopped(body):
+                    await send({"type": "http.response.body", "body": b"",
+                                "more_body": False})
         finally:
             await self.upstream.aclose()
             await self.client.aclose()

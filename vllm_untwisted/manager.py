@@ -41,6 +41,10 @@ from vllm_untwisted.store import ids
 
 log = logging.getLogger(__name__)
 
+#: How long an intent stopped by hand is held from starting on demand: long enough for a
+#: client's retries of the request it was serving to give up.
+HOLD_AFTER_STOP_S = 120.0
+
 #: A start that never became healthy.
 FAILED = "failed"
 #: Became healthy.
@@ -128,6 +132,9 @@ class Engine:
     #: enough since: anything that needs its slot takes it at once, as if it were not
     #: running. Its first request ends that.
     standby: bool = False
+    #: Stopped by someone, not by idling or a switch: a request it was serving is told so,
+    #: and not retried into starting it again (`Manager.hold`).
+    stopped_by_hand: bool = False
 
     @property
     def state(self) -> EngineState:
@@ -217,6 +224,8 @@ class Manager:
         #: Called with (engine id, line) for every line any engine writes. Synchronous:
         #: it runs in a supervisor's log pump, which must not wait on a slow reader.
         self.log_sinks: list[Callable[[str, str], None]] = []
+        #: Intents stopped by hand, held from starting on demand until then (`hold`).
+        self.held: dict[str, float] = {}
 
     # -- where --------------------------------------------------------------------
 
@@ -251,6 +260,19 @@ class Manager:
                     for u in present)
         return replace(slot, gpus=tuple(by_uuid[u].index for u in present),
                        vram_gib=round(slot.share * space, 2))
+
+    def hold(self, intent_id: str) -> None:
+        """Keep an intent from starting on demand for `HOLD_AFTER_STOP_S`: it was stopped by
+        hand, and a client retrying the request it was serving would start it straight
+        back up. A start by hand lifts it (`release`)."""
+        self.held[intent_id] = time.monotonic() + HOLD_AFTER_STOP_S
+
+    def release(self, intent_id: str) -> None:
+        self.held.pop(intent_id, None)
+
+    def held_for(self, intent: Intent) -> float:
+        """Seconds an intent is still held from starting on demand; 0 if it is not."""
+        return max(self.held.get(intent.id, 0.0) - time.monotonic(), 0.0)
 
     def overhead_gib(self, slot: Slot) -> float:
         """What starting an engine costs a card beyond its budget -- its CUDA context, the

@@ -316,3 +316,45 @@ async def test_a_start_by_hand_takes_the_slot_from_the_default_model(app, manage
     assert manager.store.settings()["default_intent"]       # alpha's, untouched
     manager.store.delete_intent("Alpha, for testing")
     assert manager.store.settings()["default_intent"] == ""  # gone with its model
+
+
+# -- an engine stopped by hand ----------------------------------------------------------
+
+async def test_a_request_cut_off_by_a_stop_by_hand_is_not_retried_into_a_restart(app, manager, endpoint):
+    """Stopped from the Dashboard mid-request: the client is told so with a status SDKs do
+    not retry, and a retry anyway does not start it straight back up -- until it is started
+    by hand."""
+    await endpoint.post("/v1/chat/completions", json=chat("alpha"))
+    [engine] = manager.live()
+    pending = asyncio.ensure_future(endpoint.post("/v1/chat/completions", json=chat("alpha", delay=3)))
+    await until(lambda: engine.in_flight == 1)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
+        assert (await c.post(f"/api/engines/{engine.id}/stop")).status_code == 200
+        r = await pending
+        assert r.status_code == 410 and r.json()["error"]["code"] == "engine_stopped"
+        again = await endpoint.post("/v1/chat/completions", json=chat("alpha"))
+        assert again.status_code == 410 and "stopped by hand" in again.json()["error"]["message"]
+        assert manager.live() == []
+        # Started by hand: held no more, and on demand again after it.
+        r = await c.post("/api/engines", json={"intent": "Alpha, for testing"})
+        assert r.status_code == 202
+    assert (await endpoint.post("/v1/chat/completions", json=chat("alpha"))).status_code == 200
+
+
+async def test_a_stream_cut_off_by_a_stop_by_hand_says_so(app, manager, endpoint):
+    await endpoint.post("/v1/chat/completions", json=chat("alpha"))
+    [engine] = manager.live()
+    events = []
+
+    async def read():
+        async with endpoint.stream("POST", "/v1/chat/completions",
+                                   json=chat("alpha", stream=True, chunks=100, interval=0.1)) as r:
+            async for line in r.aiter_lines():
+                if line.startswith("data: "):
+                    events.append(line)
+    reading = asyncio.ensure_future(read())
+    await until(lambda: len(events) >= 3)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
+        await c.post(f"/api/engines/{engine.id}/stop")
+    await asyncio.wait_for(reading, 10)
+    assert "engine_stopped" in events[-1]

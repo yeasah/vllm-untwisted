@@ -259,6 +259,8 @@ def keep_default(app: FastAPI) -> Engine | None:
     running = manager.engine_for(intent)
     if running is not None:
         return say(None)
+    if manager.held_for(intent):
+        return say("it was stopped by hand; it is left be for a couple of minutes")
     if time.monotonic() < app.state.keeper_retry:
         return say("its last start failed; trying again in "
                    f"{math.ceil((app.state.keeper_retry - time.monotonic()) / 60)} min")
@@ -1942,6 +1944,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
             intent = app.state.store.get_intent(body.intent)
             if intent is None:
                 raise HTTPException(404, f"no intent {body.intent!r}")
+            manager.release(intent.id)            # started by hand: not held any more
             running = manager.engine_for(intent)
             if running is not None and running.standby:
                 running.standby = False          # the default model, asked for by hand
@@ -1975,14 +1978,24 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
     @api.post("/engines/stop", response_model=list[EngineOut])
     async def stop_all(force: bool = False) -> list[EngineOut]:
         stopping = [_engine_out(e) for e in app.state.manager.engines.values()]
+        for engine in list(app.state.manager.engines.values()):
+            _by_hand(engine)
         await stop_engines(app, force=force)
         return stopping
+
+    def _by_hand(engine: Engine) -> None:
+        """A stop someone asked for: what the engine was serving is told so, not retried
+        into starting it again, and on-demand leaves its intent be for a while."""
+        engine.stopped_by_hand = True
+        if engine.intent is not None and not engine.trial:
+            app.state.manager.hold(engine.intent.id)
 
     @api.post("/engines/{engine_id}/stop", response_model=EngineOut)
     async def stop_one(engine_id: str, force: bool = False) -> EngineOut:
         engine = app.state.manager.engines.get(engine_id)
         if engine is None:
             raise HTTPException(404, f"no engine {engine_id!r}")
+        _by_hand(engine)
         await stop_engines(app, engine_id, force=force)
         return _engine_out(engine)
 
