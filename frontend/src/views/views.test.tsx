@@ -485,6 +485,17 @@ describe("things started say so at once", () => {
     expect(starting.getAttribute("aria-busy")).toBe("true");
     act(() => FakeSource.last!.emit("fit.started", { intent: "int_1", name: "Coder", slots: ["card0"] }));
     expect(await screen.findByRole("button", { name: /Cancel the fit/ })).toBeTruthy();
+    // A start under way links to its engine's page; one that is over, not.
+    act(() => FakeSource.last!.emit("fit.attempt", { intent: "int_1", slot: "card0", n: 1, kv_cache_dtype: "auto",
+                                                       context: 32768, outcome: "starting", run_id: "run_9" }));
+    const link = await screen.findByText(/its engine/);
+    expect(link.getAttribute("href")).toBe("#/engine/run_9");
+    act(() => FakeSource.last!.emit("fit.attempt", { intent: "int_1", slot: "card0", n: 1, kv_cache_dtype: "auto",
+                                                       context: 32768, outcome: "short", run_id: "run_9", detail: "too little" }));
+    await vi.waitFor(() => expect(screen.queryByText(/its engine/)).toBeNull());
+    // Nothing kept: what it asks is the next thing to change.
+    act(() => FakeSource.last!.emit("fit.done", { intent: "int_1", name: "Coder", fitted: [] }));
+    expect(await screen.findByRole("button", { name: "Edit the model" })).toBeTruthy();
     window.location.hash = "";
   });
 });

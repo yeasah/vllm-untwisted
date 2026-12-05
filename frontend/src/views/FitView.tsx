@@ -10,7 +10,7 @@ import { Act } from "../components/Act";
 import { PointGrid } from "../components/PointGrid";
 import { k, kvLabel } from "../names";
 import { FIT_NOW } from "./Guide";
-import { Fits, quantOf } from "./Intents";
+import { Fits, editInGuide, quantOf } from "./Intents";
 
 interface FitEvent { type: string; data: Record<string, unknown> }
 
@@ -178,13 +178,19 @@ export function FitView() {
               ? <p className="quiet"><span className="spinner" /> {String(planning.data.detail)}…</p> : null;
           })()}
           {slotNames.map((name) => <SlotProgress key={name} slot={name} events={events.filter((e) => e.data.slot === name)} />)}
-          {events.filter((e) => e.type === "fit.done").map((e, i) => (
-            <p key={i} className={e.data.error ? "error" : "quiet"}>
-              {e.data.cancelled ? "Cancelled." : e.data.error ? `Failed: ${String(e.data.error)}`
-                : (e.data.fitted as string[] | undefined)?.length ? `Kept ${(e.data.fitted as string[]).join(", ")}.`
-                : "Nothing kept."}
-            </p>
-          ))}
+          {events.filter((e) => e.type === "fit.done").map((e, i) => {
+            const kept = (e.data.fitted as string[] | undefined)?.length;
+            return (
+              <p key={i} className={e.data.error ? "error" : "quiet"}>
+                {e.data.cancelled ? "Cancelled." : e.data.error ? `Failed: ${String(e.data.error)}`
+                  : kept ? `Kept ${(e.data.fitted as string[]).join(", ")}.` : "Nothing kept."}
+                {/* Short of what it asks, or stopped: what it asks is the next thing to change. */}
+                {(e.data.cancelled || e.data.error || !kept) && intent && (
+                  <button onClick={() => editInGuide(intent)}>Edit the model</button>
+                )}
+              </p>
+            );
+          })}
         </section>
       )}
 
@@ -234,6 +240,10 @@ function AttemptLine({ a }: { a: Record<string, unknown> }) {
       {a.quant ? `${String(a.quant)} · ` : ""}{kvLabel(String(a.kv_cache_dtype))} KV
       {a.context ? ` at ${k(Number(a.context))}` : ""}: <b>{String(a.outcome)}</b>
       {a.detail ? ` -- ${String(a.detail)}` : ""}
+      {/* Under way: its engine's own page, with the log as it is written. */}
+      {a.outcome === "starting" && a.run_id ? (
+        <a className="quietlink" href={`#/engine/${encodeURIComponent(String(a.run_id))}`}> its engine →</a>
+      ) : null}
       {log.length > 0 && (
         <button className="add" onClick={() => flip("log")}>{open === "log" ? "hide log" : "log"}</button>
       )}

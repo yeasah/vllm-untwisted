@@ -1456,3 +1456,16 @@ async def test_a_fit_accepted_short_keeps_its_best_start_at_what_it_held(box, mo
     # It runs: what the intent runs in card0 is what was accepted.
     assert [r.entry.id for r in app.state.manager.runnables(store.get_intent("Coder"))] == [kept.id]
     assert (await c.post("/api/fit/accept")).status_code == 409      # nothing fitting now
+
+
+def test_a_fit_where_nothing_held_is_judged_by_the_lora_its_starts_ran_with():
+    """Nothing won, so nothing recorded the rank -- read as "fitted without LoRA", and
+    every failed fit of a model with LoRA modes was stale for no change at all."""
+    doc = {"lora_rank": None, "measured": None, "attempts": [
+        {"outcome": "short", "lora_rank": 32, "config_yaml": "model: m"},
+        {"outcome": "short", "lora_rank": 32, "config_yaml": "model: m"}]}
+    assert fit.lora_outgrown(doc, 32) is None
+    assert "rank 64" in fit.lora_outgrown(doc, 64)
+    # Nothing launched at all: nothing to judge by.
+    assert fit.lora_outgrown({"lora_rank": None, "measured": None,
+                              "attempts": [{"outcome": "failed", "lora_rank": None}]}, 32) is None

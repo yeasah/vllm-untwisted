@@ -1029,9 +1029,12 @@ def keep(store: Store, intent: Intent, result: SlotResult, *,
         "measured": winning.to_doc() if winning else None,
         # What the configuration kept provides, which later bounds are judged against.
         "kept": _provides(store, result.config_id, winning, result.quant),
-        # What a change of modes is judged against (`lora_outgrown`).
-        "lora_rank": winning.lora_rank if winning else None,
-        "max_loras": winning.max_loras if winning else None,
+        # What a change of modes is judged against (`lora_outgrown`): without a winner,
+        # what its starts ran with.
+        "lora_rank": winning.lora_rank if winning else max(
+            (a.lora_rank for a in result.attempts if a.lora_rank is not None), default=None),
+        "max_loras": winning.max_loras if winning else max(
+            (a.max_loras for a in result.attempts if a.max_loras is not None), default=None),
         "attempts": [a.to_doc() for a in result.attempts],
         "points": result.points,
         "compromises": result.compromises,
@@ -1071,6 +1074,13 @@ def lora_outgrown(fit_doc: dict, needed, loras: int = 1) -> str | None:
     if "lora_rank" not in fit_doc or needed is UNKNOWN or needed is None:
         return None
     was = fit_doc["lora_rank"]
+    if was is None and fit_doc.get("attempts"):
+        # Where nothing held, nothing won to take the rank from: its starts ran with it --
+        # what a fit before this recorded as "without" (2026-12-05).
+        ranks = [a.get("lora_rank") for a in fit_doc["attempts"] if a.get("config_yaml")]
+        if not ranks:
+            return None                       # nothing launched: nothing to judge
+        was = max((r for r in ranks if r is not None), default=None)
     if was is None:
         return f"its modes now use LoRA (rank {needed}), and it was fitted without"
     if needed > was:
