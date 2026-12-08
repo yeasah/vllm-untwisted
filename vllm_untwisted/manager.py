@@ -25,6 +25,7 @@ import json
 import logging
 import math
 import time
+from pathlib import Path
 
 import httpx
 from collections.abc import Callable, Sequence
@@ -40,6 +41,37 @@ from vllm_untwisted.store import ConfigEntry, Intent, Slot, Store
 from vllm_untwisted.store import ids
 
 log = logging.getLogger(__name__)
+
+#: What tells huggingface_hub -- and vLLM through it -- to read only the cache.
+OFFLINE_VAR = "HF_HUB_OFFLINE"
+
+
+def offline_ready(config: EngineConfig) -> bool:
+    """Whether everything an engine reads from the hub is in the cache: the model's weights
+    at its revision, and a tokenizer named apart. Adapters are given as local paths and
+    templates fetched by the manager, so neither asks. A model given as a local path needs
+    the hub for nothing. An environment that says otherwise is left to."""
+    if OFFLINE_VAR in config.env:
+        return False
+    model = config.option("model")
+    if not isinstance(model, str) or not model:
+        return False
+    if not Path(model).is_dir() and not adapters.weights_cached(
+            model, str(config.option("revision") or "main")):
+        return False
+    tokenizer = config.option("tokenizer")
+    if isinstance(tokenizer, str) and tokenizer != model and not Path(tokenizer).is_dir():
+        rev = str(config.option("tokenizer_revision") or "main")
+        if adapters.snapshot(tokenizer, rev) is None:
+            return False
+    # A draft model of its own, for speculative decoding: read from the hub as the model is.
+    spec = config.option("speculative_config")
+    draft = spec.get("model") if isinstance(spec, dict) else None
+    if isinstance(draft, str) and draft != model and not Path(draft).is_dir():
+        if adapters.snapshot(draft, str(spec.get("revision") or "main")) is None:
+            return False
+    return True
+
 
 #: How long an intent stopped by hand is held from starting on demand: long enough for a
 #: client's retries of the request it was serving to give up.
@@ -138,6 +170,9 @@ class Engine:
     #: Its fit is degraded by a shrunk slot, without an expert cache to give up: started
     #: with `max_model_len: auto`, for vLLM to find the context that fits (`fit.assess`).
     auto_context: bool = False
+    #: Monotonic time of the last line it wrote -- or of its reservation: a start that has
+    #: said nothing for long is waiting on something (`STARTING_QUIET_S`).
+    last_output: float = field(default_factory=time.monotonic)
 
     @property
     def state(self) -> EngineState:
@@ -503,6 +538,7 @@ class Manager:
         self.engines[engine.id] = engine
         engine.supervisor.subscribe(
             lambda line, eid=engine.id: [sink(eid, line) for sink in self.log_sinks])
+        engine.supervisor.subscribe(lambda line, e=engine: setattr(e, "last_output", time.monotonic()))
         return engine
 
     def _headroom(self, config: EngineConfig,
@@ -600,6 +636,13 @@ class Manager:
             config = self._sized(engine.entry.config, engine.slot, engine.utilization)
             if engine.auto_context:
                 config = config.with_options(max_model_len="auto")
+            if offline_ready(config):
+                # Everything it reads is here: it need not ask the hub, and must not wait
+                # on it -- with the hub unreachable (a broken IPv6 route, 2026-12-08) vLLM
+                # hangs early in its start, saying nothing, for longer than anyone waits.
+                config = EngineConfig(name=config.name, options=config.options,
+                                      launcher=config.launcher,
+                                      env={**config.env, OFFLINE_VAR: "1"})
             if engine.intent is not None:
                 trust = await self._templates(engine, config.launcher)
                 # Inside the engine, the model is called by the engine's id: an internal

@@ -59,6 +59,23 @@ def snapshot(repo: str, revision: str = "main", cache: Path | None = None) -> Pa
     return found if found.is_dir() else None
 
 
+def weights_cached(repo: str, revision: str = "main", cache: Path | None = None) -> bool:
+    """Whether a revision's weights are downloaded, all of them -- not just a ref, which
+    reading one file for the facts leaves, nor a download stopped part way: every file its
+    weight index names, or a single weights file where there is no index."""
+    snap = snapshot(repo, revision, cache)
+    if snap is None:
+        return False
+    index = snap / "model.safetensors.index.json"
+    if index.is_file():
+        try:
+            files = set(json.loads(index.read_text())["weight_map"].values())
+        except (ValueError, KeyError, TypeError):
+            return False
+        return bool(files) and all((snap / f).is_file() for f in files)
+    return any(f.is_file() for f in snap.glob("*.safetensors"))
+
+
 #: An adapter's weights, under either name PEFT saves them.
 WEIGHTS = ("adapter_model.safetensors", "adapter_model.bin")
 

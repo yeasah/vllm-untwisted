@@ -178,6 +178,7 @@ def engine_usage(manager: Manager, samples) -> dict[str, dict]:
     except OSError:
         by_session = {}
     budgets = {g.index: g for g in manager.as_vllm_sees()}
+    free_now = {s.uuid: s.free_gib for s in samples}
     out = {}
     for engine in list(manager.engines.values()):
         root = engine.record.pid if engine.record else None
@@ -185,7 +186,21 @@ def engine_usage(manager: Manager, samples) -> dict[str, dict]:
         vram = {s.uuid: round(sum(s.procs.get(p, 0.0) for p in pids), 2) for s in samples}
         vram = {u: v for u, v in vram.items() if v}
         source = "measured"
-        if not vram:
+        quiet = None
+        if not vram and engine.state is EngineState.STARTING:
+            # Starting, and nothing of its own listed: not its budget -- a start waiting on
+            # the network holds nothing yet (2026-12-08) -- but what its cards have lost since
+            # it was placed, as far as its budget, where that was taken; else nothing yet.
+            source = "starting"
+            for i in engine.slot.gpus:
+                g = budgets.get(i)
+                if g is None or not g.uuid:
+                    continue
+                before, now = engine.free_before.get(g.uuid), free_now.get(g.uuid)
+                if before is not None and now is not None:
+                    budget = min(engine.slot.vram_gib, g.total_gib)
+                    vram[g.uuid] = round(min(max(before - now, 0.0), budget), 2)
+        elif not vram:
             source = "budget"
             util = (engine.launched or engine.entry.config).option("gpu_memory_utilization")
             for i in engine.slot.gpus:
@@ -193,8 +208,12 @@ def engine_usage(manager: Manager, samples) -> dict[str, dict]:
                 if g is not None and g.uuid:
                     vram[g.uuid] = round(float(util) * g.total_gib if util
                                          else min(engine.slot.vram_gib, g.total_gib), 2)
+        if engine.state is EngineState.STARTING:
+            quiet = round(time.monotonic() - engine.last_output)
         out[engine.id] = {"vram": vram, "vram_source": source,
-                          "host_gib": round(devices.host_gib(pids), 2) if pids else 0.0}
+                          "host_gib": round(devices.host_gib(pids), 2) if pids else 0.0,
+                          # A start that has written nothing for this long, in seconds.
+                          "quiet_seconds": quiet}
     return out
 
 
@@ -1712,20 +1731,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         return out
 
     def _cached(repo: str, revision: str) -> bool:
-        """Whether a revision's weights are downloaded, all of them -- not just a ref, which
-        reading one file for the facts leaves, nor a download stopped part way: every file
-        its weight index names, or a single weights file where there is no index."""
-        snap = snapshot(repo, revision)
-        if snap is None:
-            return False
-        index = snap / "model.safetensors.index.json"
-        if index.is_file():
-            try:
-                files = set(json.loads(index.read_text())["weight_map"].values())
-            except (ValueError, KeyError, TypeError):
-                return False
-            return bool(files) and all((snap / f).is_file() for f in files)
-        return any(f.is_file() for f in snap.glob("*.safetensors"))
+        return adapters.weights_cached(repo, revision)
 
     def _download_job(repo: str, revision: str) -> dict:
         """The download of a revision in progress, or a new one: one at a time per revision,

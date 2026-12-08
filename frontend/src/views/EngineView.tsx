@@ -5,7 +5,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, type Engine } from "../api/client";
 import { useEvents } from "../api/events";
-import { colourOf, type Usage } from "./Engines";
+import { colourOf, quietly, type Usage } from "./Engines";
 import { RunsAs } from "./FitView";
 
 const gib = (v: number) => `${v.toFixed(2)} GiB`;
@@ -83,6 +83,7 @@ export function EngineView() {
             <span className="mono">{engine.id}</span> <span className={`state ${engine.state}`}>{status}</span>
             {gone && <span className="quiet"> -- no longer running</span>}
             {engine.paging && <span className="paging" title={engine.paging}> ⚠ paged to host RAM</span>}</h2>
+          {engine.state === "starting" && quietly(usage ?? undefined) && <p className="warn">{quietly(usage ?? undefined)}</p>}
           <a className="quietlink" href="#/dashboard">← dashboard</a>
         </div>
         <p>
@@ -110,7 +111,9 @@ export function EngineView() {
             <tbody>
               <tr><th>VRAM</th><td>{gib(vram)}</td>
                 <td className="quiet">
-                  {usage.vram_source === "budget" ? "its budget -- the driver does not say what each process holds here" : "as the driver reports it"}
+                  {usage.vram_source === "budget" ? "its budget -- the driver does not say what each process holds here"
+                    : usage.vram_source === "starting" ? "what its cards have lost since it was placed: it is still starting"
+                    : "as the driver reports it"}
                   {weights != null ? ` · weights ${gib(weights)}` : ""}{kv != null ? ` · KV cache ${gib(kv)}` : ""}
                   {weights != null && kv != null && vram > weights + kv ? ` · the rest ${gib(vram - weights - kv)}` : ""}
                 </td></tr>

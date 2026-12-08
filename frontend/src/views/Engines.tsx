@@ -15,7 +15,22 @@ export function colourOf(ids: string[], id: string): string {
   return ENGINE_COLOURS[(i < 0 ? 0 : i) % ENGINE_COLOURS.length];
 }
 
-export interface Usage { vram: Record<string, number>; vram_source: string; host_gib: number }
+export interface Usage {
+  vram: Record<string, number>; vram_source: string; host_gib: number;
+  /** A start that has written nothing for this long, in seconds; null once it is up. */
+  quiet_seconds?: number | null;
+}
+
+/** Past this long without a line, a start is said to be waiting on something. */
+export const QUIET_SAYS = 30;
+
+/** "no output for 1m 15s": a start that has gone quiet, and the likeliest why. */
+export function quietly(usage: Usage | undefined): string | null {
+  const s = usage?.quiet_seconds;
+  if (s == null || s < QUIET_SAYS) return null;
+  const m = Math.floor(s / 60);
+  return `no output for ${m ? `${m}m ` : ""}${s % 60}s -- it may be waiting on the network (the Hugging Face hub)`;
+}
 type Host = { total_gib: number; available_gib: number; limit_gib: number | null } | null;
 
 const gib = (v: number) => `${v.toFixed(1)} GiB`;
@@ -111,6 +126,9 @@ export function Engines() {
                   {e.standby ? <span className="tag" title="the default model, kept ready: anything that needs its slot takes it at once">standby</span> : null}</td>
                 <td>{e.slot}</td>
                 <td><span className={`state ${e.state}`}>{e.state}</span>
+                  {e.state === "starting" && quietly(usage[e.id]) && (
+                    <span className="warn" title={quietly(usage[e.id])!}> · quiet {usage[e.id]!.quiet_seconds}s</span>
+                  )}
                   {e.paging && <span className="paging" title={e.paging}> ⚠ paged to host RAM</span>}</td>
                 <td>{e.startup_seconds ? `${e.startup_seconds.toFixed(0)}s` : "–"}</td>
                 <td>{e.in_flight ?? 0}</td>
@@ -149,7 +167,8 @@ function CardBar({ device: d, card, usage, engines, ids }: {
   const total = card?.total_gib ?? d.total_gib ?? 0;
   const parts = [...engines.values()].map((e) => ({
     key: e.id, gib: usage[e.id]?.vram[d.uuid] ?? 0, colour: colourOf(ids, e.id),
-    label: `${e.intent ?? e.config} (${e.id})${usage[e.id]?.vram_source === "budget" ? ", its budget" : ""}`,
+    label: `${e.intent ?? e.config} (${e.id})${usage[e.id]?.vram_source === "budget" ? ", its budget"
+      : usage[e.id]?.vram_source === "starting" ? ", as much as it has taken while starting" : ""}`,
   }));
   const ours = parts.reduce((a, p) => a + p.gib, 0);
   const other = Math.max((card?.used_gib ?? 0) - ours, 0);

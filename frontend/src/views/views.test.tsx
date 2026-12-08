@@ -265,6 +265,23 @@ describe("slots", () => {
   });
 });
 
+describe("engines, starting", () => {
+  it("says when a start has gone quiet, and charges it only what it has taken", async () => {
+    serve("/api/engines", [{ ...engine, state: "starting" }]);
+    serve("/api/devices", { wsl: false, devices: [] });
+    serve("/api/box", { gpus: [], slots: [], memory: null, observations: {} });
+    render(<Engines />);
+    expect(await screen.findByText("starting")).toBeTruthy();
+    act(() => FakeSource.last!.emit("devices.sample", { cards: {}, live: [engine.id], engines: {
+      [engine.id]: { vram: {}, vram_source: "starting", host_gib: 0.2, quiet_seconds: 12 } } }));
+    expect(screen.queryByText(/quiet/)).toBeNull();                  // under half a minute: fine
+    act(() => FakeSource.last!.emit("devices.sample", { cards: {}, live: [engine.id], engines: {
+      [engine.id]: { vram: {}, vram_source: "starting", host_gib: 0.2, quiet_seconds: 75 } } }));
+    const note = await screen.findByText(/quiet 75s/);
+    expect(note.getAttribute("title")).toContain("waiting on the network");
+  });
+});
+
 describe("engines, under WSL", () => {
   it("shows when Windows is paging an engine's VRAM, and when it stops", async () => {
     serve("/api/engines", [{ ...engine, state: "ready", port: 5000 }]);

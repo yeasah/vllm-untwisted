@@ -275,16 +275,30 @@ def test_what_an_engine_holds_is_measured_where_its_processes_are_listed(tmp_pat
     sid = os.getsid(me)
     slot = Slot("s", "s", (1,), 4.0)
     cfg = EngineConfig(name="c", options={"model": "m", "gpu_memory_utilization": 0.25})
+    from vllm_untwisted.engine import EngineState
+    import time as t
+    ready = EngineState.READY
     m.engines["listed"] = SimpleNamespace(id="listed", record=SimpleNamespace(pid=sid), slot=slot,
-                                          launched=cfg, entry=SimpleNamespace(config=cfg))
+                                          launched=cfg, entry=SimpleNamespace(config=cfg), state=ready)
     m.engines["unlisted"] = SimpleNamespace(id="unlisted", record=SimpleNamespace(pid=999999999),
-                                            slot=slot, launched=cfg, entry=SimpleNamespace(config=cfg))
+                                            slot=slot, launched=cfg, entry=SimpleNamespace(config=cfg),
+                                            state=ready)
+    # Starting, its process not listed yet: what its card lost since it was placed -- and how
+    # long it has said nothing. One waiting on the network has lost the card nothing.
+    m.engines["starting"] = SimpleNamespace(id="starting", record=None, slot=slot, launched=cfg,
+                                            entry=SimpleNamespace(config=cfg),
+                                            state=EngineState.STARTING,
+                                            free_before={"GPU-bbbb": 10.4},
+                                            last_output=t.monotonic() - 90)
     samples = [V.Sample("GPU-bbbb", 6.0, 9.9, 15.93, 50.0, 100.0, 60.0, {me: 3.5})]
     got = engine_usage(m, samples)
     assert got["listed"]["vram"] == {"GPU-bbbb": 3.5} and got["listed"]["vram_source"] == "measured"
     assert got["listed"]["host_gib"] > 0                       # this very process's memory
     assert got["unlisted"]["vram_source"] == "budget"
     assert got["unlisted"]["vram"]["GPU-bbbb"] == pytest.approx(0.25 * 15.93, abs=0.01)
+    assert got["starting"]["vram_source"] == "starting"
+    assert got["starting"]["vram"]["GPU-bbbb"] == pytest.approx(0.5)            # not its budget
+    assert 89 <= got["starting"]["quiet_seconds"] <= 92 and got["listed"]["quiet_seconds"] is None
 
 
 def test_a_slot_of_any_one_card_runs_on_whichever_is_here_and_free(tmp_path):

@@ -134,3 +134,27 @@ async def test_a_reserved_slot_is_taken_before_its_engine_launches(manager):
     with pytest.raises(NoRoom):
         manager.reserve("b", slot="card0")
     await manager.launch(first)
+
+
+def test_an_engine_whose_weights_are_all_here_never_asks_the_hub(tmp_path, monkeypatch):
+    """With the hub unreachable vLLM hangs early in a start, saying nothing; with all it
+    reads in the cache, it is told not to ask."""
+    import json
+    from vllm_untwisted.manager import OFFLINE_VAR, offline_ready
+    from vllm_untwisted.engine import EngineConfig
+    hub = tmp_path / "hub"
+    monkeypatch.setenv("HF_HUB_CACHE", str(hub))
+    snap = hub / "models--org--m" / "snapshots" / "c1"
+    snap.mkdir(parents=True)
+    (hub / "models--org--m" / "refs").mkdir()
+    (hub / "models--org--m" / "refs" / "4.0bpw").write_text("c1")
+    (snap / "model.safetensors.index.json").write_text(json.dumps(
+        {"weight_map": {"a": "model-1.safetensors", "b": "model-2.safetensors"}}))
+    (snap / "model-1.safetensors").write_bytes(b"")
+    cfg = EngineConfig(name="c", options={"model": "org/m", "revision": "4.0bpw"})
+    assert not offline_ready(cfg)                         # half of it: it needs the hub
+    (snap / "model-2.safetensors").write_bytes(b"")
+    assert offline_ready(cfg)
+    assert not offline_ready(cfg.with_options(revision="5.0bpw"))
+    assert not offline_ready(cfg.with_options(tokenizer="org/elsewhere"))
+    assert not offline_ready(EngineConfig(name="c", options=cfg.options, env={OFFLINE_VAR: "0"}))
