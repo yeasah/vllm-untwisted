@@ -380,6 +380,31 @@ polls each ready engine's `/metrics` every few seconds, keeps a short window, an
 rates to `devices.sample`'s per-engine figures, so the page gets them on the stream it
 already follows.
 
+## `cache-freshness` -- When the cache is checked against the hub, decided in one place
+
+Engines start offline and read only the cache ([docs/design.md](docs/design.md), "Engines
+never ask the hub"), so nothing notices a revision that moved upstream, or a cache that has
+gone bad, unless the appliance looks. The outcome wanted:
+
+- **Scheduled polling** for updates, each found either flagged or applied, by a setting --
+  doubling as a cache health check (lost files, dangling links, unreferenced shared
+  payloads, downloads stopped part way).
+- **A clearable indicator on the Storage tab** when something a fit exists for has an update,
+  when the cache has a health issue, or while a download runs.
+- **Check for updates now**, with the check's progress said while it runs.
+- **Update all that have fits** -- a moved revision refetched, and the fits on it marked
+  for refit, since new weights may not measure as the old did.
+- **Full verification**, explicit and scoped to what is asked: every file's hash read
+  against the hub's -- expensive, as it reads all the weights, so never scheduled.
+
+Unblocks keeping a box current without starts reaching the network, and catching a bad
+download before an engine does. **Candidate approach:** a hub op per repo listing each
+branch's commit and the commits of its weight files (`branches`, `weights_commit` already
+do most of it), compared against the snapshots the cache holds; the stale-eval check in
+`_eval_members` is the same comparison, and should share it. The health check is
+`storage.broken` and the shared store's `unreferenced` count, already computed for the
+Storage page.
+
 ## `request-progress` -- Say what a long wait is waiting on
 
 A per-request progress event on the manager's stream -- engine start phase, prefill
