@@ -17,7 +17,13 @@ interface Download {
   /** Fits or surveys about to start on it: while any are, it is theirs to cancel. */
   waiting: number;
 }
-interface Listing { cache: string; disk: { total: number; free: number } | null; repos: CachedRepo[]; downloads: Download[] }
+/** huggingface_hub's shared blob store: what it holds that no repo links, by the library. */
+interface Shared { available: boolean; unreferenced?: number; unreferenced_bytes?: number; error?: string }
+interface Broken { lost: { repo: string; link: string }[]; unused: number }
+interface Listing {
+  cache: string; disk: { total: number; free: number } | null; repos: CachedRepo[]; downloads: Download[];
+  shared?: Shared | null; broken?: Broken;
+}
 
 const size = (b: number) => (b >= 2 ** 30 ? `${(b / 2 ** 30).toFixed(1)} GiB`
   : b >= 2 ** 20 ? `${Math.round(b / 2 ** 20)} MiB` : `${Math.round(b / 1024)} KiB`);
@@ -63,6 +69,7 @@ export function Storage() {
           A file several revisions share is counted once; what taking one out frees is only what nothing
           else uses.
         </p>
+        <SharedStore shared={listing.shared} broken={listing.broken} onCleaned={load} />
         {running.map((d) => (
           <div key={d.key} className="row">
             <span className="mono">{d.key}</span>
@@ -102,11 +109,44 @@ export function Storage() {
   );
 }
 
+/** The shared blob store and links into it that lead nowhere: said, and cleared on asking --
+ * payloads by the library's own sweep, links only where no snapshot names them. */
+function SharedStore({ shared, broken, onCleaned }: { shared?: Shared | null; broken?: Broken; onCleaned: () => void }) {
+  const [error, setError] = useState<string | null>(null);
+  const litter = (shared?.unreferenced ?? 0) + (broken?.unused ?? 0);
+  if (!shared && !broken?.lost.length && !broken?.unused) return null;
+  return (
+    <div className="sharedstore">
+      {shared && !shared.available && (
+        <p className="warn">The engine's huggingface_hub cannot manage the shared blob store{shared.error ? ` (${shared.error})` : ""}:
+          payloads a removal leaves are kept, not collected.</p>
+      )}
+      {shared?.available && (
+        <p className="quiet">
+          Shared blob store: {shared.unreferenced
+            ? `${shared.unreferenced} payload${shared.unreferenced > 1 ? "s" : ""} (${size(shared.unreferenced_bytes ?? 0)}) no repo links`
+            : "nothing unreferenced"}
+          {broken?.unused ? ` · ${broken.unused} link${broken.unused > 1 ? "s" : ""} to payloads gone, unused` : ""}
+          {litter > 0 && <> <Act className="add" run={() => api.cleanStorage().then(onCleaned).catch((e) => setError(e.message))}>clean up</Act></>}
+        </p>
+      )}
+      {broken && broken.lost.length > 0 && (
+        <p className="warn" title={broken.lost.map((l) => `${l.repo}: ${l.link}`).join("\n")}>
+          {broken.lost.length} file{broken.lost.length > 1 ? "s" : ""} lost from {[...new Set(broken.lost.map((l) => l.repo))].join(", ")}:
+          their snapshot names a payload no longer there. Downloading the revision again restores it.
+        </p>
+      )}
+      {error && <p className="error">{error}</p>}
+    </div>
+  );
+}
+
 function RevRow({ repo, rev, onRemoved }: { repo: CachedRepo; rev: Rev; onRemoved: () => void }) {
   const [asking, setAsking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const remove = () => api.removeStorage(repo.kind, repo.repo, rev.commit)
-    .then(() => { setAsking(false); onRemoved(); }).catch((e) => setError(e.message));
+    .then((r) => { setAsking(false); if (r?.note) setError(r.note); onRemoved(); })
+    .catch((e) => setError(e.message));
   return (
     <tr>
       <td title={rev.commits.join("\n")}>

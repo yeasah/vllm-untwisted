@@ -12,6 +12,7 @@ where the thing is and the revision it was read at, which is what callers pin.
     python -I hub_fetch.py '{"op": "adapter", "repo": ..., "path": ..., "revision": ...}'
     python -I hub_fetch.py '{"op": "size", "repo": ..., "revision": ...}'
     python -I hub_fetch.py '{"op": "snapshot", "repo": ..., "revision": ...}'
+    python -I hub_fetch.py '{"op": "shared", "cache": ..., "sweep": [...] | "all" | null}'
 """
 
 from __future__ import annotations
@@ -185,6 +186,32 @@ def weights_commit(request: dict) -> dict:
     return {"commit": newest.oid if newest else None}
 
 
+def shared(request: dict) -> dict:
+    """The shared blob store of huggingface_hub 2.x (`storage.py`): what it holds that no
+    repo links any more, and -- with `sweep` the payloads to collect, or "all" for every one
+    unreferenced -- collected, by the library's own sweep, which locks each payload and
+    re-reads its manifest so a download relinking it meanwhile wins. Without a library that
+    knows the store, says so and touches nothing."""
+    cache = Path(request["cache"])
+    try:
+        from huggingface_hub.utils import _shared_blobs as sb
+        sweep_one, unreferenced = sb.sweep_shared_blob, sb.unreferenced_shared_blobs
+    except (ImportError, AttributeError):
+        return {"available": False}
+    left = {str(k): int(v) for k, v in unreferenced(cache).items()}
+    out = {"available": True, "freed": 0, "swept": 0}
+    wanted = request.get("sweep")
+    targets = list(left) if wanted == "all" else list(wanted or [])
+    for path in targets:
+        freed = sweep_one(Path(path), cache_dir=cache)
+        out["freed"] += freed
+        out["swept"] += 1 if freed else 0
+    if targets:
+        left = {str(k): int(v) for k, v in unreferenced(cache).items()}
+    out.update(unreferenced=len(left), unreferenced_bytes=sum(left.values()))
+    return out
+
+
 def main(argv: list[str]) -> None:
     request = json.loads(argv[1])
     op = request.pop("op")
@@ -204,6 +231,8 @@ def main(argv: list[str]) -> None:
         out = snapshot(request)
     elif op == "weights_commit":
         out = weights_commit(request)
+    elif op == "shared":
+        out = shared(request)
     else:
         raise SystemExit(f"no operation {op!r}")
     json.dump(out, sys.stdout)

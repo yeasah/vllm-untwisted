@@ -60,6 +60,13 @@ export function Settings() {
                  onChange={(e) => set({ router_requires_key: e.target.checked })} />
           clients need an API key
         </label>
+        <Text label="Models said to be owned by" value={settings.models_owned_by ?? "untwisted"} placeholder="untwisted"
+              onSet={(v) => set({ models_owned_by: v || "untwisted" })} />
+        <p className="quiet">
+          What <span className="mono">/v1/models</span> reports. Some clients only read the list from a server whose
+          models a known engine owns -- opencode takes <span className="mono">vllm</span> or <span className="mono">lmstudio</span>,
+          nothing else -- so set it to one of those for them to find every model without being told.
+        </p>
         {!settings.router_requires_key && (
           <p className="warn">
             Anyone who can reach the router can use every model. Only for a box nobody else can reach --

@@ -358,3 +358,13 @@ async def test_a_stream_cut_off_by_a_stop_by_hand_says_so(app, manager, endpoint
         await c.post(f"/api/engines/{engine.id}/stop")
     await asyncio.wait_for(reading, 10)
     assert "engine_stopped" in events[-1]
+
+
+async def test_models_can_say_a_known_engine_owns_them(manager, endpoint):
+    """opencode probes /v1/models only from a server whose models vllm or lmstudio own."""
+    owners = lambda r: {m["owned_by"] for m in r.json()["data"]}
+    assert owners(await endpoint.get("/v1/models")) == {"untwisted"}
+    manager.store.set_setting("models_owned_by", "vllm")
+    assert owners(await endpoint.get("/v1/models")) == {"vllm"}
+    with pytest.raises(ValueError):
+        manager.store.set_setting("models_owned_by", " ")

@@ -49,7 +49,7 @@ def test_only_downloads_of_weights_are_listed_with_what_each_alone_holds(cache):
 
 
 def test_a_revision_taken_out_frees_only_what_nothing_else_links(cache):
-    freed = S.remove(cache, "model", "org/m-exl3", "a" * 40)
+    freed = S.remove(cache, "model", "org/m-exl3", "a" * 40).freed
     assert freed == 4000
     root = cache / "models--org--m-exl3"
     assert (root / "blobs" / "cfg").exists()                    # the facts read still links it
@@ -63,28 +63,65 @@ def test_the_last_snapshot_out_takes_the_repo_with_it(cache):
     root = cache / "models--org--small"
     blob(root, "w", 100)
     snap(root, "f" * 40, {"model.safetensors": "w"}, ref="main")
-    assert S.remove(cache, "model", "org/small", "f" * 40) == 100
+    assert S.remove(cache, "model", "org/small", "f" * 40).freed == 100
     assert not root.exists()
 
 
-def test_a_file_kept_once_for_the_whole_cache_is_freed_only_when_nothing_links_it(cache):
-    """Newer hubs keep large files once, in a store every repo's blobs link into."""
-    store = cache / "blobs" / "ab"
-    store.mkdir(parents=True)
-    (store / "abcd").write_bytes(b"x" * 9000)
-    for name in ("org/one", "org/two"):
+XET = "ab" * 32
+
+
+def shared_cache(cache: Path):
+    """Two repos sharing one payload in the hub's shared blob store, built by the library's
+    own calls -- the payload once at blobs/ab/<hash>, each repo's blob a link to it, and a
+    manifest of the links beside it."""
+    sb = pytest.importorskip("huggingface_hub.utils._shared_blobs")
+    for name, etag in (("org/one", "e1"), ("org/two", "e2")):
         root = cache / f"models--{name.replace('/', '--')}"
         (root / "blobs").mkdir(parents=True)
-        os.symlink(store / "abcd", root / "blobs" / "sha")
-        snap(root, "1" * 40, {"model.safetensors": "sha"}, ref="main")
+        if name == "org/one":
+            (root / "blobs" / etag).write_bytes(b"x" * 9000)
+            assert sb.publish_blob_to_shared_store(blob_path=str(root / "blobs" / etag), xet_hash=XET,
+                                                   cache_dir=cache, expected_size=9000)
+        else:
+            assert sb.try_link_from_shared_store(blob_path=str(root / "blobs" / etag), xet_hash=XET,
+                                                 cache_dir=cache, expected_size=9000)
+        snap(root, "1" * 40, {"model.safetensors": etag}, ref="main")
+    return cache / "blobs" / XET[:2] / XET
+
+
+def test_a_shared_payload_is_freed_only_when_nothing_links_it_and_only_by_the_sweep(cache):
+    """Newer hubs keep large files once, in a store every repo's blobs link into. A payload
+    is the library's to remove -- by its sweep, which keeps the manifest beside it true --
+    and only once no repo links it."""
+    from vllm_untwisted import hub_fetch
+    payload = shared_cache(cache)
     one = next(r for r in S.scan(cache) if r.repo == "org/one")
     assert (one.revisions[0].bytes, one.revisions[0].own_bytes) == (9000, 0)   # two share it
-    assert S.remove(cache, "model", "org/one", "1" * 40) == 0
-    assert (store / "abcd").exists()
+    gone = S.remove(cache, "model", "org/one", "1" * 40)
+    assert (gone.freed, gone.shared) == (0, []) and payload.exists()
     two = next(r for r in S.scan(cache) if r.repo == "org/two")
-    assert two.revisions[0].own_bytes == 9000                                   # now its alone
-    assert S.remove(cache, "model", "org/two", "1" * 40) == 9000
-    assert not (store / "abcd").exists()
+    assert two.revisions[0].own_bytes == 9000                                   # now it's alone
+    gone = S.remove(cache, "model", "org/two", "1" * 40)
+    # Left for the sweep, not unlinked: the manifest is the library's.
+    assert (gone.freed, gone.shared, gone.shared_bytes) == (0, [str(payload)], 9000)
+    assert payload.exists()
+    swept = hub_fetch.shared({"cache": str(cache), "sweep": gone.shared})
+    assert swept["freed"] == 9000 and swept["unreferenced"] == 0
+    assert not payload.exists() and not payload.with_name(XET + ".refs").exists()
+
+
+def test_links_to_payloads_gone_are_lost_files_or_litter(cache):
+    """What removing payloads by hand left: a repo's link to a payload no longer there --
+    a lost file where a snapshot still names it, litter to take out where none does."""
+    payload = shared_cache(cache)
+    payload.chmod(0o600)
+    payload.unlink()
+    extra = cache / "models--org--two" / "blobs" / "e3"
+    os.symlink(payload, extra)                                   # named by no snapshot
+    found = {(b.repo, Path(b.link).name, b.used) for b in S.broken(cache)}
+    assert found == {("org/one", "e1", True), ("org/two", "e2", True), ("org/two", "e3", False)}
+    assert S.clear_broken(cache) == 1 and not os.path.lexists(extra)
+    assert all(b.used for b in S.broken(cache))                  # lost files stay, said
 
 
 @pytest.fixture
@@ -125,5 +162,27 @@ def test_snapshots_of_the_same_weights_are_one_download(cache):
     by = {tuple(r.names): r for r in S.scan(cache)[0].revisions}
     six = by[("6.0bpw",)]
     assert sorted(six.commits) == ["b" * 40, "e" * 40] and six.own_bytes == 6017
-    assert S.remove(cache, "model", "org/m-exl3", "b" * 40) == 6017
+    assert S.remove(cache, "model", "org/m-exl3", "b" * 40).freed == 6017
     assert not (m / "snapshots" / ("e" * 40)).exists()
+
+
+async def test_a_removal_through_the_api_sweeps_what_it_freed(api, cache, monkeypatch):
+    """The sweep runs in the engine's environment; here, in this one, as it would there."""
+    from vllm_untwisted import hub_fetch, templates
+    payload = shared_cache(cache)
+
+    async def in_process(request, launcher, timeout=0):
+        assert request["op"] == "shared"
+        return hub_fetch.shared({k: v for k, v in request.items() if k != "op"})
+    monkeypatch.setattr(templates, "run", in_process)
+    before = (await api.get("/api/storage")).json()
+    assert before["shared"]["unreferenced"] == 0 and before["broken"] == {"lost": [], "unused": 0}
+    for repo in ("org/one", "org/two"):
+        r = await api.delete("/api/storage", params={"kind": "model", "repo": repo, "commit": "1" * 40})
+    assert r.json() == {"freed": 9000, "note": None} and not payload.exists()
+    # Litter an unaware delete left, cleared on asking.
+    extra = cache / "models--org--m-exl3" / "blobs" / "dangling"
+    os.symlink(cache / "blobs" / "ff" / ("f" * 64), extra)
+    assert (await api.get("/api/storage")).json()["broken"]["unused"] == 1
+    done = (await api.post("/api/storage/clean")).json()
+    assert done["links_removed"] == 1 and done["broken"]["unused"] == 0

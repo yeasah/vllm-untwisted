@@ -181,20 +181,21 @@ class Router:
         key may use. Availability is the appliance's to arrange, not something a client
         should have to watch."""
         data = []
+        owner = str(self.store.settings()["models_owned_by"])
         for intent in self.store.intents():
             if key is not None and key.models is not None and intent.id not in key.models:
                 continue
             context = self._context_of(intent)
             sized = {"max_model_len": context} if context else {}
             data.append({"id": intent.handle, "object": "model", "created": 0,
-                         "owned_by": "untwisted", **sized,
+                         "owned_by": owner, **sized,
                          **({"description": intent.description}
                             if intent.description else {})})
             for link in intent.modes:
                 mode = self.store.get_entry(link.mode_id)
                 # As vLLM lists a LoRA: under the model it runs on.
                 data.append({"id": f"{intent.handle}:{link.as_}", "object": "model",
-                             "created": 0, "owned_by": "untwisted", "parent": intent.handle,
+                             "created": 0, "owned_by": owner, "parent": intent.handle,
                              **sized,
                              **({"description": mode.description}
                                 if mode and mode.description else {}),

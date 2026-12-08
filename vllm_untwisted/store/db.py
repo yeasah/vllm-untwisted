@@ -397,6 +397,10 @@ SETTINGS_DEFAULTS: dict[str, object] = {
     # priorities -- the most capable model when it can be had -- or "smallest", the least
     # resources, leaving the most room for other models at once.
     "placement": "best",
+    # What `/v1/models` says owns each model. Some clients only probe a server whose
+    # models a known engine owns -- opencode takes "vllm" or "lmstudio", nothing else
+    # (found by the user, 2026-12-08) -- so it can be said as one of those.
+    "models_owned_by": "untwisted",
 }
 
 #: What a router key may reach beyond the OpenAI endpoints (`router.py`).
@@ -1241,6 +1245,8 @@ class Store:
     def set_setting(self, key: str, value: object) -> None:
         if key not in SETTINGS_DEFAULTS:
             raise KeyError(f"no setting {key!r}; there are {', '.join(SETTINGS_DEFAULTS)}")
+        if key == "models_owned_by" and (not isinstance(value, str) or not value.strip()):
+            raise ValueError("models_owned_by is a name, such as untwisted, vllm or lmstudio")
         if key == "placement" and value not in ("best", "smallest"):
             raise ValueError("placement is 'best' or 'smallest'")
         if type(value) is not type(SETTINGS_DEFAULTS[key]) and not (

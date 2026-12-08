@@ -8,6 +8,14 @@ and a revision's own cost is the files nothing outside it resolves to -- in its 
 other -- and taking it out frees those and no more (as the plugin's `tools/hfcache prune`
 reckons it).
 
+**The shared blob store** (huggingface_hub 2.x): Xet payloads kept once at
+`<cache>/blobs/<xx>/<hash>`, each repo's `blobs/<etag>` a link to one, and a `.refs`
+manifest beside it listing the links. Its payloads are never unlinked here: a removal takes
+out the repo's own links, and the payloads that frees are collected by the library's sweep
+(`hub_fetch.shared`, in the engine's environment), which locks each and re-reads its
+manifest. Removing them by hand, as this once did, left manifests naming links that were
+gone (found on the user's cache, 2026-12-08).
+
 Only snapshots with weights in them are listed: reading a checkpoint's facts, its card or an
 adapter's config leaves snapshots of a few small files, which are the catalogue's business
 and cost nothing worth a line. Snapshots holding the same weights -- a branch whose commit
@@ -19,9 +27,21 @@ engine's environment's and not the manager's.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
+
+#: A shared-store payload's name: its Xet hash.
+XET_HASH = re.compile(r"[0-9a-f]{64}")
+
+
+def shared_payload(path: str, cache: Path) -> bool:
+    """Whether a real file is a payload of the shared blob store -- the library's to remove."""
+    p = Path(path)
+    return (p.parent.parent == (cache / "blobs").resolve() and XET_HASH.fullmatch(p.name) is not None
+            and p.parent.name == p.name[:2])
+
 
 #: Files that make a snapshot a download of weights, not a read of its metadata.
 WEIGHTS = (".safetensors", ".gguf", ".bin", ".pt", ".pth")
@@ -153,10 +173,20 @@ def scan(cache: Path) -> list[Repo]:
     return sorted(out, key=lambda r: -r.bytes)
 
 
-def remove(cache: Path, kind: str, repo: str, commit: str) -> int:
+@dataclass
+class Removed:
+    #: Bytes freed here, and the shared payloads the removal leaves unreferenced -- for the
+    #: library's sweep to collect, with what they hold.
+    freed: int = 0
+    shared: list[str] = field(default_factory=list)
+    shared_bytes: int = 0
+
+
+def remove(cache: Path, kind: str, repo: str, commit: str) -> Removed:
     """Take a revision out -- its snapshot and any others of the same weights, the refs
     naming them, the repo's blobs only they used, and the files nothing else in the cache
-    resolves to; the whole repo, if nothing of it is left. The bytes freed."""
+    resolves to; the whole repo, if nothing of it is left. Shared-store payloads are not
+    removed but returned, for the library's sweep."""
     found = next((r for x in scan(cache) if (x.kind, x.repo) == (kind, repo)
                   for r in x.revisions if commit in r.commits), None)
     if found is None:
@@ -169,7 +199,15 @@ def remove(cache: Path, kind: str, repo: str, commit: str) -> int:
                             if k[:2] == (kind, repo) and k[2] not in gone))
     anywhere = set().union(*(v for k, v in c.links.items()
                              if not (k[:2] == (kind, repo) and k[2] in gone)))
-    freed = sum(c.size(real) for real in mine - anywhere if os.path.isfile(real))
+    out = Removed()
+    for real in mine - anywhere:
+        if not os.path.isfile(real):
+            continue
+        if shared_payload(real, cache):
+            out.shared.append(real)
+            out.shared_bytes += c.size(real)
+        else:
+            out.freed += c.size(real)
     # The repo's own blob entries -- files, or links into a shared store -- that only the
     # revisions going used.
     blobs = root / "blobs"
@@ -177,9 +215,10 @@ def remove(cache: Path, kind: str, repo: str, commit: str) -> int:
         real = os.path.realpath(b)
         if real in mine and real not in in_repo:
             b.unlink()
-    # And what they resolve to, where nothing else does.
+    # And what they resolve to, where nothing else does -- but a shared payload, whose
+    # manifest and lock are the library's.
     for real in mine - anywhere:
-        if os.path.isfile(real):
+        if os.path.isfile(real) and not shared_payload(real, cache):
             os.unlink(real)
     for x in gone:
         shutil.rmtree(root / "snapshots" / x)
@@ -193,4 +232,48 @@ def remove(cache: Path, kind: str, repo: str, commit: str) -> int:
     if not (snaps.is_dir() and any(snaps.iterdir())):
         shutil.rmtree(root)
         shutil.rmtree(cache / ".locks" / root.name, ignore_errors=True)
-    return freed
+    return out
+
+
+@dataclass
+class Broken:
+    """A repo's blob that links to a shared payload no longer there."""
+    kind: str
+    repo: str
+    link: str
+    #: A snapshot still names it: that file is lost, and comes back by downloading it
+    #: again. Unused, it is litter, and safe to take out.
+    used: bool
+
+
+def broken(cache: Path) -> list[Broken]:
+    """Every dangling repo blob, and whether a snapshot still uses it."""
+    out = []
+    if not cache.is_dir():
+        return out
+    for root in sorted(cache.iterdir()):
+        blobs = root / "blobs"
+        if "s--" not in root.name or not blobs.is_dir():
+            continue
+        dangling = {str(b) for b in blobs.iterdir() if b.is_symlink() and not b.exists()}
+        if not dangling:
+            continue
+        used = set()
+        for f in (root / "snapshots").rglob("*") if (root / "snapshots").is_dir() else []:
+            if f.is_symlink():
+                used.add(os.path.normpath(f.parent / os.readlink(f)))
+        kind, _, rest = root.name.partition("s--")
+        out += [Broken(kind, rest.replace("--", "/"), d, d in used) for d in sorted(dangling)]
+    return out
+
+
+def clear_broken(cache: Path) -> int:
+    """Take out the dangling repo blobs no snapshot uses. How many."""
+    gone = 0
+    for b in broken(cache):
+        if not b.used:
+            with_link = Path(b.link)
+            if with_link.is_symlink() and not with_link.exists():
+                with_link.unlink()
+                gone += 1
+    return gone

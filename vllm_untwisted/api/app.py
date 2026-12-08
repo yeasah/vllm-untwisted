@@ -2183,8 +2183,24 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                    if names_it(e.launched or e.entry.config)]
         return configs, engines
 
+    async def _shared(cache: Path, sweep=None) -> dict | None:
+        """The shared blob store, by the library in the engine's environment: None where
+        the cache has none; what it holds unreferenced; and, with `sweep`, collected."""
+        if not (cache / "blobs" / ".huggingface-shared-blobs").is_file():
+            return None
+        try:
+            return await templates.run({"op": "shared", "cache": str(cache), "sweep": sweep},
+                                       DEFAULT_LAUNCHER, timeout=600.0)
+        except engine_env.EngineEnvError as exc:
+            return {"available": False, "error": str(exc)}
+
+    def _broken_out(cache: Path) -> dict:
+        found = storage.broken(cache)
+        return {"lost": [{"repo": b.repo, "link": b.link} for b in found if b.used],
+                "unused": sum(1 for b in found if not b.used)}
+
     @api.get("/storage")
-    def list_storage() -> dict:
+    async def list_storage() -> dict:
         """What the hub cache holds: every repo with a revision of weights downloaded --
         each revision's size, what only it holds (what removing it frees), when it came,
         and what names or runs it -- and the downloads under way."""
@@ -2201,10 +2217,21 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         except OSError:
             free = None
         return {"cache": str(cache), "disk": free, "repos": repos,
-                "downloads": [_download_out(j) for j in app.state.downloads.values()]}
+                "downloads": [_download_out(j) for j in app.state.downloads.values()],
+                "shared": await _shared(cache), "broken": _broken_out(cache)}
+
+    @api.post("/storage/clean")
+    async def clean_storage() -> dict:
+        """What the cache holds that nothing uses: shared payloads no repo links -- collected
+        by the library's sweep -- and links to payloads gone that no snapshot names."""
+        cache = hub_cache()
+        shared = await _shared(cache, sweep="all")
+        cleared = storage.clear_broken(cache)
+        app.state.events.publish("storage.changed", freed=(shared or {}).get("freed", 0))
+        return {"shared": shared, "links_removed": cleared, "broken": _broken_out(cache)}
 
     @api.delete("/storage")
-    def remove_storage(kind: str, repo: str, commit: str) -> dict:
+    async def remove_storage(kind: str, repo: str, commit: str) -> dict:
         """Take a revision out of the cache. Not while an engine runs it; a configuration
         that names it would download it again when started."""
         cache = hub_cache()
@@ -2216,9 +2243,18 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         if running:
             raise HTTPException(409, f"{repo} at {', '.join(found.names) or commit[:12]} is "
                                 f"running ({running[0]}); stop it first")
-        freed = storage.remove(cache, kind, repo, commit)
+        removed = storage.remove(cache, kind, repo, commit)
+        freed, note = removed.freed, None
+        if removed.shared:
+            # The payloads it left unreferenced, collected by the library -- or left, said.
+            swept = await _shared(cache, sweep=removed.shared)
+            if swept and swept.get("available"):
+                freed += swept.get("freed", 0)
+            else:
+                note = (f"{removed.shared_bytes / 2**30:.1f} GiB of shared payloads were left "
+                        f"in place: the engine's huggingface_hub cannot collect them")
         app.state.events.publish("storage.changed", repo=repo, freed=freed)
-        return {"freed": freed}
+        return {"freed": freed, "note": note}
 
     # -- devices: the cards, and what their memory has done --------------------------------
 

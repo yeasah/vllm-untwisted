@@ -122,6 +122,8 @@ export interface Settings {
   default_intent: string;
   /** Which of a model's free slots it starts in: its most capable fit, or the least resources. */
   placement: "best" | "smallest";
+  /** What /v1/models says owns each model: some clients probe only for vllm or lmstudio. */
+  models_owned_by: string;
 }
 
 export interface CatalogueModel {
@@ -405,7 +407,7 @@ export const api = {
   activity: () => call<{ running: Record<string, unknown> | null }>("GET", "/api/activity"),
   storage: () => call<unknown>("GET", "/api/storage"),
   removeStorage: (kind: string, repo: string, commit: string) =>
-    call<{ freed: number }>("DELETE", `/api/storage?kind=${encodeURIComponent(kind)}&repo=${encodeURIComponent(repo)}&commit=${encodeURIComponent(commit)}`),
+    call<{ freed: number; note?: string | null }>("DELETE", `/api/storage?kind=${encodeURIComponent(kind)}&repo=${encodeURIComponent(repo)}&commit=${encodeURIComponent(commit)}`),
   cancelFit: () => call<{ cancelled: boolean }>("POST", "/api/fit/cancel"),
   acceptFit: () => call<{ slot: string }>("POST", "/api/fit/accept"),
   createIntent: (body: { name: string; handle: string; model: string; requirements: Requirements;
@@ -415,6 +417,7 @@ export const api = {
   unqueueFit: (id: string) => call<void>("DELETE", `/api/fit/queue/${encodeURIComponent(id)}`),
   fitsNeeded: () => call<FitNeed[]>("GET", "/api/fits/needed"),
   fitAll: () => call<{ fits: { name: string; slots: string[] }[] }>("POST", "/api/fits/all"),
+  cleanStorage: () => call<unknown>("POST", "/api/storage/clean"),
   cancelDownload: (repo: string, revision: string) =>
     call<unknown>("POST", "/api/downloads/cancel", { repo, revision }),
   me: async (): Promise<Me> => {
