@@ -46,31 +46,29 @@ log = logging.getLogger(__name__)
 OFFLINE_VAR = "HF_HUB_OFFLINE"
 
 
-def offline_ready(config: EngineConfig) -> bool:
-    """Whether everything an engine reads from the hub is in the cache: the model's weights
-    at its revision, and a tokenizer named apart. Adapters are given as local paths and
-    templates fetched by the manager, so neither asks. A model given as a local path needs
-    the hub for nothing. An environment that says otherwise is left to."""
-    if OFFLINE_VAR in config.env:
-        return False
+def needs(config: EngineConfig) -> list[tuple[str, str, bool]]:
+    """What an engine would read from the hub that the cache does not hold: (repo, revision,
+    whether it is weights) -- the model's weights at its revision, and a tokenizer or draft
+    model named apart. Adapters are given as local paths and templates read by the manager,
+    so neither is here. A model given as a local path needs nothing."""
+    out = []
     model = config.option("model")
-    if not isinstance(model, str) or not model:
-        return False
-    if not Path(model).is_dir() and not adapters.weights_cached(
-            model, str(config.option("revision") or "main")):
-        return False
+    if isinstance(model, str) and model and not Path(model).is_dir():
+        revision = str(config.option("revision") or "main")
+        if not adapters.weights_cached(model, revision):
+            out.append((model, revision, True))
     tokenizer = config.option("tokenizer")
     if isinstance(tokenizer, str) and tokenizer != model and not Path(tokenizer).is_dir():
-        rev = str(config.option("tokenizer_revision") or "main")
-        if adapters.snapshot(tokenizer, rev) is None:
-            return False
-    # A draft model of its own, for speculative decoding: read from the hub as the model is.
+        revision = str(config.option("tokenizer_revision") or "main")
+        if adapters.snapshot(tokenizer, revision) is None:
+            out.append((tokenizer, revision, False))
     spec = config.option("speculative_config")
     draft = spec.get("model") if isinstance(spec, dict) else None
     if isinstance(draft, str) and draft != model and not Path(draft).is_dir():
-        if adapters.snapshot(draft, str(spec.get("revision") or "main")) is None:
-            return False
-    return True
+        revision = str(spec.get("revision") or "main")
+        if not adapters.weights_cached(draft, revision):
+            out.append((draft, revision, True))
+    return out
 
 
 #: How long an intent stopped by hand is held from starting on demand: long enough for a
@@ -167,6 +165,8 @@ class Engine:
     #: Stopped by someone, not by idling or a switch: a request it was serving is told so,
     #: and not retried into starting it again (`Manager.hold`).
     stopped_by_hand: bool = False
+    #: What it is waiting to have downloaded before it starts, if anything: repo@revision.
+    downloading: str | None = None
     #: Its fit is degraded by a shrunk slot, without an expert cache to give up: started
     #: with `max_model_len: auto`, for vLLM to find the context that fits (`fit.assess`).
     auto_context: bool = False
@@ -636,10 +636,12 @@ class Manager:
             config = self._sized(engine.entry.config, engine.slot, engine.utilization)
             if engine.auto_context:
                 config = config.with_options(max_model_len="auto")
-            if offline_ready(config):
-                # Everything it reads is here: it need not ask the hub, and must not wait
-                # on it -- with the hub unreachable (a broken IPv6 route, 2026-12-08) vLLM
-                # hangs early in its start, saying nothing, for longer than anyone waits.
+            if OFFLINE_VAR not in config.env:
+                # An engine never asks the hub: what it reads is downloaded before it starts
+                # (`needs`), and when the cache is freshened is the appliance's decision, not
+                # every start's. Faster, and loud where something was missed -- where with
+                # the hub unreachable (a broken IPv6 route, 2026-12-08) vLLM hung early in
+                # its start, saying nothing, for longer than anyone waits.
                 config = EngineConfig(name=config.name, options=config.options,
                                       launcher=config.launcher,
                                       env={**config.env, OFFLINE_VAR: "1"})

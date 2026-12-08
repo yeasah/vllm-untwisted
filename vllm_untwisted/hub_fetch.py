@@ -56,7 +56,15 @@ def template(entry: dict) -> dict:
 
     repo, path = entry["repo"], entry.get("path") or DEFAULT_TEMPLATE
     try:
-        local = Path(hf_hub_download(repo, path, revision=entry.get("revision")))
+        # The cache first: a start reads what is here, and asks the hub only for what is
+        # not -- when the appliance freshens what it holds is its own decision, not each
+        # start's (docs/design.md, "Engines never ask the hub").
+        local = Path(hf_hub_download(repo, path, revision=entry.get("revision"),
+                                     local_files_only=True))
+    except LocalEntryNotFoundError:
+        local = None
+    try:
+        local = local or Path(hf_hub_download(repo, path, revision=entry.get("revision")))
     except LocalEntryNotFoundError as exc:
         # Not "the repo has no such file": it is not in the cache, and the hub could not
         # be asked. Caught first, since it is a kind of EntryNotFoundError.

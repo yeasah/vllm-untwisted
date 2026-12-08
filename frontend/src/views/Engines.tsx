@@ -126,6 +126,9 @@ export function Engines() {
                   {e.standby ? <span className="tag" title="the default model, kept ready: anything that needs its slot takes it at once">standby</span> : null}</td>
                 <td>{e.slot}</td>
                 <td><span className={`state ${e.state}`}>{e.state}</span>
+                  {e.state === "starting" && e.downloading && (
+                    <span className="quiet" title="it starts offline: what it reads is downloaded first"> · downloading {e.downloading}</span>
+                  )}
                   {e.state === "starting" && quietly(usage[e.id]) && (
                     <span className="warn" title={quietly(usage[e.id])!}> · quiet {usage[e.id]!.quiet_seconds}s</span>
                   )}

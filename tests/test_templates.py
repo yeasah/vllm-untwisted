@@ -211,7 +211,11 @@ def test_a_repo_template_is_the_default_name_or_a_named_path(monkeypatch, tmp_pa
 
     from vllm_untwisted import hub_fetch
 
-    def download(repo, path, revision=None):
+    from huggingface_hub.errors import LocalEntryNotFoundError
+
+    def download(repo, path, revision=None, local_files_only=False):
+        if local_files_only:
+            raise LocalEntryNotFoundError(path)        # nothing cached: the hub is asked
         if path not in present:
             raise EntryNotFoundError(path)
         local = tmp_path / "snapshots" / "abc" / path
@@ -245,3 +249,22 @@ async def test_a_cached_file_that_differs_from_its_pin_is_refused(manager, endpo
     (cache / "sharp.jinja").write_text("{{ 'not what was pinned' }}")
     r = await endpoint.post("/v1/chat/completions", json=chat("alpha:sharp"), timeout=30.0)
     assert r.status_code == 503 and "is not what was pinned" in r.json()["error"]["message"]
+
+
+
+def test_a_template_in_the_cache_is_read_without_asking_the_hub(monkeypatch, tmp_path):
+    """When the cache is freshened is the appliance's decision, not each start's."""
+    import huggingface_hub
+
+    from vllm_untwisted import hub_fetch
+    local = tmp_path / "snapshots" / "abc" / "chat_template.jinja"
+    local.parent.mkdir(parents=True)
+    local.write_text("{{ x }}")
+    asked = []
+
+    def download(repo, path, revision=None, local_files_only=False):
+        asked.append(local_files_only)
+        return str(local)
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", download)
+    got = hub_fetch.template({"type": "hf_repo", "repo": "org/t"})
+    assert got["text"] == "{{ x }}" and asked == [True]

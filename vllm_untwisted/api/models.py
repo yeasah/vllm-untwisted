@@ -119,6 +119,8 @@ class EngineOut(BaseModel):
     trial: bool = False
     #: The default model kept hot and not yet asked for: anything may take its slot.
     standby: bool = False
+    #: What it waits to have downloaded before it starts: repo@revision.
+    downloading: str | None = None
     #: Under WSL: the plugin's line saying Windows is paging its VRAM to host RAM, while it
     #: is -- slow, not failing.
     paging: str | None = None

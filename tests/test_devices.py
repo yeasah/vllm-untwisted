@@ -289,6 +289,7 @@ def test_what_an_engine_holds_is_measured_where_its_processes_are_listed(tmp_pat
                                             entry=SimpleNamespace(config=cfg),
                                             state=EngineState.STARTING,
                                             free_before={"GPU-bbbb": 10.4},
+                                            downloading=None,
                                             last_output=t.monotonic() - 90)
     samples = [V.Sample("GPU-bbbb", 6.0, 9.9, 15.93, 50.0, 100.0, 60.0, {me: 3.5})]
     got = engine_usage(m, samples)

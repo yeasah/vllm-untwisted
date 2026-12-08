@@ -91,3 +91,49 @@ def test_a_grid_shows_a_readable_number_of_contexts():
     cols = choose.columns(2048, 262144, 8192)
     assert len(cols) <= choose.COLUMNS + 1 and cols[0] == 2048 and cols[-1] == 262144
     assert 8192 in cols and all(c % 1024 == 0 for c in cols)
+
+
+async def test_a_start_downloads_what_it_lacks_first_then_starts_offline(tmp_path, monkeypatch):
+    """Offline, an engine cannot fetch its weights: a start of one never downloaded fetches
+    them first, through the same download as anyone's, the engine said to be downloading."""
+    import sys
+    from pathlib import Path
+    from vllm_untwisted.api import app as app_module
+    from vllm_untwisted.api.app import start_in_background
+    from vllm_untwisted.engine import EngineConfig, Supervisor
+    from vllm_untwisted.manager import OFFLINE_VAR
+    fake = (sys.executable, str(Path(__file__).parent / "fake_engine.py"))
+    monkeypatch.setattr(app_module, "DEFAULT_LAUNCHER", fake)     # the fake, as vLLM
+    hub = tmp_path / "hub"
+    monkeypatch.setenv("HF_HUB_CACHE", str(hub))
+
+    async def hub_fetch(request, launcher, timeout=0):
+        root = hub / "models--org--new"
+        if request["op"] == "size":
+            return {"bytes": 10, "commit": "c" * 40}
+        snap = root / "snapshots" / ("c" * 40)
+        snap.mkdir(parents=True, exist_ok=True)
+        (snap / "model.safetensors").write_bytes(b"x" * 10)
+        (root / "refs").mkdir(exist_ok=True)
+        (root / "refs" / "main").write_text("c" * 40)
+        return {"path": str(snap), "revision": "c" * 40}
+    monkeypatch.setattr(templates, "run", hub_fetch)
+    store = Store(tmp_path / "s.db")
+    app = create_app(store, Manager(store, lambda: Supervisor(start_timeout=15.0, poll_interval=0.05,
+                                                              shm_root=str(tmp_path)),
+                                    fingerprint={}, reap_orphans=False, gpus=[]), require_login=False)
+    store.add(EngineConfig(name="new", options={"model": "org/new"}, launcher=fake))
+    async with app.state.events.subscribe() as queue:
+        engine = app.state.manager.reserve("new")
+        started = await start_in_background(app, engine)
+        said = []
+        while not queue.empty():
+            e = queue.get_nowait()
+            if e.type == "engine.state":
+                said.append(e.data.get("downloading"))
+    assert "org/new@main" in said
+    assert started is not None and started.ok
+    assert started.engine.launched.env[OFFLINE_VAR] == "1"
+    assert (hub / "models--org--new" / "snapshots" / ("c" * 40) / "model.safetensors").is_file()
+    await app.state.manager.stop()
+    store.close()

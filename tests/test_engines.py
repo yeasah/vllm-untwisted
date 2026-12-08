@@ -136,11 +136,12 @@ async def test_a_reserved_slot_is_taken_before_its_engine_launches(manager):
     await manager.launch(first)
 
 
-def test_an_engine_whose_weights_are_all_here_never_asks_the_hub(tmp_path, monkeypatch):
-    """With the hub unreachable vLLM hangs early in a start, saying nothing; with all it
-    reads in the cache, it is told not to ask."""
+def test_what_an_engine_would_read_from_the_hub_is_known_before_it_starts(tmp_path, monkeypatch):
+    """It starts offline -- never asking the hub, which hangs a start when unreachable -- so
+    what it reads is downloaded first: the model's weights, and a tokenizer or draft model
+    named apart, where the cache lacks them."""
     import json
-    from vllm_untwisted.manager import OFFLINE_VAR, offline_ready
+    from vllm_untwisted.manager import needs
     from vllm_untwisted.engine import EngineConfig
     hub = tmp_path / "hub"
     monkeypatch.setenv("HF_HUB_CACHE", str(hub))
@@ -152,9 +153,27 @@ def test_an_engine_whose_weights_are_all_here_never_asks_the_hub(tmp_path, monke
         {"weight_map": {"a": "model-1.safetensors", "b": "model-2.safetensors"}}))
     (snap / "model-1.safetensors").write_bytes(b"")
     cfg = EngineConfig(name="c", options={"model": "org/m", "revision": "4.0bpw"})
-    assert not offline_ready(cfg)                         # half of it: it needs the hub
+    assert needs(cfg) == [("org/m", "4.0bpw", True)]       # half of it: the rest to fetch
     (snap / "model-2.safetensors").write_bytes(b"")
-    assert offline_ready(cfg)
-    assert not offline_ready(cfg.with_options(revision="5.0bpw"))
-    assert not offline_ready(cfg.with_options(tokenizer="org/elsewhere"))
-    assert not offline_ready(EngineConfig(name="c", options=cfg.options, env={OFFLINE_VAR: "0"}))
+    assert needs(cfg) == []
+    assert needs(cfg.with_options(revision="5.0bpw")) == [("org/m", "5.0bpw", True)]
+    assert needs(cfg.with_options(tokenizer="org/tok")) == [("org/tok", "main", False)]
+    assert needs(EngineConfig(name="c", options={"model": str(tmp_path)})) == []   # a local path
+
+
+async def test_an_engine_starts_offline_unless_its_configuration_says(tmp_path):
+    from vllm_untwisted.manager import OFFLINE_VAR
+    from vllm_untwisted.engine import EngineConfig
+    store = Store(tmp_path / "s.db")
+    m = Manager(store, lambda: Supervisor(start_timeout=15.0, poll_interval=0.05, shm_root=str(tmp_path)),
+                fingerprint={}, reap_orphans=False, gpus=[])
+    store.add(EngineConfig(name="fake", options={"model": "m"}, launcher=(sys.executable, FAKE)))
+    store.add(EngineConfig(name="online", options={"model": "m"}, launcher=(sys.executable, FAKE),
+                           env={OFFLINE_VAR: "0"}))
+    try:
+        for name, want in (("fake", "1"), ("online", "0")):
+            started = await m.start(name)
+            assert started.engine.launched.env[OFFLINE_VAR] == want
+            await m.stop()
+    finally:
+        store.close()

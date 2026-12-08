@@ -208,7 +208,7 @@ def engine_usage(manager: Manager, samples) -> dict[str, dict]:
                 if g is not None and g.uuid:
                     vram[g.uuid] = round(float(util) * g.total_gib if util
                                          else min(engine.slot.vram_gib, g.total_gib), 2)
-        if engine.state is EngineState.STARTING:
+        if engine.state is EngineState.STARTING and not engine.downloading:
             quiet = round(time.monotonic() - engine.last_output)
         out[engine.id] = {"vram": vram, "vram_source": source,
                           "host_gib": round(devices.host_gib(pids), 2) if pids else 0.0,
@@ -431,6 +431,7 @@ def engine_event(engine: Engine, **extra) -> dict:
         "intent": engine.intent.handle if engine.intent else None,
         "trial": engine.trial,
         "standby": engine.standby,
+        "downloading": engine.downloading,
         "port": record.port if record else None,
         "startup_seconds": record.startup_seconds if record else None,
         "compile_state": engine.supervisor.compile_state,
@@ -448,6 +449,14 @@ async def launch(app: FastAPI, engine: Engine) -> Started | None:
     whether a person asked for it or a request did."""
     app.state.events.publish("engine.state", **engine_event(engine, state="starting"))
     try:
+        # What it reads, downloaded first: it starts offline (`Manager.launch`).
+        problem = await app.state.ensure_local(engine)
+        if problem is not None:
+            engine.error = problem
+            app.state.manager.engines.pop(engine.id, None)
+            app.state.events.publish("engine.state",
+                                     **engine_event(engine, state="failed", error=problem))
+            return None
         started = await app.state.manager.launch(engine)
     except asyncio.CancelledError:
         # A start cancelled part way -- a fit or survey stopped -- is reaped by the manager;
@@ -1733,6 +1742,34 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
     def _cached(repo: str, revision: str) -> bool:
         return adapters.weights_cached(repo, revision)
 
+    async def _ensure_local(engine: Engine) -> str | None:
+        """Download what an engine would read from the hub, before it starts -- offline,
+        it cannot fetch for itself. Through the same download as anyone's, with its
+        progress said; meanwhile the engine is said to be downloading. Why not, if it could
+        not. A configuration launched other than as untwisted launches vLLM brings its own
+        environment and its own way of having things, and is left to them."""
+        from vllm_untwisted.manager import needs
+        if tuple(engine.entry.config.launcher) != tuple(DEFAULT_LAUNCHER):
+            return None
+        for repo, revision, weights in needs(engine.entry.config):
+            engine.downloading = f"{repo}@{revision}"
+            app.state.events.publish("engine.state", **engine_event(engine, state="starting"))
+            try:
+                if weights:
+                    problem = await _fetch_weights(repo, revision)
+                else:
+                    job = _download_job(repo, revision)
+                    await asyncio.shield(job["task"])
+                    problem = None if job["state"] == "done" else f"downloading {job['key']} {job['state']}"
+            finally:
+                engine.downloading = None
+                engine.last_output = time.monotonic()      # quiet from now, not from before
+            if problem is not None:
+                return f"{repo}@{revision} is not downloaded, and could not be: {problem}"
+        return None
+
+    app.state.ensure_local = _ensure_local
+
     def _download_job(repo: str, revision: str) -> dict:
         """The download of a revision in progress, or a new one: one at a time per revision,
         whoever asks -- the guide, or a fit about to start it."""
@@ -2454,7 +2491,8 @@ def _engine_out(engine: Engine, usage: dict | None = None) -> EngineOut:
         failure_kind=event["failure_kind"], failure_summary=event["failure_summary"],
         facts=event["facts"], reclaimed_shm=event["reclaimed_shm"],
         in_flight=engine.in_flight, idle_seconds=round(engine.idle_for(), 1),
-        trial=engine.trial, standby=engine.standby, paging=engine.paging, resources=usage or {},
+        trial=engine.trial, standby=engine.standby, downloading=engine.downloading,
+        paging=engine.paging, resources=usage or {},
         config_yaml=fit.launched_as(engine)[0] if engine.launched else None,
         command=fit.launched_as(engine)[1] if engine.launched else None,
         launched={k: (engine.launched or engine.entry.config).option(k) for k in (

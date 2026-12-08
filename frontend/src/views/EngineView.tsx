@@ -83,6 +83,9 @@ export function EngineView() {
             <span className="mono">{engine.id}</span> <span className={`state ${engine.state}`}>{status}</span>
             {gone && <span className="quiet"> -- no longer running</span>}
             {engine.paging && <span className="paging" title={engine.paging}> ⚠ paged to host RAM</span>}</h2>
+          {engine.state === "starting" && engine.downloading && (
+            <p className="quiet">Downloading {engine.downloading} first: it starts offline, reading only the cache.</p>
+          )}
           {engine.state === "starting" && quietly(usage ?? undefined) && <p className="warn">{quietly(usage ?? undefined)}</p>}
           <a className="quietlink" href="#/dashboard">← dashboard</a>
         </div>

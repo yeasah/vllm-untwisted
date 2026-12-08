@@ -337,6 +337,20 @@ Recorded from the user: fits are expensive, so they are managed rather than redo
   degraded fit saying what it misses. The fit goes on to its next slot. Its shortfall is
   not staleness; a change to what it is (quant, features, cards) still is.
 
+### Engines never ask the hub (2026-12-08)
+
+Recorded from the user, after a broken IPv6 route left the hub unreachable and vLLM hung
+early in every start, saying nothing: every engine starts with `HF_HUB_OFFLINE=1`, reading
+only the cache. What it would read -- the model's weights at its revision, a tokenizer or
+draft model named apart (`manager.needs`) -- is downloaded before it starts, through the
+same download as anyone's, the engine said to be downloading meanwhile. Templates are read
+from the cache first, and adapters already were. So starts are faster, a gap in what is
+fetched fails loud rather than reaching the network quietly, and *when* the cache is
+freshened against the hub becomes one decision of the appliance's -- asked for, or on a
+schedule, to come -- rather than every start's, even seconds apart. A configuration that
+sets the variable itself, or that is launched other than as untwisted launches vLLM, is
+left to its own way of having things.
+
 ### Which slot a model starts in (2026-12-05)
 
 Recorded from the user: of a model's free slots, it had started in the smallest that held
