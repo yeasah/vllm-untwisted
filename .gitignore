@@ -5,3 +5,4 @@ __pycache__/
 frontend/node_modules/
 # The built UI: made by `npm run build` in frontend/, shipped in the wheel (pyproject.toml).
 vllm_untwisted/ui/
+hub/work/
