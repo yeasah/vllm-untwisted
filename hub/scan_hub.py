@@ -10,6 +10,8 @@ from pathlib import Path
 from huggingface_hub import HfApi
 from tqdm import tqdm
 
+MAX_NUM_ADAPTERS = 10
+
 CATEGORIES = {
     "security": {
         "match": [
@@ -175,7 +177,7 @@ def parse_adapter_config(config, adapter):
     adapter["routed_experts"] = any(_ROUTED.search(str(t)) for t in targets)
     adapter["embed"] = any(_EMBEDDINGS.search(str(t)) for t in targets)
 
-def process_model(model_dir, model_name, prev, filter, work_dir, exclude=None):
+def process_model(model_dir, model_name, filter, work_dir, exclude=None):
     api = HfApi()
     models = api.list_models(filter=filter, full=True, gated=False)
     out = []
@@ -184,25 +186,27 @@ def process_model(model_dir, model_name, prev, filter, work_dir, exclude=None):
     exclude += [ "ninfer", "strata", "gr8", "mlx", "sili-vertical" ]
 
     prev_loras = {}
-    for p in prev:
-        prev_loras[p["sha"]] = p
+    for file in glob.glob(os.path.join(model_dir, "*.json")):
+        with open(file, "r") as f:
+            lora = json.load(f)
+            if 'repo' in lora:
+                prev_loras[lora['sha']] = lora
 
     cur_time = datetime.datetime.now().astimezone()
-    seen = {}
+    updated = False
     
     for model in tqdm(list(models), desc=model_name):
         if any(ex in model.tags for ex in exclude):
             continue
         prev_valid = False
         if model.sha in prev_loras:
-            last_mod = datetime.datetime.fromisoformat(prev_loras[model.sha]["last_modified"])        
+            last_mod = datetime.datetime.fromisoformat(prev_loras[model.sha]["last_modified"])
             if model.last_modified and model.last_modified <= last_mod:
                 prev_valid = True
 
         record = {
             "sha": model.sha,
             "last_modified": model.last_modified.isoformat(),
-            "updated_at": cur_time.isoformat(),
             "repo": model.id,
             "created_at": model.created_at.isoformat(),
             "downloads": model.downloads,
@@ -224,7 +228,7 @@ def process_model(model_dir, model_name, prev, filter, work_dir, exclude=None):
                     has_safetensors = True
                 if filename == 'config.json':
                     has_config = True
-                if not prev_valid:
+                if not prev_valid and len(adapters) < MAX_NUM_ADAPTERS:
                     if filename == 'adapter_config.json':
                         adapters[dirname] = { "path": fn }
                         afile = api.hf_hub_download(repo_id=model.id, filename=filename, subfolder=dirname, cache_dir=os.path.join(work_dir, 'adapter_cache'))
@@ -233,7 +237,7 @@ def process_model(model_dir, model_name, prev, filter, work_dir, exclude=None):
                     if filename == 'chat_template.jinja':
                         templates[dirname] = fn
         if has_safetensors and has_config:
-            record["merged"] = True
+            record["safetensors"] = True
 
         if prev_valid:
             record["updated_at"] = prev_loras[model.sha]["updated_at"]
@@ -248,9 +252,15 @@ def process_model(model_dir, model_name, prev, filter, work_dir, exclude=None):
         record["cat"] = cat
         if matching:
             record["cat_tags"] = sorted(matching)
+        if model.sha not in prev_loras or prev_loras[model.sha] != record:
+            record["updated_at"] = model.created_at.isoformat()
+            file = os.path.join(model_dir, f"{record['repo'].replace('/', '--')}.json")
+            with open(file, "w") as f:
+                json.dump(record, f)
+                updated = True
         out.append(record)
 
-    return out
+    return out, updated
 
 def is_quant(tags):
     for t in tags:
@@ -278,48 +288,25 @@ def main():
         cat = yaml.safe_load(f)
 
     updated = False
-    types = [ "loras", "quants", "merged", "other" ]
     index = {}
     
     for m in cat["models"]:
         model = m["model"]
-        prev = []
-        prev_by_type = {}
         modeldir = os.path.join(args.work_dir, "models", model)
         os.makedirs(modeldir, exist_ok=True)
-        for mtype in types:
-            name = os.path.join(modeldir, f"{mtype}.json")
-            if os.path.isfile(name):
-                with open(name, "r") as f:
-                    prev_by_type[mtype] = json.load(f).get("repos", [])
-                    prev += prev_by_type[mtype]
-
-        repos = process_model(modeldir, model, prev, [ f'base_model:{model}' ], args.work_dir)
+        repos, upd = process_model(modeldir, model, [ f'base_model:{model}' ], args.work_dir)
+        updated = updated or upd
 
         model_index = {}
-        post_by_type = {}
-        for t in types:
-            post_by_type[t] = []
         for r in repos:
-            if r.get("adapters"):
-                if r["likes"] + r["trending"] + r["downloads"] > 0:# and r["cat"] != "other":
-                    model_index[r["repo"]] = { "cat": r["cat"], "dl": r["downloads"], "lk": r["likes"], "tr": f"{r["trending"]:.1f}", "a": best_adapter(r["adapters"]) }
-                post_by_type["loras"].append(r)
-            elif is_quant(r.get("tags")):
-                post_by_type["quants"].append(r)
-            elif r.get("merged"):
-                post_by_type["merged"].append(r)
-            else:
-                post_by_type["other"].append(r)
-
-        for t in types:
-            r = post_by_type[t]
-            if t in prev_by_type and r == prev_by_type[t]:
-                continue
-            with open(os.path.join(modeldir, f"{t}.json"), "w") as f:
-                json.dump({ "model": model, "repos": r, "updated_at": datetime.datetime.now().isoformat() }, f)
-            print(f"{model} {t} updated")
-            updated = True
+            if r.get("adapters") and r["likes"] + r["trending"] + r["downloads"] > 0:
+                model_index[r["repo"]] = {
+                    "cat": r["cat"],
+                    "dl": r["downloads"], 
+                    "lk": r["likes"], 
+                    "tr": round(r["trending"], 1), 
+                    "a": best_adapter(r["adapters"]),
+                }
         index[model] = model_index
 
     prev_index = {}
