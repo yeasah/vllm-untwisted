@@ -7,8 +7,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   api, type BoxSlot, type Bounds, type CatalogueModel, type Compromise, type Evaluation,
-  type Box, type Evals, type FactsSummary, type Features, type Ladder, type Loras, type Point,
-  type Revisions,
+  type Box, type Evals, type FactsSummary, type Features, HUB, type HubLoras, type Ladder, type Loras,
+  type Point, type Revisions,
   type Select, type Selected, type Survey,
 } from "../api/client";
 import { useEvents } from "../api/events";
@@ -217,10 +217,19 @@ export function Guide({ edit = false }: { edit?: boolean }) {
   }, [loadRevisions]);
 
   // -- a quant chosen by a rule ---------------------------------------------------------
+  // The hub index's LoRAs for the model, browsed below its catalogue modes.
+  const [hub, setHub] = useState<HubLoras | null>(null);
+  /** The adapter a chosen mode uses, if any: a catalogue mode's LoRA, or the LoRA a browsed
+   * one is -- a `hub:` reference, or a mode made from one since the catalogue was read. */
+  const loraOf = (id: string) => (id.startsWith(HUB) ? id
+    : catalogue.find((m) => m.name === model)?.entries.mode?.find((x) => x.id === id)?.lora
+      ?? (hub?.loras.some((l) => l.mode === id) ? id : undefined));
+  /** What a chosen mode is called. */
+  const modeName = (id: string) =>
+    catalogue.find((m) => m.name === model)?.entries.mode?.find((x) => x.id === id)?.name
+      ?? hub?.loras.find((l) => l.mode === id || HUB + l.repo === id)?.name ?? id;
   // Fewer adapters chosen than a batch was to mix: it can mix no more than there are.
-  const loraCount = Math.max(
-    new Set(draft.modes.map((id) => catalogue.find((m) => m.name === model)?.entries.mode
-      ?.find((x) => x.id === id)?.lora).filter(Boolean)).size, 1);
+  const loraCount = Math.max(new Set(draft.modes.map(loraOf).filter(Boolean)).size, 1);
   useEffect(() => {
     setDraft((d) => ((d.bounds.at_least.loras ?? 1) <= loraCount ? d : {
       ...d, bounds: { ...d.bounds, at_least: { ...d.bounds.at_least, loras: loraCount } } }));
@@ -233,10 +242,12 @@ export function Guide({ edit = false }: { edit?: boolean }) {
     setEvals(null);
     setLadders([]);
     setLoras(null);
+    setHub(null);
     setFacts(null);       // the last model's quant: nothing to say of this one
     if (!model) return;
     // Every adapter's rank, read ahead: a mode's cost is known before it is chosen.
     api.loras(model).then(setLoras).catch(() => setLoras(null));
+    api.hubLoras(model).then(setHub).catch(() => setHub(null));
     // The family the rule chooses within: EXL3 where there is one -- what this serves best.
     api.quants(model).then((found) => {
       setLadders(found);
@@ -341,8 +352,7 @@ export function Guide({ edit = false }: { edit?: boolean }) {
 
   const moe = !!(facts ?? base)?.experts;
   // The adapters the chosen modes use, each once: how many a batch could ever mix.
-  const loraIds = [...new Set(draft.modes.map((id) => entry?.entries.mode?.find((m) => m.id === id)?.lora)
-    .filter((l): l is string => !!l))];
+  const loraIds = [...new Set(draft.modes.map(loraOf).filter((l): l is string => !!l))];
   // Whether it sees images is the model's own: its checkpoint, not whichever quant was
   // last looked at -- which, a moment after choosing another model, is still the old one's.
   const multimodal = ((base ?? facts)?.vision_gib ?? 0) > 0;
@@ -608,7 +618,7 @@ export function Guide({ edit = false }: { edit?: boolean }) {
   const PANES = [
     { id: "model", title: "Model" },
     { id: "use", title: "Use" },
-    ...(modes.length ? [{ id: "modes", title: "Modes" }] : []),
+    ...(modes.length || hub?.loras.length ? [{ id: "modes", title: "Modes" }] : []),
     { id: "quality", title: "Quality" },
     { id: "concurrency", title: "Concurrency" },
     { id: "performance", title: "Performance" },
@@ -773,9 +783,9 @@ export function Guide({ edit = false }: { edit?: boolean }) {
         </>}
       </>)}
 
-      {modes.length > 0 && pane("modes", <>
+      {(modes.length > 0 || !!hub?.loras.length) && pane("modes", <>
         <h2>Modes</h2>
-        <Modes modes={modes} entries={entry?.entries ?? {}} loras={loras} chosen={draft.modes}
+        <Modes modes={modes} entries={entry?.entries ?? {}} loras={loras} hub={hub} chosen={draft.modes}
                onChange={(m) => update({ modes: m })} batch={bounds.at_least.loras ?? 1} moe={moe}
                family={quantMode === "exact" ? ladders.find((l) => l.name === quant)?.family ?? "" : rule.family} />
       </>)}
@@ -857,8 +867,8 @@ export function Guide({ edit = false }: { edit?: boolean }) {
                            max={Math.min(bounds.at_least.sequences, loraIds.length)}
                            onChange={(v) => set((b) => { b.at_least.loras = v; return b; })} />
               <span className="hint">
-                requests for different adapters ({draft.modes.map((id) => modes.find((m) => m.id === id))
-                  .filter((m) => m?.lora).map((m) => m!.name).join(", ")}) share a batch up to this many;
+                requests for different adapters ({draft.modes.filter(loraOf).map(modeName).join(", ")}) share
+                a batch up to this many;
                 past it they wait their turn. Each costs its own LoRA buffers.
               </span>
             </label>
@@ -1080,7 +1090,7 @@ export function Guide({ edit = false }: { edit?: boolean }) {
               : quantMode === "bits" ? `quant by bit rate${rule.family ? ` (${rule.family})` : ""}`
               : `quant by evals${rule.family ? ` (${rule.family})` : ""}`}
             {` · at least ${k(bounds.at_least.context)} context`}
-            {draft.modes.length ? ` · modes ${draft.modes.map((id) => modes.find((m) => m.id === id)?.name ?? id).join(", ")}` : ""}
+            {draft.modes.length ? ` · modes ${draft.modes.map(modeName).join(", ")}` : ""}
           </p>
           {!draft.editing && !evaluation?.choice && (
             <p className="quiet">Not surveyed: kept as chosen above, for a fit to find what holds.</p>

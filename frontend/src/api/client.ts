@@ -117,6 +117,8 @@ export interface Settings {
   idle_release_minutes: number;
   evals_repo: string;
   evals_dir: string;
+  loras_bucket: string;
+  loras_dir: string;
   router_requires_key: boolean;
   /** The model kept running whenever a slot that holds it is free: an intent id, or "". */
   default_intent: string;
@@ -169,6 +171,42 @@ export interface Loras {
   /** Buffers a family's LoRA never allocates. */
   declined?: Record<string, string[]>;
 }
+
+/** One repo's LoRA as the hub index lists it (`GET /api/hub-loras`). */
+export interface HubLora {
+  repo: string;
+  /** The mode it would be offered as. */
+  name: string;
+  category: string | null;
+  downloads: number | null;
+  likes: number | null;
+  trending: number | null;
+  /** Created and last modified, as whole days since the Unix epoch. */
+  created: number | null;
+  modified: number | null;
+  /** Its best adapter's config, within the repo. */
+  path: string | null;
+  rank: number | null;
+  /** Whether it brings a template of its own, or only a copy of the base model's. */
+  template: "own" | "base" | null;
+  routed_experts: boolean;
+  embed: boolean;
+  /** The catalogue mode it is, once chosen by any intent. */
+  mode: string | null;
+  /** Why it cannot be served: "all", or by quant family. */
+  refused: Record<string, string>;
+}
+
+export interface HubLoras {
+  available: boolean;
+  why?: string;
+  /** Why the copy in hand may be out of date. */
+  stale?: string | null;
+  loras: HubLora[];
+}
+
+/** What a mode reference names when it is a LoRA from the hub index, not yet a mode. */
+export const HUB = "hub:";
 
 export interface Revisions {
   quant: string;
@@ -392,6 +430,7 @@ export const api = {
   readme: (repo: string) =>
     call<{ repo: string; text: string }>("GET", `/api/readme?repo=${encodeURIComponent(repo)}`),
   loras: (model: string) => call<Loras>("GET", `/api/loras?model=${encodeURIComponent(model)}`),
+  hubLoras: (model: string) => call<HubLoras>("GET", `/api/hub-loras?model=${encodeURIComponent(model)}`),
   quants: (model: string) => call<Ladder[]>("GET", `/api/quants?model=${encodeURIComponent(model)}`),
   selectQuants: (body: { model: string; quant?: string | null; select: Select }) =>
     call<Selected>("POST", "/api/quants/select", body),

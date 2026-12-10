@@ -155,8 +155,18 @@ section.pane[hidden] { display: none; }
 .readme .alert-title { font-weight: 600; margin: 4px 0; }
 .modeitem { border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; cursor: pointer; }
 .modeitem.on { border-color: var(--accent); background: var(--bg); }
-.modeitem label.mode { display: inline-flex; gap: 6px; align-items: center; }
+.modeitem label.mode, .modeitem span.mode { display: inline-flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .badges i.refused { color: var(--warn); border-color: var(--warn); }
+.modecolumn { min-width: 0; }
+.modeldetail.sticky { position: sticky; top: 8px; align-self: start; max-height: calc(100vh - 16px); overflow: auto; }
+.browse { margin-top: 14px; }
+.browse h3 { margin: 0 0 4px; }
+.browsecontrols label.check { display: inline-flex; gap: 6px; align-items: center; }
+.chips { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0 8px; }
+.chips button { font-size: 12px; padding: 1px 8px; border-radius: 99px; }
+.chips button.on { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.browselist { max-height: none; }
+.modeitem .quiet { font-size: 12px; overflow-wrap: anywhere; }
 table.params { width: auto; border-collapse: collapse; margin: 4px 0 8px; font-variant-numeric: tabular-nums; }
 table.params th { text-align: left; font-weight: 400; color: var(--muted); padding: 1px 12px 1px 0; }
 .paging { color: var(--warn); font-weight: 600; cursor: help; }

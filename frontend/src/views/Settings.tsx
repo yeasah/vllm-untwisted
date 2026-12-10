@@ -87,6 +87,20 @@ export function Settings() {
                 onSet={(v) => set({ evals_dir: v })} />
         </div>
       </section>
+
+      <section className="card">
+        <h2>LoRA index</h2>
+        <p className="quiet">
+          Every adapter published for each catalogue model, as a scanner of the hub found them: what
+          the Modes pane browses beyond the catalogue's own.
+        </p>
+        <div className="row">
+          <Text label="From the hub bucket" value={settings.loras_bucket} placeholder="none"
+                onSet={(v) => set({ loras_bucket: v })} />
+          <Text label="Or a local directory" value={settings.loras_dir} placeholder="unset: the bucket"
+                onSet={(v) => set({ loras_dir: v })} />
+        </div>
+      </section>
     </div>
   );
 }

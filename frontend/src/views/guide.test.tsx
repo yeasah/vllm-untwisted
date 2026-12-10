@@ -367,6 +367,47 @@ describe("guide, modes", () => {
     expect(made.requirements.at_least.loras).toBe(2);
   });
 
+  it("browses the hub index's LoRAs below the catalogue's, and names a chosen one to make it", async () => {
+    const { surveyed_, created } = withModes();
+    const lora = { downloads: 10, likes: 1, trending: 0, created: 20700, modified: 20710, path: "adapter_config.json",
+                   rank: 16, template: null, routed_experts: false, embed: false, mode: null, refused: {} };
+    serve("/api/hub-loras?model=Org%2FM", { available: true, stale: null, loras: [
+      { ...lora, repo: "org/M-Terse-LoRA", name: "Terse", category: "work", trending: 9, template: "own" },
+      { ...lora, repo: "else/M-Head", name: "Head", category: "other", embed: true,
+        refused: { all: "it adapts the embeddings or the head" } },
+      { ...lora, repo: "org/M-Chosen", name: "Chosen", category: "work", mode: "mode_chosen" },
+    ] });
+    await opened();
+    expect(await screen.findByText("From the hub")).toBeTruthy();
+    // What cannot be served here is left out unless asked for, and then cannot be chosen.
+    expect(screen.queryByText("Head", { selector: ".modeitem b" })).toBeNull();
+    fireEvent.click(screen.getByText("only what can be served here"));
+    const head = (await screen.findByText("Head", { selector: ".modeitem b" })).closest(".modeitem")!.querySelector("input")!;
+    expect(head.disabled).toBe(true);
+    fireEvent.click(screen.getByText("work 2"));
+    expect(screen.queryByText("Head", { selector: ".modeitem b" })).toBeNull();
+    const terse = screen.getByText("Terse", { selector: ".modeitem b" });
+    // Looking at one does not choose it.
+    fireEvent.click(terse);
+    expect(await screen.findByText(/brings a chat template of its own/)).toBeTruthy();
+    expect((terse.closest(".modeitem")!.querySelector("input") as HTMLInputElement).checked).toBe(false);
+    fireEvent.click(terse.closest(".modeitem")!.querySelector("input")!);
+    fireEvent.click(screen.getByText("Chosen", { selector: ".modeitem b" }).closest(".modeitem")!.querySelector("input")!);
+    expect(await screen.findByText(/Largest rank 16/)).toBeTruthy();
+    const button = await screen.findByText("Survey this slot");
+    await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(button);
+    await waitFor(() => expect(surveyed_.length).toBe(1));
+    expect((surveyed_[0] as unknown as { modes: string[] }).modes).toEqual(["hub:org/M-Terse-LoRA", "mode_chosen"]);
+    act(() => FakeSource.last!.emit("survey.done", { id: "int_s", state: "done" }));
+    fireEvent.change(screen.getByPlaceholderText("e.g. coder"), { target: { value: "coder" } });
+    expect(await screen.findByText(/modes Terse, Chosen/)).toBeTruthy();
+    fireEvent.click(screen.getByText("Create it"));
+    await waitFor(() => expect(created.length).toBe(1));
+    expect((created[0] as unknown as { modes: unknown }).modes)
+      .toEqual([{ mode: "hub:org/M-Terse-LoRA" }, { mode: "mode_chosen" }]);
+  });
+
   it("offers no LoRA mode where the quants cannot take one", async () => {
     withModes({ experts: 128, experts_per_token: 8 });
     await opened();

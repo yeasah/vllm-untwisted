@@ -5,8 +5,13 @@
 // ahead from the adapter's config, before anything is downloaded -- and, once any are chosen,
 // what the adapters cost: vLLM reserves buffers for the largest rank, rounded up to a size it
 // takes, for each adapter one batch may mix (`adapters.buffer_elements`).
-import { useState } from "react";
-import type { CatalogueEntry, Loras } from "../api/client";
+//
+// Below the catalogue's own modes, every LoRA the hub index lists for the model, to browse by
+// popularity and category (docs/design/catalogue.md, "LoRAs come from an index of the hub").
+// One chosen there is named `hub:<org>/<repo>` until the intent is saved or surveyed, which
+// makes it a mode; one some intent already chose is that mode.
+import { useMemo, useState } from "react";
+import { HUB, type CatalogueEntry, type HubLora, type HubLoras, type Loras } from "../api/client";
 import { ModelCard } from "../components/ModelCard";
 
 export function loraBytes(loras: Loras, rank: number, batch: number, family = ""): number | null {
@@ -29,11 +34,19 @@ const gib = (b: number) => `${(b / 2 ** 30).toFixed(b < 2 ** 30 ? 2 : 1)} GiB`;
 const SAMPLING = ["temperature", "top_p", "top_k", "min_p", "presence_penalty", "frequency_penalty",
                   "repetition_penalty", "max_tokens"];
 
-export function Modes({ modes, entries, loras, chosen, onChange, family, moe, batch }: {
+/** A day counted from the Unix epoch, as a date. */
+const date = (d: number | null) => (d == null ? "?" : new Date(d * 864e5).toISOString().slice(0, 10));
+
+/** What a browsed LoRA is chosen as: the mode it already is, or the reference that makes it. */
+export const hubRef = (l: HubLora) => l.mode ?? HUB + l.repo;
+
+export function Modes({ modes, entries, loras, hub, chosen, onChange, family, moe, batch }: {
   modes: CatalogueEntry[];
   /** The model's catalogue entries a mode names, by kind. */
   entries: { lora?: CatalogueEntry[]; chat_template?: CatalogueEntry[]; sampling?: CatalogueEntry[] };
   loras: Loras | null;
+  /** The hub index's LoRAs for the model, if there is an index to be had. */
+  hub: HubLoras | null;
   chosen: string[];
   onChange: (ids: string[]) => void;
   /** The quant family the intent's quants are in, and whether the model is an MoE: what
@@ -44,7 +57,10 @@ export function Modes({ modes, entries, loras, chosen, onChange, family, moe, ba
   batch: number;
 }) {
   const [focus, setFocus] = useState<string | null>(null);
-  if (!modes.length) return null;
+  const browsed = hub?.loras ?? [];
+  // The catalogue's own first; a mode made from the hub is listed with them once chosen.
+  const listed = modes.filter((m) => m.origin !== "hub" || chosen.includes(m.id));
+  if (!listed.length && !browsed.length) return null;
   const find = (kind: keyof typeof entries, id: unknown) =>
     (entries[kind] ?? []).find((e) => e.id === id);
   const byId = new Map((loras?.loras ?? []).map((l) => [l.id, l]));
@@ -54,11 +70,24 @@ export function Modes({ modes, entries, loras, chosen, onChange, family, moe, ba
     if (!m.lora || !moe || !loras) return null;
     return loras.refused[family] ?? lora(m)?.refused?.[family] ?? null;
   };
-  const ranks = chosen.map((id) => modes.find((m) => m.id === id)).filter((m) => m?.lora)
-    .map((m) => lora(m!)?.rank).filter((r): r is number => r != null);
+  const hubWhy = (l: HubLora) => l.refused.all ?? l.refused[family] ?? null;
+  const isChosen = (l: HubLora) => chosen.includes(HUB + l.repo) || (!!l.mode && chosen.includes(l.mode));
+  const toggleHub = (l: HubLora, on: boolean) => {
+    const rest = chosen.filter((x) => x !== HUB + l.repo && x !== l.mode);
+    onChange(on ? [...rest, hubRef(l)] : rest);
+  };
+  const ranks = chosen.map((id) => {
+    const m = modes.find((x) => x.id === id);
+    if (m?.lora) return lora(m)?.rank;
+    return browsed.find((l) => hubRef(l) === id || HUB + l.repo === id)?.rank;
+  }).filter((r): r is number => r != null);
   const top = ranks.length ? Math.max(...ranks) : null;
   const cost = top != null && loras ? loraBytes(loras, top, batch, family) : null;
-  const shown = modes.find((m) => m.id === focus) ?? modes.find((m) => chosen.includes(m.id)) ?? modes[0];
+  const focusHub = focus?.startsWith(HUB) ? browsed.find((l) => HUB + l.repo === focus) : undefined;
+  const shown = focusHub ? undefined
+    : listed.find((m) => m.id === focus) ?? listed.find((m) => chosen.includes(m.id)) ?? listed[0];
+  // Browsed LoRAs chosen but not yet modes here, shown with the chosen ones above the list.
+  const picked = browsed.filter((l) => isChosen(l) && !listed.some((m) => m.id === l.mode));
 
   const parts = (m: CatalogueEntry) => [
     m.lora ? `LoRA${lora(m)?.rank != null ? ` r${lora(m)!.rank}` : ""}` : null,
@@ -75,12 +104,13 @@ export function Modes({ modes, entries, loras, chosen, onChange, family, moe, ba
         plain handle stays the model as it is.
       </p>
       <div className="modelpane">
+        <div className="modecolumn">
         <ul className="modellist">
-          {modes.map((m) => {
+          {listed.map((m) => {
             const why = refused(m);
             return (
               <li key={m.id}>
-                <div className={`modeitem ${m.id === shown.id ? "on" : ""}`} onClick={() => setFocus(m.id)}>
+                <div className={`modeitem ${m.id === shown?.id ? "on" : ""}`} onClick={() => setFocus(m.id)}>
                   <label className="check mode" title={why ?? undefined}>
                     <input type="checkbox" checked={chosen.includes(m.id)} disabled={!!why}
                            onChange={(e) => onChange(e.target.checked ? [...chosen, m.id]
@@ -96,9 +126,19 @@ export function Modes({ modes, entries, loras, chosen, onChange, family, moe, ba
               </li>
             );
           })}
+          {picked.map((l) => (
+            <li key={l.repo}>
+              <HubItem l={l} on={focus === HUB + l.repo} checked why={hubWhy(l)}
+                       onFocus={() => setFocus(HUB + l.repo)} onCheck={(v) => toggleHub(l, v)} />
+            </li>
+          ))}
         </ul>
-        <div className="modeldetail">
-          <ModeDetail mode={shown} find={find} lora={lora(shown)} refused={refused(shown)} />
+        {hub && <Browse hub={hub} focus={focus} setFocus={setFocus} isChosen={isChosen}
+                        toggle={toggleHub} why={hubWhy} />}
+        </div>
+        <div className="modeldetail sticky">
+          {focusHub ? <HubDetail l={focusHub} why={hubWhy(focusHub)} />
+            : shown && <ModeDetail mode={shown} find={find} lora={lora(shown)} refused={refused(shown)} />}
         </div>
       </div>
       {top != null && (
@@ -165,6 +205,142 @@ function ModeDetail({ mode, find, lora, refused }: {
           {template.type === "hf_repo" && typeof template.repo === "string" && !adapter && <ModelCard repo={template.repo} />}
         </>
       )}
+    </>
+  );
+}
+
+/** How the hub's LoRAs can be ordered: by what the hub counts, or by when. */
+const SORTS: Record<string, { label: string; key: (l: HubLora) => number }> = {
+  trending: { label: "trending", key: (l) => l.trending ?? 0 },
+  likes: { label: "likes", key: (l) => l.likes ?? 0 },
+  downloads: { label: "downloads (30 days)", key: (l) => l.downloads ?? 0 },
+  created: { label: "newest", key: (l) => l.created ?? 0 },
+  modified: { label: "recently updated", key: (l) => l.modified ?? 0 },
+};
+
+/** How many of the list are shown before asking for more. */
+const PAGE = 40;
+
+function Browse({ hub, focus, setFocus, isChosen, toggle, why }: {
+  hub: HubLoras;
+  focus: string | null;
+  setFocus: (f: string) => void;
+  isChosen: (l: HubLora) => boolean;
+  toggle: (l: HubLora, on: boolean) => void;
+  why: (l: HubLora) => string | null;
+}) {
+  const [sort, setSort] = useState("trending");
+  const [category, setCategory] = useState<string | null>(null);
+  const [text, setText] = useState("");
+  const [servable, setServable] = useState(true);
+  const [count, setCount] = useState(PAGE);
+  const categories = useMemo(() => {
+    const n = new Map<string, number>();
+    for (const l of hub.loras) n.set(l.category ?? "other", (n.get(l.category ?? "other") ?? 0) + 1);
+    return [...n.entries()].sort((a, b) => b[1] - a[1]);
+  }, [hub]);
+  const words = text.toLowerCase().split(/\s+/).filter(Boolean);
+  const found = hub.loras
+    .filter((l) => !category || (l.category ?? "other") === category)
+    .filter((l) => !servable || !why(l))
+    .filter((l) => words.every((w) => l.repo.toLowerCase().includes(w)))
+    .sort((a, b) => SORTS[sort].key(b) - SORTS[sort].key(a) || a.repo.localeCompare(b.repo));
+  if (!hub.available) {
+    return <p className="quiet">No LoRAs from the hub index: {hub.why}.</p>;
+  }
+  return (
+    <div className="browse">
+      <h3>From the hub</h3>
+      <p className="quiet">
+        Every adapter published for this model, as a scan of the hub found them -- {hub.loras.length} of
+        them, unreviewed. Choosing one makes it a mode when the intent is kept.
+        {hub.stale ? ` The hub could not be asked just now (${hub.stale}), so this is the list as last read.` : ""}
+      </p>
+      <div className="row browsecontrols">
+        <label>Order by
+          <select value={sort} onChange={(e) => setSort(e.target.value)}>
+            {Object.entries(SORTS).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
+          </select>
+        </label>
+        <label>Search
+          <input value={text} onChange={(e) => { setText(e.target.value); setCount(PAGE); }}
+                 placeholder="repo or org" />
+        </label>
+        <label className="check">
+          <input type="checkbox" checked={servable} onChange={(e) => setServable(e.target.checked)} />
+          only what can be served here
+        </label>
+      </div>
+      <div className="chips">
+        <button className={category == null ? "on" : ""} onClick={() => { setCategory(null); setCount(PAGE); }}>
+          all {hub.loras.length}
+        </button>
+        {categories.map(([c, n]) => (
+          <button key={c} className={category === c ? "on" : ""} onClick={() => { setCategory(c); setCount(PAGE); }}>
+            {c} {n}
+          </button>
+        ))}
+      </div>
+      <ul className="modellist browselist">
+        {found.slice(0, count).map((l) => (
+          <li key={l.repo}>
+            <HubItem l={l} on={focus === HUB + l.repo} checked={isChosen(l)} why={why(l)} repo
+                     onFocus={() => setFocus(HUB + l.repo)} onCheck={(v) => toggle(l, v)} />
+          </li>
+        ))}
+      </ul>
+      {found.length > count && (
+        <button onClick={() => setCount(count + PAGE)}>{found.length - count} more</button>
+      )}
+      {!found.length && <p className="quiet">Nothing here matches.</p>}
+    </div>
+  );
+}
+
+function HubItem({ l, on, checked, why, repo, onFocus, onCheck }: {
+  l: HubLora; on: boolean; checked: boolean; why: string | null; repo?: boolean;
+  onFocus: () => void; onCheck: (v: boolean) => void;
+}) {
+  // Only the box chooses: in a long list of strangers, looking at one must not take it.
+  return (
+    <div className={`modeitem ${on ? "on" : ""}`} onClick={onFocus}>
+      <span className="check mode" title={why ?? undefined}>
+        <input type="checkbox" checked={checked} disabled={!!why && !checked} aria-label={`use ${l.name}`}
+               onClick={(e) => e.stopPropagation()} onChange={(e) => onCheck(e.target.checked)} />
+        <b>{l.name}</b>
+        {repo && <span className="quiet"> {l.repo.split("/")[0]}</span>}
+      </span>
+      <span className="badges">
+        {l.category && <i>{l.category}</i>}
+        {l.rank != null && <i>LoRA r{l.rank}</i>}
+        {l.template === "own" && <i>chat template</i>}
+        <i>{l.likes ?? 0} likes</i>
+        <i title="downloads in the last 30 days">{l.downloads ?? 0} dl</i>
+        <i title="last updated">{date(l.modified)}</i>
+        {why && <i className="refused">cannot serve here</i>}
+      </span>
+    </div>
+  );
+}
+
+function HubDetail({ l, why }: { l: HubLora; why: string | null }) {
+  const dir = l.path?.includes("/") ? l.path.slice(0, l.path.lastIndexOf("/")) : null;
+  return (
+    <>
+      <h3>{l.name}</h3>
+      <p className="quiet">
+        <code>{l.repo}</code>, from the hub index: created {date(l.created)}, updated {date(l.modified)};
+        {" "}{l.likes ?? 0} likes, {l.downloads ?? 0} downloads in the last 30 days.
+      </p>
+      {why && <p className="warn">Not with these quants: {why}.</p>}
+      <p className="quiet">
+        A LoRA adapter{l.rank != null ? ` of rank ${l.rank}` : ""}{dir ? `, the one at ${dir}/ in its repo` : ""}.
+        {l.template === "own" ? " It brings a chat template of its own, which the mode applies with it."
+          : l.template === "base" ? " The chat template it ships is a copy of the base model's, so it is left out."
+          : ""}
+        {l.routed_experts ? " Its config names routed experts among what it adapts." : ""}
+      </p>
+      <ModelCard repo={l.repo} />
     </>
   );
 }
