@@ -15,6 +15,11 @@ and neither is made. Implicit modes are stored like any other, so they keep thei
 an item that becomes `standalone: false` withdraws its implicit mode the same way a removed
 entry is withdrawn.
 
+**A mode's LoRA, template or sampling configuration may be written inside it**, unnamed,
+where it is not wanted on its own (`docs/design/catalogue.md`, "A mode's parts may be
+written inside it"): one mode instead of three lists naming each other. It is stored as an
+ordinary entry under the mode's name, `standalone: false`.
+
 Idempotent, and cheap enough to run whenever a manager starts: that is how a new image's
 catalogue reaches a store that outlived the old one.
 """
@@ -97,6 +102,11 @@ def load_shipped(store: Store, path: Path = SHIPPED) -> Loaded:
                 ref = body.pop(field_name, None)
                 if ref is None:
                     continue
+                if isinstance(ref, dict):
+                    body[kind] = _inline(store, model, model_id, entry, kind, ref, names)
+                    kept.add(body[kind])
+                    result.entries += 1
+                    continue
                 if ref not in names.get(kind, {}):
                     raise ValueError(f"{model['model']}: mode {entry['name']!r} names "
                                      f"{kind} {ref!r}, which it does not have")
@@ -128,6 +138,23 @@ def load_shipped(store: Store, path: Path = SHIPPED) -> Loaded:
     result.withdrawn = store.withdraw_shipped(kept)
     store.commit()
     return result
+
+
+def _inline(store: Store, model: dict, model_id: str, mode: dict, kind: str, part: dict,
+            names: dict[str, dict[str, str]]) -> str:
+    """A part written inside a mode: an entry of its kind under the mode's name and earlier
+    names, offered only inside the mode -- so rewriting a named entry inline keeps its id."""
+    if "name" in part or "standalone" in part:
+        raise ValueError(f"{model['model']}: mode {mode['name']!r} writes its {kind} inline, "
+                         f"which takes the mode's name and is never offered alone; it says "
+                         f"{'name' if 'name' in part else 'standalone'}")
+    if mode["name"] in names.get(kind, {}):
+        raise ValueError(f"{model['model']}: mode {mode['name']!r} writes its {kind} inline, "
+                         f"and a {kind} named {mode['name']!r} is listed too; name that one "
+                         f"in the mode, or drop it")
+    return store.upsert_shipped(kind, model_id, mode["name"],
+                                {**_body(part, "name"), "standalone": False},
+                                part.get("description"), mode.get("renamed_from", ()))
 
 
 def _body(entry: dict, key: str) -> dict:

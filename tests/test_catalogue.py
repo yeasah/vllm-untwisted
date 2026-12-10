@@ -175,6 +175,73 @@ def test_the_seed_offers_harness_hub_adapters_only_with_their_templates(store):
     assert qwen["Velocity"].doc["implicit"] == "lora"
 
 
+INLINE = """\
+    models:
+    - model: 'Org/Base'
+      modes:
+      - name: 'quick'
+        lora: { repo: 'org/fast-lora', path: 'sub' }
+        chat_template: { type: 'hf_repo', repo: 'org/fast-lora' }
+        sampling_config: { temperature: 0.7 }
+    """
+
+
+def test_a_modes_parts_written_inside_it_are_entries_of_its_name(store, tmp_path):
+    load_shipped(store, write(tmp_path, INLINE))
+    base = store.find_entry("model", "Org/Base")
+    mode = modes_of(store)["quick"]
+    parts = {k: store.get_entry(mode.doc[k]) for k in ("lora", "chat_template", "sampling")}
+    assert {p.name for p in parts.values()} == {"quick"}
+    assert parts["lora"].doc == {"repo": "org/fast-lora", "path": "sub", "standalone": False}
+    assert parts["sampling"].doc["temperature"] == 0.7
+    assert set(modes_of(store)) == {"quick"}  # none of them offered alone
+    assert parts["lora"].parent == base.id
+
+
+def test_a_named_entry_rewritten_inline_keeps_its_id(store, tmp_path):
+    named = BASE.replace("- name: 'Fast'", "- name: 'quick'").replace("lora: 'Fast'",
+                                                                       "lora: 'quick'")
+    load_shipped(store, write(tmp_path, named))
+    base = store.find_entry("model", "Org/Base")
+    before = store.find_entry("lora", "quick", base.id).id
+    inline = named.replace("      loras:\n      - name: 'quick'\n        repo: 'org/fast-lora'\n",
+                           "").replace("lora: 'quick'", "lora: { repo: 'org/fast-lora' }")
+    loaded = load_shipped(store, write(tmp_path, inline))
+    assert store.find_entry("lora", "quick", base.id).id == before
+    assert before not in loaded.withdrawn
+
+
+def test_a_renamed_mode_takes_its_inline_parts_with_it(store, tmp_path):
+    load_shipped(store, write(tmp_path, INLINE))
+    base = store.find_entry("model", "Org/Base")
+    before = store.find_entry("lora", "quick", base.id).id
+    load_shipped(store, write(tmp_path, INLINE.replace(
+        "- name: 'quick'", "- name: 'fast'\n        renamed_from: ['quick']")))
+    assert store.find_entry("lora", "fast", base.id).id == before
+
+
+def test_an_inline_part_a_named_entry_shares_a_name_with_fails_the_load(store, tmp_path):
+    clash = INLINE.replace("      modes:", "      loras:\n      - name: 'quick'\n"
+                                          "        repo: 'org/other'\n      modes:")
+    with pytest.raises(ValueError, match="listed too"):
+        load_shipped(store, write(tmp_path, clash))
+
+
+def test_an_inline_part_cannot_name_itself(store, tmp_path):
+    with pytest.raises(ValueError, match="says name"):
+        load_shipped(store, write(tmp_path, INLINE.replace(
+            "{ temperature: 0.7 }", "{ name: 'x', temperature: 0.7 }")))
+
+
+def test_the_seeds_harness_hub_modes_each_serve_their_own_adapter(store):
+    load_shipped(store, SHIPPED)
+    for name in ("pi", "opencode", "hermes"):
+        mode = modes_of(store, "LiquidAI/LFM3-1.7B")[name]
+        assert store.get_entry(mode.doc["lora"]).doc["repo"] == f"harness-hub/LFM3-1.7B-{name}"
+        assert store.get_entry(mode.doc["chat_template"]).doc["repo"] == \
+            f"harness-hub/LFM3-1.7B-{name}"
+
+
 def test_a_models_use_and_practical_minimum_are_read_and_checked(store, tmp_path):
     load_shipped(store, SHIPPED)
     qwen = store.find_entry("model", "Qwen/Qwen3.8-27B")
