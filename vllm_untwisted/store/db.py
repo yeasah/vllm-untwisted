@@ -81,7 +81,7 @@ CREATE TABLE IF NOT EXISTS runs (
 );
 CREATE INDEX IF NOT EXISTS runs_by_config ON runs (config_id, started_at DESC);
 CREATE INDEX IF NOT EXISTS runs_by_outcome ON runs (config_id, outcome);
--- A slot: a fixed budget of named GPUs and VRAM per card (docs/design.md, "Slots are
+-- A slot: a fixed budget of named GPUs and VRAM per card (docs/design/engines.md, "Slots are
 -- fixed budgets"). The doc holds {"gpus": [...], "vram_gib": n}.
 CREATE TABLE IF NOT EXISTS slots (
     id          TEXT PRIMARY KEY,
@@ -115,7 +115,7 @@ CREATE TABLE IF NOT EXISTS former_handles (
     replaced_at TEXT NOT NULL
 );
 -- The catalogue: what is known about base models and what someone recommends for them
--- (docs/design.md, "Three layers"). One row per entry; a base model's quants, LoRAs,
+-- (docs/design/catalogue.md, "Three layers"). One row per entry; a base model's quants, LoRAs,
 -- templates, sampling configurations and modes have it as `parent` ('' for a model).
 -- Shipped entries are matched on reload by natural key -- kind, parent, name -- and are
 -- read-only; one that leaves the shipped file is withdrawn, never deleted, since intents
@@ -170,7 +170,7 @@ CREATE TABLE IF NOT EXISTS fits (
     PRIMARY KEY (intent_id, slot_id)
 );
 -- What has been measured about this box, by key -- `link:gpu0`, `disk:dev2065` -- as JSON:
--- observed facts for the system-knowledge layer to come (docs/design.md, "System
+-- observed facts for the system-knowledge layer to come (docs/design/knowledge.md, "System
 -- knowledge"), kept until re-measured.
 -- The box's GPUs as devices, by UUID: what each is, where it was last seen, and how much
 -- of it the person counts as the appliance's to share out -- its total, unless they say.
@@ -306,7 +306,7 @@ class Slot:
 class ModeLink:
     """A mode an intent exposes, and the part of the client's model that names it -- kept
     here, not read from the catalogue, so a catalogue rename never changes what a client
-    sends (`docs/design.md`, "Client handles are the contract")."""
+    sends (`docs/design/identity.md`, "Client handles are the contract")."""
     mode_id: str
     #: The text after the colon in `handle:mode`.
     as_: str
@@ -889,7 +889,7 @@ class Store:
     def change_handle(self, ref: str, handle: str, *, keep_old: str = "retired") -> None:
         """Give an intent a new handle. The old one is `retired` -- refused, with a message
         naming its replacement -- unless kept as an `alias` that still resolves
-        (`docs/design.md`, "Client handles are the contract")."""
+        (`docs/design/identity.md`, "Client handles are the contract")."""
         if keep_old not in ("retired", "alias"):
             raise ValueError("the old handle is kept as 'retired' or 'alias'")
         ids.check_handle(handle)

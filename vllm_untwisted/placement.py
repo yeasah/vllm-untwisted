@@ -1,6 +1,6 @@
 """Where an engine can run: pure functions over the box, its slots, and what is running.
 
-Deliberately not a scheduler (`docs/design.md`, "Slots are fixed budgets"). It answers
+Deliberately not a scheduler (`docs/design/engines.md`, "Slots are fixed budgets"). It answers
 *which slots could take this configuration, and what would have to stop first* -- the
 options, ordered -- and leaves the choice of whether to stop anything to policy. Keeping
 the two apart is what lets either be replaced: a runtime scheduler that places engines on
@@ -9,7 +9,7 @@ cards itself would replace this module, and nothing above it names a card.
 The rule for coexisting is arithmetic on the definitions: on every GPU, the budgets of the
 engines using it must fit within the card. So a two-card slot excludes everything on either
 card, and two half-card engines can share one -- of one slot or two: a slot is a template of
-resource use, placed as many times as its cards hold (`docs/design.md`, "Slots, revisited").
+resource use, placed as many times as its cards hold (`docs/design/engines.md`, "Slots, revisited").
 """
 
 from __future__ import annotations

@@ -1,6 +1,6 @@
 """What an intent needs: enough to render configurations from, rather than to be one.
 
-Step 2 of fitting (`docs/design.md`, "Fitting, decomposed"). An intent with requirements
+Step 2 of fitting (`docs/design/fitting.md`, "Fitting, decomposed"). An intent with requirements
 can be rendered and fitted to each slot budget; its hand-linked configuration, if it has
 one, stays an explicit override. Validation here is what can be checked against the
 catalogue -- that the quant is one of the base model's, that the revision is one its pattern
@@ -14,7 +14,7 @@ ones is an ordinary use, and context times concurrency would size it for somethi
 does -- the plugin's expert cache asks this same question as `EXL3_KV_RESERVE`. The reserve is
 at least one context and at most one per sequence.
 
-**Bounds and an order of priorities, not targets** (`docs/design.md`, "Bounds and
+**Bounds and an order of priorities, not targets** (`docs/design/intents.md`, "Bounds and
 priorities"). Context, sequences and reserve are floors; the decode slowdown is a ceiling;
 exclusions rule values out; `prefer` orders what the fit maximizes above the bounds. The
 document says so -- `at_least`, `at_most`, `exclude`, `prefer` -- while the fields keep the
@@ -40,7 +40,7 @@ EXCLUDABLE = {"kv_cache_dtype": KV_DTYPES}
 PRIORITIES = ("quality", "performance", "kv_precision", "context")
 
 #: How a quant can be chosen other than exactly: by bit rate within one quant, or by evals
-#: within one family (docs/design.md, "Choosing a quant by quality").
+#: within one family (docs/design/quality.md, "Choosing a quant by quality").
 SELECT_BY = ("bits", "evals")
 #: What evals can be ranked and limited by; bits ranks a selection by bit rate.
 QUALITY_METRICS = ("kld", "retention", "confident_errors", "bits")

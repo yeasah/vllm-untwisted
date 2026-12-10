@@ -1,8 +1,8 @@
 # The pre-defined catalogue: what is known about each base model, before anyone states an intent.
 #
 # Recorded 2026-12-01 from the hand-written mock that set out the catalogue / intent /
-# configuration split (docs/design.md, "Three layers"), and loaded into the store whenever a
-# manager starts (vllm_untwisted/catalogue).
+# configuration split (docs/design/catalogue.md, "Three layers"), and loaded into the store
+# whenever a manager starts (vllm_untwisted/catalogue).
 #
 # Hand-managed, which is why it is YAML and why references inside it are by name: a person editing
 # this file should not have to keep ids straight. Names are only unique within their model and
@@ -14,7 +14,7 @@
 #                        omitted means the repository's default branch
 #   modes[]              a named bundle the router applies; every field optional. Sampling and
 #                        reasoning are defaults a client may override, the chat template is not
-#                        (docs/design.md, "The router applies modes")
+#                        (docs/design/router.md, "The router applies modes")
 #   implicit modes       every LoRA, chat template and sampling configuration is also usable
 #                        on its own, as a mode of its name, so the simple case needs no
 #                        bundle written for it. An explicit mode of the same name wins.
@@ -40,7 +40,7 @@
 #                        them keeps the entry's id instead of losing it. Removing an entry
 #                        withdraws it rather than deleting it: an intent still using it
 #                        keeps working, and it cannot be newly chosen
-#                        (docs/design.md, "Identity")
+#                        (docs/design/identity.md, "Identity")
 
 models:
 # - model: 'thinkingmachines/Inkling-2-Mini'

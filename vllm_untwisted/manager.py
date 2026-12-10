@@ -6,7 +6,7 @@ about running them. Keeping them apart matters because the supervisor is the pro
 boundary and should not acquire a database.
 
 What this adds is the recording, and since 2026-12-01 the engines: one supervisor per
-engine, each in a slot (`docs/design.md`, "Engines swap"). An engine's id is its run's,
+engine, each in a slot (`docs/design/engines.md`, "Engines swap"). An engine's id is its run's,
 minted before it is spawned, so the engine and the record of it are one thing from the
 first moment. Where an engine may run is `placement`'s question; whether to stop one
 engine for another is policy, and belongs to whoever asks (the router, a person).
@@ -333,7 +333,7 @@ class Manager:
                                  [e.slot for e in self.live()], self.gpus)
 
     def runnables(self, intent: Intent) -> list[Runnable]:
-        """What an intent can run, and where (`docs/design.md`, "Fitting, decomposed", step
+        """What an intent can run, and where (`docs/design/fitting.md`, "Fitting, decomposed", step
         5). A configuration linked by hand overrides its fits and runs wherever it fits;
         otherwise each slot with a fit that still holds runs what was found there. A link
         to one of the intent's own fits is not an override -- it is what fitting did before
@@ -666,7 +666,7 @@ class Manager:
                 trust = await self._templates(engine, config.launcher)
                 # Inside the engine, the model is called by the engine's id: an internal
                 # name that cannot collide, and that the router translates to and from
-                # whatever the client sent (`docs/design.md`, "Internal names never reach
+                # whatever the client sent (`docs/design/identity.md`, "Internal names never reach
                 # a client").
                 config = config.with_options(served_model_name=engine.id,
                                              **await self._adapters(engine.intent,

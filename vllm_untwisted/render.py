@@ -1,6 +1,6 @@
 """Render an intent to candidate configurations for a slot (tier 1).
 
-Step 3 of fitting (`docs/design.md`, "Fitting, decomposed"): the intent's requirements, the
+Step 3 of fitting (`docs/design/fitting.md`, "Fitting, decomposed"): the intent's requirements, the
 catalogue's entries for its model and quant, the checkpoint's facts and a slot's budget give
 the configurations worth starting, each with an estimate of what it needs and the reasons for
 what it chose. Pure: everything comes in as arguments, nothing is fetched or started here.

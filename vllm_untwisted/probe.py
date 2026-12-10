@@ -1,7 +1,7 @@
 """What software an engine will run, asked of the engine's own interpreter.
 
 Run as a script under the engine's python, never imported into it. The manager and the
-engine live in separate environments (`docs/design.md`, "Two venvs, one container"), so
+engine live in separate environments (`docs/design/platform.md`, "Two venvs, one container"), so
 what the manager can import says nothing about what the engine will run -- in the image
 the manager would not see vLLM at all. Standard library only, because it runs where
 untwisted is not installed, and run with `-I`, so neither the working directory nor this

@@ -1,7 +1,7 @@
 """Chat templates for modes: read from the hub's cache at a pinned revision.
 
 A mode's template is applied by the router to every request that names the mode
-(`docs/design.md`, "Templates are the security boundary"), so its text has to be in hand
+(`docs/design/router.md`, "Templates are the security boundary"), so its text has to be in hand
 before the engine serves. The text is the hub's and lives in the hub's cache; untwisted
 keeps only the **pin** -- the revision and path it was read at, and a hash -- which is
 judgement, not data: "this mode means this template, as of this commit". The text is read

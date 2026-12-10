@@ -1,5 +1,6 @@
 """A quant chosen by a rule rather than exactly: the candidates it resolves to, each with its
-score on what "quality" means for the intent (docs/design.md, "Choosing a quant by quality").
+score on what "quality" means for the intent (docs/design/quality.md, "Choosing a quant by
+quality").
 
 Pure: what the hub and the eval set say comes in as arguments.
 

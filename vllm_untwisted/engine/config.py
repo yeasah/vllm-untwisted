@@ -2,11 +2,11 @@
 
 A configuration is the map `vllm serve --config FILE` takes -- the form configurations are
 now actually written and shared in, recipes included -- plus the environment, which that
-file cannot carry. It replaced an argument vector (`docs/design.md`, "The shell scripts
-already specify the format"), and every reason the vector was chosen is answered better
-by the map: multi-valued flags are lists, JSON-valued flags are nested maps with no
-quoting, and there is one syntax for a value instead of `--k=v` beside `--k v`. It is
-also simply closer to the thing being configured: the map mirrors vLLM's configuration,
+file cannot carry. It replaced an argument vector (`docs/design/configurations.md`, "The
+shell scripts already specify the format"), and every reason the vector was chosen is
+answered better by the map: multi-valued flags are lists, JSON-valued flags are nested maps
+with no quoting, and there is one syntax for a value instead of `--k=v` beside `--k v`. It
+is also simply closer to the thing being configured: the map mirrors vLLM's configuration,
 where a command line is a translation of it.
 
 **The engine is launched with the map as a file, never with flags rendered from it.**
@@ -96,7 +96,7 @@ class EngineConfig:
         """The process to spawn, given where `render()` was written.
 
         Bound to loopback, always: the router is the only thing that may reach an engine
-        (`docs/design.md`, "Templates are the security boundary"), and vLLM's default is
+        (`docs/design/router.md`, "Templates are the security boundary"), and vLLM's default is
         every interface. On the command line rather than in the file because vLLM ranks
         the command line above the config, so no stored configuration can undo it.
         """

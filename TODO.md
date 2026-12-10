@@ -148,7 +148,7 @@ Exists (2026-12-02): React + TS + Vite in `frontend/`, served by the manager, ty
 the OpenAPI schema, a shared event-stream client, the dev loop, jsdom render tests, and
 engine and intent views. The image builds the UI in a Node stage (`docker/`). The
 guider's first version exists (Guide view, surveys); see `fit-priorities` and
-docs/design.md, "The guider, begun", for what it does not do yet.
+docs/design/intents.md, "The guider, begun", for what it does not do yet.
 
 ## `auto-context` -- make concurrency an input to sizing, not an afterthought
 
@@ -382,8 +382,8 @@ already follows.
 
 ## `cache-freshness` -- When the cache is checked against the hub, decided in one place
 
-Engines start offline and read only the cache ([docs/design.md](docs/design.md), "Engines
-never ask the hub"), so nothing notices a revision that moved upstream, or a cache that has
+Engines start offline and read only the cache ([docs/design/engines.md](docs/design/engines.md),
+"Engines never ask the hub"), so nothing notices a revision that moved upstream, or a cache that has
 gone bad, unless the appliance looks. The outcome wanted:
 
 - **Scheduled polling** for updates, each found either flagged or applied, by a setting --
@@ -486,8 +486,8 @@ predicted from one measured start, chosen by priority with bands, confirmed by s
 and a survey mode that returns it. Step 3 exists (same day): each bound's least compromise
 when nothing fits. What remains: the three concurrency floors (with what sequences cost,
 so they can be compromised on too). Choosing a quant by rule exists end to end -- eval sets,
-the rule fitted across a family, the guide's modes and chart (docs/design.md, "Choosing a quant
-by quality"). Open there: a new quant or eval making a fit improvable
+the rule fitted across a family, the guide's modes and chart (docs/design/quality.md, "Choosing a
+quant by quality"). Open there: a new quant or eval making a fit improvable
 (needs the hub, so asked for, not judged synchronously), and rendering a rule's intent outside
 a fit (`/render` still takes the intent's quant and revision as stated).
 
@@ -501,8 +501,8 @@ See [docs/design.md](docs/design.md) ("Fitting, decomposed", "Warm before measur
 
 ## `slot-management` -- Slots as templates on named devices, and the cards watched
 
-From the user, 2026-12-04 (docs/design.md, "Slots, revisited"). A slot page that reports each
-GPU's capabilities and what else is using it, and slots that are templates of resource use --
+From the user, 2026-12-04 (docs/design/engines.md, "Slots, revisited"). A slot page that reports
+each GPU's capabilities and what else is using it, and slots that are templates of resource use --
 a share of one or more like cards, bound to the devices themselves -- rather than one engine's
 seat each.
 

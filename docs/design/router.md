@@ -1,0 +1,173 @@
+# The router: modes, templates, and what a client may reach
+
+Split from `docs/design.md` on 2026-12-10, as written; `docs/design.md` is now the index of these files.
+
+## The router applies modes, and is the only gate on templates
+
+Recorded 2026-11-30. vLLM presents each loaded LoRA as a distinct model on its OpenAI
+surface, which is the right idea stopped short: a LoRA, like a base model, frequently
+comes with recommendations of its own -- a chat template, a reasoning level, sampling
+parameters. All of those are settable per request, and nothing coordinates them. A
+client that wants "this LoRA, used as its author intended" has to know and send five
+things, and will not.
+
+A **mode** is that coordination: a named bundle of LoRA, chat template, sampling
+configuration and default reasoning level, presented to clients as a model. **Every LoRA, template and sampling configuration is also usable on its own**, as an
+implicit mode of its name, so the simple case -- this adapter, nothing else -- needs no
+bundle written for it; an explicit mode of the same name wins, and two items of different
+kinds sharing a name are reported rather than guessed between. An item that is only correct
+as part of a mode -- harness-hub's adapters, each trained with the template it ships --
+says `standalone: false`, and is then offered only inside the modes that complete it. The router
+resolves the requested model name to an engine and a mode and rewrites the request
+accordingly -- `model` to the base or LoRA name the engine knows, sampling and
+reasoning fields filled in, template applied. A bare LoRA with no other
+recommendations is a mode with only that field set.
+
+Two rules settle what the rewrite means:
+
+- **Mode values are defaults; the template is enforced.** A client that sends its own
+  temperature or reasoning effort gets it. A client that sends its own chat template
+  does not -- see below.
+- **Modes are inputs to fitting, not only router metadata.** Serving LoRAs reserves
+  memory (`max_loras`, `max_lora_rank`), so the set of modes an intent exposes changes
+  the configuration it renders to.
+
+Built 2026-12-01, all but the template. An intent names a catalogue base model and the
+modes it exposes, each with the text clients send after the colon, stored in the intent.
+Sampling fields apply only on endpoints that take them, and reasoning only where the client
+said nothing about reasoning -- `reasoning_effort` on chat completions, which vLLM also
+turns into the template's `enable_thinking`, so a client's own `enable_thinking` counts;
+`reasoning.effort` on the Responses API. What a mode filled in is named in an
+`x-untwisted-applied` header. An intent's engine starts with every adapter its modes use,
+named by catalogue id, which is what the router sends. An adapter not in the cache is
+downloaded -- its own files, not the rest of its repo -- since it must be local to serve
+anyway, and is given to vLLM by local path (the only way to load one from a repo
+subfolder). Its rank, which vLLM fixes at start (16 by default), is read from its
+`adapter_config.json`, never stated in the catalogue; a download that fails refuses the
+start with the reason before anything is spawned. `max_loras` is left alone: it is how many adapters one batch may mix, with
+buffers that scale with it times the rank, so it is the configuration's to choose and
+vLLM's default of one otherwise -- every adapter is still served. A configuration's own
+`max_lora_rank` is raised to what the adapters need, never lowered. On real vLLM with the EXL3 plugin the same day, `qwen:pi-adapted` (Qwen3.8-27B
+EXL3 3.00bpw with harness-hub's rank-32 adapter) answered without thinking under the
+mode's Instruct sampling, and plain `qwen` thought, as the base model does.
+
+### Templates are the security boundary, and the router is the only gate
+
+To apply a named template per request, the engine has to accept templates in requests,
+which vLLM deliberately gates (`--trust-request-chat-template`) because a Jinja
+template from a client is code run in the server. Once the engine trusts them, **the
+router is the only thing standing between a client and that trust.** So:
+
+- The router strips any client-supplied `chat_template` before applying the mode's own,
+  which comes from the catalogue's named suite and never from the request.
+- The router passes inference through and nothing else (below).
+- The engine's port is reachable by the router and nothing else. The single-container,
+  single-endpoint shape already pointed this way; this makes it a requirement rather
+  than a tidiness.
+
+All three hold from 2026-12-01, ahead of modes, because the security properties are
+cheapest to establish before anything depends on their absence.
+
+### What a client may reach
+
+vLLM's server is not a client API with some extras; it is an administration surface with
+a client API inside it. This fork serves around eighty routes. Beside inference there is
+LoRA loading by path, sleep and wake, cache resets, request abortion, weight updates,
+profiling, RPC into the workers, fault-tolerance controls -- much of it switched on by
+`VLLM_SERVER_DEV_MODE`, which is exactly what driving sleep mode from outside requires --
+and each release adds more. So the router holds an **allowlist**: a route not named is
+refused with an OpenAI-shaped 403, without the engine seeing it, and a route vLLM adds
+next month is refused until someone decides otherwise.
+
+Grouped by what reaching them means, which is the shape API-key permissions will take:
+
+| category | routes | through the router |
+|---|---|---|
+| inference | `GET /v1/models`; `POST /v1/` `chat/completions`, `completions`, `responses`, `messages`, `messages/count_tokens`, `embeddings` | allowed |
+| other inference | audio transcription and translation, realtime, score, rerank, pooling, classify, `v2/*`, batch | refused for now; each is a surface of its own |
+| stored state | `GET /v1/responses/{id}`, `.../cancel` | refused until keys can say whose a response is |
+| inspection | tokenize, detokenize, render and derender, `server_info`, `tokenizer_info`, `version`, `metrics`, `load` | refused: model, configuration and traffic detail for administrators |
+| administration | LoRA load/unload, sleep/wake/pause/resume, cache resets, abort, profiling, weight updates, `collective_rpc`, elastic EP, fault tolerance | refused; the manager's to drive, over loopback |
+
+**Request bodies are scrubbed, and re-serialized.** A field that reaches past the
+request into the server -- code it would run, data it would deserialize, hosts it would
+contact, memory it would commit -- is the appliance's to set, never a client's:
+`chat_template`, and `chat_template`/`tokenize` inside `chat_template_kwargs` (HF's
+renderer accepts a template as an argument there too); `prompt_embeds` (torch
+deserialization, the route to more than one remote-code CVE); `kv_transfer_params` (it
+can name other hosts); `mm_processor_kwargs` and `media_io_kwargs` (a configuration is
+fitted with these set, and a client raising `max_pixels` turns a fitted engine into a
+mid-session OOM). Removed fields are named in an `x-untwisted-scrubbed` response header
+rather than silently. The engine is sent the router's own serialization of what it
+checked, never the bytes as received, so a duplicated key or a parser disagreement
+cannot carry a field past the check; a body that is not a JSON object is refused.
+
+**Open: media URLs.** A chat request can name an image by `http(s)` URL, and vLLM fetches
+it from the server -- a client can make the appliance request any address it can reach,
+its own network included. vLLM's `allowed_media_domains` and the router are both places
+to close it. See `TODO: media-fetch`.
+
+Built 2026-12-01. A mode's template is read in the engine's environment (which has
+`huggingface_hub` and vLLM's own files; the manager's has neither), from the hub's cache, at
+a **pinned** revision: the store keeps the revision, the path and a hash -- the judgement
+that this mode means this template as of this commit -- never the text, which stays the
+hub's. An engine reads it at its pin when it starts, fetching that exact commit again if the
+cache was pruned, and holds the text for its life; a cached file that differs from the hash
+at the same commit is refused, since a commit's files never change. A template is the
+repo's `chat_template.jinja` -- Hugging Face's default name -- unless the entry names a path,
+which it must when it is not: the default name stays put however a repo grows, where "the
+only template there" stops being true the day one is added. An engine trusts request templates
+only if one of its modes has a template; the router sets the mode's on a document the
+client's has already been scrubbed from, and never serves the mode without it. **Only
+`/v1/chat/completions` can carry a request template in this vLLM** -- the Responses API
+renders with the engine's default, and the Messages API has no field for one -- so a
+templated mode on those endpoints is refused before anything starts rather than served
+under the wrong template. Since a harness can usually be pointed at chat completions instead, the limit
+is said up front, not only on refusal: `/v1/models` gives a templated mode an `endpoints`
+field, and `untwisted intent` and `untwisted catalogue` mark it. On real vLLM the same day, one engine served `qwen:sharp`
+(Velocity adapter, the Sharp template fetched by convention and pinned, `xhigh`
+reasoning) and `qwen:pi` (pi-adapted, Instruct, no reasoning) side by side.
+
+`/v1/models` gives each intent the context length a harness would read from vLLM's own:
+its engine's figure while one runs (`auto` resolved, read from the engine at ready and
+recorded with the run), otherwise what the configuration pins or the last start resolved
+-- since a harness may well ask while nothing is up. Modes are listed with `parent` set to
+their handle, as vLLM lists a LoRA under its base model. A refusal that knows when a retry
+could work says so in words as well as in `Retry-After`, which few harnesses read -- and is
+a **429**, not a 503, though nothing is being rate-limited: what a client needs to know is
+whether to try again, and harnesses agree on that for 429 (the OpenAI SDKs and most tools on
+them retry it with backoff) where 503 is fatal to enough of them to matter. 503 is kept for
+refusals a retry cannot get past without someone acting. A request for an engine that is
+*starting* is not refused at all; it is held until the engine is ready or has failed.
+
+### Who may call what
+
+API keys carry scopes: admin, or a set of intents. A scope on an intent covers its
+modes. A key is a stored object like any other -- an id, a name for people, and a secret
+kept only as a hash, shown once when the key is made. `/v1/models` lists what the key may use, including modes of intents whose
+engine is asleep or unloaded -- availability is a property of the appliance, not of
+what happens to be resident.
+
+### Progress the API cannot carry
+
+The OpenAI-compatible APIs have no way to say "working on it, 40%." Time to first token
+can be long by human standards -- an engine start after a swap, or just prefill of a
+long prompt with a busted cache -- and the universal UX for that gap is nothing at all.
+The client contract is what it is, but the appliance knows more than it can say there:
+
+- **Engine start is the longest wait, and its phases are already parsed.** `logscan`
+  sees loading, compilation, profiling and warmup as they happen.
+- **Prefill progress is known inside the engine and exposed nowhere.** The scheduler
+  tracks computed tokens per request and processes a long prompt in chunks. Surfacing
+  that is a small change to a fork that is already carried -- the kind the opening of
+  this note says to make rather than wait for.
+
+Both belong on the existing event stream as a per-request event, filtered by API key,
+and behind it a status page showing a key's outstanding requests. The user has to go
+and look, which is the limitation; a link in the 503 or queue response is the cheap way
+to make it findable.
+
+**Considered and rejected: progress as fake reasoning.** Emitting status as
+`reasoning_content` deltas would show up live in most clients, and it pollutes what the
+client stores and what some send back on the next turn. It fakes a channel the model
+owns.

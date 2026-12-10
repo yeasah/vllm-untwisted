@@ -1,5 +1,5 @@
 """Which configuration a fit should keep: every point it could start, predicted from one it
-did, and ranked by the intent's priorities (`docs/design.md`, "Bounds and priorities").
+did, and ranked by the intent's priorities (`docs/design/intents.md`, "Bounds and priorities").
 
 Pure. A point is a KV dtype and a context; from one measured start -- the base -- each is
 predicted:

@@ -1,9 +1,8 @@
-// How the guide chooses a quant (docs/design.md, "Choosing a quant by quality"). Upfront, by
-// a rule within a family: by quality evals -- limits picked off a chart of what exists, and the
-// metric "quality" means when it is a priority -- or by a bit-rate floor. Which quant lines
-// (SC, SCP, a publisher's) and one quant exactly are there for whoever knows what they mean,
-// under "advanced". A rule is resolved by the manager as it changes, so what is shown is what
-// it allows.
+// How the guide chooses a quant (docs/design/quality.md, "Choosing a quant by quality").
+// Upfront, by a rule within a family: by quality evals -- limits picked off a chart of what exists,
+// and the metric "quality" means when it is a priority -- or by a bit-rate floor. Which quant lines
+// (SC, SCP, a publisher's) and one quant exactly are there for whoever knows what they mean, under
+// "advanced". A rule is resolved by the manager as it changes, so what is shown is what it allows.
 import type { ReactNode } from "react";
 import { useState } from "react";
 import type { EvalMember, Evals, Ladder, Limit, Selected } from "../api/client";

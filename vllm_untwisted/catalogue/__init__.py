@@ -1,7 +1,7 @@
 """Load the shipped catalogue into the store.
 
 The shipped file (`models.yaml` beside this) is written by people and refers by name; the
-store holds ids. Loading is where one becomes the other (`docs/design.md`, "Identity"):
+store holds ids. Loading is where one becomes the other (`docs/design/identity.md`, "Identity"):
 each entry keeps its id across reloads by natural key, a rename listed in `renamed_from`
 moves it, and an entry gone from the file is withdrawn rather than deleted. A reference
 that does not resolve fails the load loudly rather than storing half an entry.

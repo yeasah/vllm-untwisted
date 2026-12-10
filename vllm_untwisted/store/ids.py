@@ -1,4 +1,5 @@
-"""Ids for the machine, names for people, handles for clients (`docs/design.md`, "Identity").
+"""Ids for the machine, names for people, handles for clients (`docs/design/identity.md`,
+"Identity").
 
 Ids are opaque and kind-prefixed, so one in a log line says what it is and a reference to
 the wrong kind of thing is visible without a lookup. A name or a handle that is exactly

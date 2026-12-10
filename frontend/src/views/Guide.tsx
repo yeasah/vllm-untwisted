@@ -1,4 +1,4 @@
-// From what someone wants to an intent a slot can serve (docs/design.md, "Bounds and
+// From what someone wants to an intent a slot can serve (docs/design/intents.md, "Bounds and
 // priorities"). One survey -- a single measured start -- predicts everything the slot can do
 // with the model; every change to the bounds after that is arithmetic on the manager, so
 // the feasible zone and the choice follow the controls as they move. When nothing is

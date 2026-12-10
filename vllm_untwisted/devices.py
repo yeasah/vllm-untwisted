@@ -1,5 +1,5 @@
 """The box's GPUs as devices -- named by UUID, which outlives an index -- and a watch on
-their memory (`docs/design.md`, "Slots, revisited").
+their memory (`docs/design/engines.md`, "Slots, revisited").
 
 A slot is a share of some cards' space, and on a card something else also uses, how much
 space is "ours" is the person's judgement: what the watch is for is giving them the evidence

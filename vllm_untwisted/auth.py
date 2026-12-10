@@ -1,5 +1,5 @@
 """Who may use the appliance: accounts for the management interface, and API keys for the
-router and for the CLI (`docs/design.md`, "Accounts and keys").
+router and for the CLI (`docs/design/engines.md`, "Accounts and keys").
 
 The secrets themselves never reach the store. A password is kept as scrypt's hash of it
 with a salt of its own; a session token or API key -- random, 256 bits -- as its SHA-256,

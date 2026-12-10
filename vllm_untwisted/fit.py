@@ -1,6 +1,6 @@
 """Fit an intent to a slot by starting what it renders to (tier 2).
 
-Step 4 of fitting (`docs/design.md`, "Fitting, decomposed"). Rendering ranks candidates by
+Step 4 of fitting (`docs/design/fitting.md`, "Fitting, decomposed"). Rendering ranks candidates by
 an estimate that never decides; this decides, by starting them -- in the estimate's order,
 in the slot, one at a time -- and keeping the first the engine itself says holds what the
 intent needs. Explicit only: several engine starts is not something a client's request
@@ -13,7 +13,7 @@ and anything larger by the cache size it reports once it has. A start that fails
 other reason (a KV dtype the backend does not take, say) says nothing about capacity: it is
 recorded, and the next candidate tried.
 
-**One start measures** (`docs/design.md`, "Warm before measuring"). Since 0.34 a start
+**One start measures** (`docs/design/fitting.md`, "Warm before measuring"). Since 0.34 a start
 that compiles gets at most about 1% less cache than one that loads its compilation, and
 never more: a measurement on a start that compiled, or that compiles nothing, stands; one
 on a compile-cache hit needs that 1% to spare, since a later start may be cold.
@@ -321,7 +321,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                    | None = None,
                    accept: asyncio.Event | None = None
                    ) -> SlotResult:
-    """Fit an intent to one slot (`docs/design.md`, "Bounds and priorities").
+    """Fit an intent to one slot (`docs/design/intents.md`, "Bounds and priorities").
 
     1. **A base**: the slot's candidates, in the estimate's order at the context floor,
        until one holds -- measured, and with an expert cache, its decode timed.
@@ -1184,7 +1184,7 @@ def borrowed(fit_doc: dict) -> bool:
 def assess(fit, intent: Intent, slot: Slot | None, *, lora_rank=UNKNOWN,
            budget_capped: bool = False) -> Assessment:
     """Whether a fit still holds for its intent and slot, and whether a refit might do
-    better (`docs/design.md`, "Bounds and priorities").
+    better (`docs/design/intents.md`, "Bounds and priorities").
 
     Judged against what the configuration kept provides, not against the requirements it
     was fitted to: a floor lowered still holds -- a refit might use the room -- and one

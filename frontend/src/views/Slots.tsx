@@ -1,4 +1,4 @@
-// The cards and the slots made of them (docs/design.md, "Slots, revisited"). Each card says
+// The cards and the slots made of them (docs/design/engines.md, "Slots, revisited"). Each card says
 // what it is and what its memory has done since the watch was reset -- least and most free,
 // and the most used that our engines' budgets do not account for -- and how much of it is
 // counted as the appliance's to share out, chosen against that. A slot is a share of that

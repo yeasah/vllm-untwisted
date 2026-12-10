@@ -5,7 +5,7 @@
 #   docker build -f docker/Dockerfile --build-arg BASE=yeasah/vllm-exl3-serve:<tag> ...
 #
 # untwisted gets a venv of its own (/opt/untwisted): the manager and the engine are kept
-# apart (docs/design.md, "Platform"), and the engine's venv stays first on PATH, so `vllm
+# apart (docs/design/platform.md, "Platform"), and the engine's venv stays first on PATH, so `vllm
 # serve` and the scripts untwisted runs in the engine's environment find it.
 
 ARG BASE=yeasah/vllm-exl3-serve:latest

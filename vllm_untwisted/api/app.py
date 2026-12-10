@@ -609,7 +609,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         except (ValueError, yaml.YAMLError) as exc:
             raise HTTPException(422, str(exc)) from exc
         # Imported: a later import of the same thing has to know this one did not start
-        # here (docs/design.md, "Where a thing came from").
+        # here (docs/design/identity.md, "Where a thing came from").
         return _add(app, config, body.description, origin="imported")
 
     @api.post("/configs/import-sh", response_model=ImportShOut)

@@ -11,7 +11,7 @@ known before the engine starts, because vLLM fixes both at construction:
 - **Its rank.** `max_lora_rank` sizes the LoRA buffers and defaults to 16; an adapter of
   larger rank fails the load. The rank is read from the adapter's `adapter_config.json`,
   rounded up to a size vLLM accepts -- never stated in the catalogue, which would be a
-  second copy of something the hub holds (`docs/design.md`, "What the catalogue is for").
+  second copy of something the hub holds (`docs/design/catalogue.md`, "What the catalogue is for").
 
 An adapter not yet in the cache is downloaded -- its own files, not the rest of its repo --
 since it has to be local to serve anyway. A download that fails refuses the start with the

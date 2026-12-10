@@ -1,6 +1,6 @@
 """What a mode does to a request: its recommendations, as defaults.
 
-A mode bundles what a LoRA or a model is meant to be used with (`docs/design.md`, "The
+A mode bundles what a LoRA or a model is meant to be used with (`docs/design/router.md`, "The
 router applies modes"). Sampling and reasoning are **defaults**: applied only where the
 client sent nothing, since a client that chose a temperature meant it. The chat template
 is the exception and is not handled here -- it is enforced, and lives with the template

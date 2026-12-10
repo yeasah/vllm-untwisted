@@ -1,5 +1,5 @@
 """Who may use the management API, and the endpoints that say so: logins, accounts, keys
-(`docs/design.md`, "Accounts and keys").
+(`docs/design/engines.md`, "Accounts and keys").
 
 Every `/api` request is someone's, but logging in and asking whether one is. A browser is
 known by its login's cookie -- HttpOnly, SameSite=Strict, so another site's page cannot

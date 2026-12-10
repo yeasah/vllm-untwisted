@@ -1,6 +1,6 @@
 """Model facts: what a checkpoint is, looked up -- never catalogued -- and what follows.
 
-The first step of fitting (`docs/design.md`, "Fitting, decomposed"). Everything here is read
+The first step of fitting (`docs/design/fitting.md`, "Fitting, decomposed"). Everything here is read
 mechanically from the checkpoint's own files, through the plugin's screening tools in the
 engine's environment (`facts_probe.py`), so it is never a second source: what is kept is a
 **cache**, by repo and revision, reused only while the commit and the plugin that judged it

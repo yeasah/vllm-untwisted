@@ -4,9 +4,9 @@ Run as a script under the engine's interpreter, as `probe.py` is, because that i
 means are: `huggingface_hub`, and vLLM's own source tree. The manager's environment has
 neither, and should not grow them to read a few files.
 
-What it fetches is never kept by untwisted as a copy (`docs/design.md`, "What the catalogue
-is for"): the hub is the authority and its cache is the cache. Each operation answers with
-where the thing is and the revision it was read at, which is what callers pin.
+What it fetches is never kept by untwisted as a copy (`docs/design/catalogue.md`, "What the
+catalogue is for"): the hub is the authority and its cache is the cache. Each operation
+answers with where the thing is and the revision it was read at, which is what callers pin.
 
     python -I hub_fetch.py '{"op": "template", "type": "hf_repo", "repo": ..., ...}'
     python -I hub_fetch.py '{"op": "adapter", "repo": ..., "path": ..., "revision": ...}'
@@ -58,7 +58,7 @@ def template(entry: dict) -> dict:
     try:
         # The cache first: a start reads what is here, and asks the hub only for what is
         # not -- when the appliance freshens what it holds is its own decision, not each
-        # start's (docs/design.md, "Engines never ask the hub").
+        # start's (docs/design/engines.md, "Engines never ask the hub").
         local = Path(hf_hub_download(repo, path, revision=entry.get("revision"),
                                      local_files_only=True))
     except LocalEntryNotFoundError:

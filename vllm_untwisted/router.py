@@ -7,11 +7,11 @@ leaving the client to interpret a refused connection.
 
 Today it relays to the one engine and rewrites nothing. Where a request goes is decided in
 one place, `upstream()`, which is given the request it is routing -- the seam the routing
-table lands on, with handles and modes resolved there (`docs/design.md`, "The router
+table lands on, with handles and modes resolved there (`docs/design/router.md`, "The router
 applies modes"). Engines listen on loopback only, so this is also the only way in.
 
 Two ways to get a relay wrong pass every smoke test, and this is built around both
-(`docs/design.md`, "One container, engines as child processes, one endpoint"):
+(`docs/design/platform.md`, "One container, engines as child processes, one endpoint"):
 
 - **Buffering a stream.** Tokens must reach the client as the engine produces them, not
   in a clump at the end. Bytes are passed on as they arrive, never re-framed.
@@ -376,7 +376,7 @@ class Router:
 
     async def _place(self, intent: Intent) -> Engine | Response:
         """Start an intent's engine: in a free slot, or in one whose holders have been
-        idle long enough to switch (`docs/design.md`, "Engines swap"). Called with the
+        idle long enough to switch (`docs/design/engines.md`, "Engines swap"). Called with the
         decision lock held."""
         settings = self.store.settings()
         if held := self.manager.held_for(intent):
