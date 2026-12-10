@@ -240,17 +240,20 @@ def base_templates(api, model, work_dir):
             first.setdefault(h, c.commit_id)
     return first
 
-def scan_adapters(api, model, configs, templates, work_dir):
+def scan_adapters(api, model, configs, templates, weights, work_dir):
     """The adapters worth recording, closest to the root first: only the best few are
     downloaded, since some repos hold every epoch they ever saved."""
     dl_cache = os.path.join(work_dir, "adapter_cache")
     adapters = []
     for fn in sorted(configs, key=lambda p: (len(p), p))[:MAX_NUM_ADAPTERS]:
+        dirname = os.path.dirname(fn)
+        # an adapter without weights is not an adapter at all
+        if not dirname in weights:
+            continue
         adapter = {"path": fn}
         local = api.hf_hub_download(repo_id=model.id, filename=fn, revision=model.sha, cache_dir=dl_cache)
         with open(local, "r") as f:
             parse_adapter_config(json.load(f), adapter)
-        dirname = os.path.dirname(fn)
         if dirname in templates:
             adapter["chat_template"] = templates[dirname]
             local = api.hf_hub_download(repo_id=model.id, filename=templates[dirname], revision=model.sha, cache_dir=dl_cache)
@@ -297,6 +300,7 @@ def process_model(model_dir, model_name, filter, work_dir, exclude=None):
             "tags": model.tags,
         }
         configs = []
+        weights = {}
         templates = {}
         has_safetensors = False
         has_config = False
@@ -309,6 +313,8 @@ def process_model(model_dir, model_name, filter, work_dir, exclude=None):
                 has_config = True
             if filename == 'adapter_config.json':
                 configs.append(fn)
+            if filename in ["adapter_model.safetensors", "adapter_model.bin"]:
+                weights[os.path.dirname(fn)] = fn
             if filename == 'chat_template.jinja':
                 templates[os.path.dirname(fn)] = fn
         if has_safetensors and has_config:
@@ -318,7 +324,7 @@ def process_model(model_dir, model_name, filter, work_dir, exclude=None):
             adapters = prev["adapters"]
         else:
             try:
-                adapters = scan_adapters(api, model, configs, templates, work_dir)
+                adapters = scan_adapters(api, model, configs, templates, weights, work_dir)
             except Exception as e:
                 tqdm.write(f"{model.id}: {e}; keeping what was known")
                 if prev is not None:
