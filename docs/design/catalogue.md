@@ -142,6 +142,13 @@ copy. Templates churn, so the scanner hashes every template the base model has e
 had it. Only a template beside the adapter is considered: pairing files from elsewhere in a
 repo would be speculating, and the aim is fewer templates, not more.
 
+**A copy is left out whichever revision it matches** (decided with the user, 2026-12-10). One
+matching an older revision of the base model's template was presumably trained with that
+one, and could be bound for it; but a base model's template changes are mostly fixes the
+adapter is better off with, and where the old one matters the catalogue can still bind it,
+as it does for harness-hub's. So the index says only that a template is a copy; the commit
+it matched stays in the repo's own file.
+
 **The routed-expert and embedding flags are hints.** They are read from `target_modules`,
 which is not reliable -- dense models list expert modules, and an MoE adapter could adapt
 experts without listing them -- and what each means for serving is a property of the

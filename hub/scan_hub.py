@@ -373,6 +373,15 @@ def day(iso):
 #: What the index carries of the best adapter; the rest is in the repo's own file.
 INDEX_ADAPTER = ("path", "max_rank", "routed_experts", "embed", "chat_template", "chat_template_base")
 
+def index_adapter(adapter):
+    """The best adapter as the index has it. A template that copies the base model's is
+    left out wherever it matches, so the index says only that it is a copy; which commit it
+    matched stays in the repo's own file."""
+    out = {k: adapter[k] for k in INDEX_ADAPTER if k in adapter}
+    if "chat_template_base" in out:
+        out["chat_template_base"] = True
+    return out
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('-c', '--catalog', default='../vllm_untwisted/catalogue/models.yaml', type=Path)
@@ -404,7 +413,7 @@ def main():
                     "tr": round(r["trending"], 1),
                     "c": day(r["created_at"]),
                     "m": day(r["last_modified"]),
-                    "a": {k: best[k] for k in INDEX_ADAPTER if k in best},
+                    "a": index_adapter(best),
                 }
         index[model] = model_index
 
