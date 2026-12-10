@@ -169,6 +169,8 @@ def render(name: str, req: Requirements, model: CatalogueEntry, quant: Catalogue
         if not req.allows("kv_cache_dtype", dtype):
             continue   # ruled out by the intent, whatever it would win
         kv = F.kv_bytes(facts, req.context, dtype) * req.kv_reserve
+        if degree > 1 and F.kv_replicated(facts):
+            kv *= degree            # an MLA latent is every rank's whole, not its share
         short = weights + kv + overhead - budget
         offloaded = 0.0
         cache = _expert_cache(req, facts)

@@ -308,3 +308,13 @@ def test_two_cards_hold_more_than_half_each_and_a_near_fit_uses_the_expert_cache
     # With room to spare, the experts stay where they are.
     roomy = R.render("n", cached, MODEL, QUANT, facts(weights=16.0, experts=12.0), dual, TWO)[0]
     assert roomy.config.option("cpu_offload_gb") is None
+
+
+def test_an_mla_models_kv_is_counted_on_every_card_it_spans():
+    """Each rank holds the whole latent: two cards hold it twice, where heads would split."""
+    f = facts(weights=8.0)
+    f["config"].update({"kv_lora_rank": 512, "qk_rope_head_dim": 64})
+    dual = Slot("slot_d", "dual", (0, 1), 15.5)
+    one = R.render("n", req(context=65536), MODEL, QUANT, f, CARD, TWO)[0].estimate.kv
+    two = R.render("n", req(context=65536), MODEL, QUANT, f, dual, TWO)[0].estimate.kv
+    assert two == pytest.approx(2 * one)

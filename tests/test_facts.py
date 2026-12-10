@@ -166,3 +166,17 @@ def test_sliding_layers_are_paged_as_vllm_pads_them():
                       "layer_types": ["full_attention"] * 8 + ["sliding_attention"] * 9}}
     assert facts.sliding_shape(odd) == (9 * 2048, 9 * 2048, 4096)
     assert facts.sliding_shape({"config": {"num_hidden_layers": 4}}) is None
+
+
+def test_an_mla_model_caches_a_latent_a_layer_whole_on_every_rank():
+    """Hy4-flash: 30 sliding and 12 DeepSeek sparse layers, each caching a 512 + 64 latent
+    a token, the sparse ones an fp8 indexer key beside it -- 0.34 GiB planned at 32K in fp8.
+    Keys and values a head would have said seven times that."""
+    hy4 = {"config": {"model_type": "hy_v4_flash", "num_hidden_layers": 42, "num_attention_heads": 32,
+                      "num_key_value_heads": 32, "head_dim": 64, "kv_lora_rank": 512,
+                      "qk_rope_head_dim": 64, "index_head_dim": 128, "sliding_window": 512,
+                      "layer_types": ["sliding_attention"] * 30 + ["deepseek_sparse_attention"] * 12}}
+    assert facts.mla(hy4) and facts.kv_replicated(hy4)
+    assert facts.layer_bytes(hy4, "fp8") == (576 + 128 + 4, 576)
+    assert facts.kv_bytes(hy4, 32768, "fp8") / 2**30 == pytest.approx(0.34, abs=0.01)
+    assert not facts.kv_replicated(synthetic(LLAMA))

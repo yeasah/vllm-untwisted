@@ -86,6 +86,45 @@ def layer_kinds(facts: dict) -> dict[str, int]:
 SLIDING_IN_FLIGHT = 2 * 2048 + 128
 
 
+#: A DeepSeek sparse-attention layer's indexer key a token: fp8, and a scale a block of
+#: 128 -- what vLLM caches beside the latent for the indexer to choose tokens by.
+INDEXER_SCALE_BYTES = 4
+
+
+def mla(facts: dict) -> bool:
+    """Whether its attention caches a compressed latent a token (MLA: DeepSeek, Hy4) rather
+    than keys and values a head."""
+    return bool(text_config(facts).get("kv_lora_rank"))
+
+
+def kv_replicated(facts: dict) -> bool:
+    """Whether each rank of a tensor-parallel engine holds all of the KV, not its share: an
+    MLA latent belongs to no head, so it does not split."""
+    return mla(facts)
+
+
+def layer_bytes(facts: dict, dtype: str = "auto") -> tuple[float, float]:
+    """KV bytes a token of one full-attention layer and of one sliding layer, at a dtype.
+
+    Keys and values a head, each layer kind at its own width (Gemma 4's full layers have
+    their own heads and head dimension). An MLA layer caches its latent and the rope part
+    of its key, once, not per head -- Hy4-flash's 512 + 64 against 2 x 32 x 64 -- and a
+    DeepSeek sparse-attention layer an fp8 indexer key beside it. Measured: Hy4-flash at
+    32K in fp8, 0.34 GiB planned (the plugin's expert cache, 2026-12)."""
+    c = text_config(facts)
+    per = KV_DTYPE_BYTES.get(dtype, 2.0)
+    if mla(facts):
+        latent = (int(c["kv_lora_rank"]) + int(c.get("qk_rope_head_dim") or 0)) * per
+        index = int(c.get("index_head_dim") or 0)
+        indexer = index + INDEXER_SCALE_BYTES if index else 0
+        return latent + indexer, latent
+    head = int(c.get("head_dim") or (c.get("hidden_size", 0) // max(c.get("num_attention_heads", 1), 1)))
+    kv_heads = int(c.get("num_key_value_heads") or c.get("num_attention_heads") or 0)
+    full_head = int(c.get("global_head_dim") or head)
+    full_kv = int(c.get("num_global_key_value_heads") or kv_heads)
+    return 2 * full_kv * full_head * per, 2 * kv_heads * head * per
+
+
 def kv_bytes(facts: dict, context: int, dtype: str = "auto") -> float:
     """Estimated KV bytes for one sequence of `context` tokens.
 
@@ -97,16 +136,12 @@ def kv_bytes(facts: dict, context: int, dtype: str = "auto") -> float:
     which tier 2 reads from the engine.
     """
     c = text_config(facts)
-    per = KV_DTYPE_BYTES.get(dtype, 2.0)
     kinds = layer_kinds(facts)
-    head = int(c.get("head_dim") or (c.get("hidden_size", 0) // max(c.get("num_attention_heads", 1), 1)))
-    kv_heads = int(c.get("num_key_value_heads") or c.get("num_attention_heads") or 0)
-    full_head = int(c.get("global_head_dim") or head)
-    full_kv = int(c.get("num_global_key_value_heads") or kv_heads)
-    full = kinds["full"] * 2 * full_kv * full_head * per * context
+    full_layer, sliding_layer = layer_bytes(facts, dtype)
+    full = kinds["full"] * full_layer * context
     window = int(c.get("sliding_window") or context)
     reach = window - 1 + SLIDING_IN_FLIGHT if c.get("sliding_window") else context
-    sliding = kinds["sliding"] * 2 * kv_heads * head * per * min(context, reach)
+    sliding = kinds["sliding"] * sliding_layer * min(context, reach)
     return full + sliding
 
 
@@ -124,11 +159,7 @@ def sliding_shape(facts: dict, dtype: str = "auto") -> tuple[float, float, int] 
     if not kinds["sliding"]:
         return None
     c = text_config(facts)
-    per = KV_DTYPE_BYTES.get(dtype, 2.0)
-    head = int(c.get("head_dim") or (c.get("hidden_size", 0) // max(c.get("num_attention_heads", 1), 1)))
-    kv_heads = int(c.get("num_key_value_heads") or c.get("num_attention_heads") or 0)
-    full_head = int(c.get("global_head_dim") or head)
-    full_kv = int(c.get("num_global_key_value_heads") or kv_heads)
+    full_layer, sliding_layer = layer_bytes(facts, dtype)
     full, sliding = kinds["full"], kinds["sliding"]
     small, big = min(full, sliding), max(full, sliding)
     size = small if small and big % small == 0 else big
@@ -136,8 +167,7 @@ def sliding_shape(facts: dict, dtype: str = "auto") -> tuple[float, float, int] 
     def padded(n: int) -> int:
         return -(-n // size) * size if n else 0
     window = int(c.get("sliding_window") or 0)
-    return (padded(full) * 2 * full_kv * full_head * per,
-            padded(sliding) * 2 * kv_heads * head * per, window)
+    return padded(full) * full_layer, padded(sliding) * sliding_layer, window
 
 
 def weight_bytes(facts: dict, *, vision: bool = True, mtp: bool = False,

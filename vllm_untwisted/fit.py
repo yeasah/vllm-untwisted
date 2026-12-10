@@ -315,6 +315,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                    quants: Sequence[QuantOption] | None = None,
                    kv_bytes: Callable[[str], float] | None = None,
                    kv_shape: Callable[[str], tuple[float, float, int] | None] | None = None,
+                   kv_split: bool = True,
                    confirms: int = CONFIRMS,
                    fetch: Callable[[str, str, Callable[[], None]], Awaitable[str | None]]
                    | None = None,
@@ -348,8 +349,9 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
     result = SlotResult(slot)
     # The headers' KV bytes are the whole model's; an engine split across cards measures
     # one rank's share of them, which is what they are compared with.
+    # Not where every rank holds all of it -- an MLA latent (`facts.kv_replicated`).
     kv_bytes, kv_shape = per_rank(kv_bytes, kv_shape,
-                                  1 if slot.any_of else max(len(slot.gpus), 1))
+                                  1 if slot.any_of or not kv_split else max(len(slot.gpus), 1))
     # The tokens a step schedules by vLLM's default for the slot's card, where neither the
     # configuration nor the engine says: what a sliding layer holds past its window.
     cards = [g for g in getattr(manager, "gpus", ()) if g.index in slot.gpus]
