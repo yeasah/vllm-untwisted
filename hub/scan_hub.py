@@ -89,7 +89,9 @@ CATEGORIES = {
         "priority": 5,
     },
 
-    "coding": {
+    # Coding and agent work, one category: harness adapters fall either side of any line
+    # drawn between them, by how a card happens to position itself.
+    "work": {
         "match": [
             "opencode",
             "devops",
@@ -102,12 +104,6 @@ CATEGORIES = {
             "coding-agent",
             "agentic-coding",
             "software-engineering",
-        ],
-        "priority": 4.5,
-    },
-    
-    "work": {
-        "match": [
             "engineering",
             "terminal-agent",
             "agents",
@@ -122,7 +118,7 @@ CATEGORIES = {
             "efficient-reasoning",
             "concise-reasoning",
         ],
-        "priority": 4,
+        "priority": 4.5,
     },
 
     "roleplay": {
