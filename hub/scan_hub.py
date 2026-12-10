@@ -1,6 +1,8 @@
 import re
 import os
 import json
+import gzip
+import hashlib
 import yaml
 import datetime
 import glob
@@ -11,6 +13,10 @@ from huggingface_hub import HfApi
 from tqdm import tqdm
 
 MAX_NUM_ADAPTERS = 10
+#: Bumped when a repo's record gains something only a rescan can fill in.
+SCAN_VERSION = 2
+#: Files besides any *.jinja that may hold a base model's chat template.
+BASE_TEMPLATE_FILES = ("tokenizer_config.json", "chat_template.json")
 
 CATEGORIES = {
     "security": {
@@ -177,34 +183,110 @@ def parse_adapter_config(config, adapter):
     adapter["routed_experts"] = any(_ROUTED.search(str(t)) for t in targets)
     adapter["embed"] = any(_EMBEDDINGS.search(str(t)) for t in targets)
 
+def template_texts(path):
+    """The chat templates a file holds: a .jinja is one, a tokenizer_config.json or
+    chat_template.json may embed one, or a list of named ones."""
+    with open(path, "r") as f:
+        text = f.read()
+    if path.endswith(".jinja"):
+        return [text]
+    try:
+        ct = json.loads(text).get("chat_template")
+    except (ValueError, AttributeError):
+        return []
+    if isinstance(ct, str):
+        return [ct]
+    if isinstance(ct, list):
+        return [t["template"] for t in ct if isinstance(t, dict) and isinstance(t.get("template"), str)]
+    return []
+
+def template_hash(text):
+    return hashlib.sha256(text.encode()).hexdigest()
+
+def base_templates(api, model, work_dir):
+    """Every chat template the base model has ever shipped, anywhere in its repo, as
+    hash -> the first commit that had it. Commits already looked at are cached, so a run
+    only lists the trees of new ones, and only downloads blobs it has not hashed before."""
+    cache_file = os.path.join(work_dir, "base_templates", f"{model.replace('/', '--')}.json")
+    cache = {"commits": {}, "blobs": {}}
+    if os.path.isfile(cache_file):
+        with open(cache_file, "r") as f:
+            cache = json.load(f)
+    try:
+        commits = api.list_repo_commits(model)
+    except Exception as e:
+        tqdm.write(f"{model}: can't list commits ({e}); no base templates to match")
+        return {}
+    dl_cache = os.path.join(work_dir, "adapter_cache")
+    for c in commits:
+        if c.commit_id in cache["commits"]:
+            continue
+        hashes = []
+        for f in api.list_repo_tree(model, recursive=True, revision=c.commit_id):
+            name = os.path.basename(f.path)
+            if not (name.endswith(".jinja") or name in BASE_TEMPLATE_FILES) or not hasattr(f, "blob_id"):
+                continue
+            if f.blob_id not in cache["blobs"]:
+                local = api.hf_hub_download(repo_id=model, filename=f.path, revision=c.commit_id, cache_dir=dl_cache)
+                cache["blobs"][f.blob_id] = [template_hash(t) for t in template_texts(local)]
+            hashes += cache["blobs"][f.blob_id]
+        cache["commits"][c.commit_id] = sorted(set(hashes))
+    os.makedirs(os.path.dirname(cache_file), exist_ok=True)
+    with open(cache_file, "w") as f:
+        json.dump(cache, f)
+    first = {}
+    for c in reversed(commits):  # oldest first
+        for h in cache["commits"][c.commit_id]:
+            first.setdefault(h, c.commit_id)
+    return first
+
+def scan_adapters(api, model, configs, templates, work_dir):
+    """The adapters worth recording, closest to the root first: only the best few are
+    downloaded, since some repos hold every epoch they ever saved."""
+    dl_cache = os.path.join(work_dir, "adapter_cache")
+    adapters = []
+    for fn in sorted(configs, key=lambda p: (len(p), p))[:MAX_NUM_ADAPTERS]:
+        adapter = {"path": fn}
+        local = api.hf_hub_download(repo_id=model.id, filename=fn, revision=model.sha, cache_dir=dl_cache)
+        with open(local, "r") as f:
+            parse_adapter_config(json.load(f), adapter)
+        dirname = os.path.dirname(fn)
+        if dirname in templates:
+            adapter["chat_template"] = templates[dirname]
+            local = api.hf_hub_download(repo_id=model.id, filename=templates[dirname], revision=model.sha, cache_dir=dl_cache)
+            adapter["chat_template_sha256"] = template_hash(template_texts(local)[0])
+        adapters.append(adapter)
+    return adapters
+
+def record_path(model_dir, repo):
+    return os.path.join(model_dir, f"{repo.replace('/', '--')}.json")
+
 def process_model(model_dir, model_name, filter, work_dir, exclude=None):
     api = HfApi()
+    base_tmpl = base_templates(api, model_name, work_dir)
     models = api.list_models(filter=filter, full=True, gated=False)
     out = []
-    if not exclude:
-        exclude = []
-    exclude += [ "ninfer", "strata", "gr8", "mlx", "sili-vertical" ]
+    exclude = list(exclude or []) + [ "ninfer", "strata", "gr8", "mlx", "sili-vertical" ]
 
     prev_loras = {}
     for file in glob.glob(os.path.join(model_dir, "*.json")):
         with open(file, "r") as f:
             lora = json.load(f)
             if 'repo' in lora:
-                prev_loras[lora['sha']] = lora
+                prev_loras[lora['repo']] = lora
 
     cur_time = datetime.datetime.now().astimezone()
     updated = False
-    
+    seen = set()
+
     for model in tqdm(list(models), desc=model_name):
         if any(ex in model.tags for ex in exclude):
             continue
-        prev_valid = False
-        if model.sha in prev_loras:
-            last_mod = datetime.datetime.fromisoformat(prev_loras[model.sha]["last_modified"])
-            if model.last_modified and model.last_modified <= last_mod:
-                prev_valid = True
+        prev = prev_loras.get(model.id)
+        prev_valid = prev is not None and prev.get("v") == SCAN_VERSION and prev["sha"] == model.sha
 
         record = {
+            "v": SCAN_VERSION,
             "sha": model.sha,
             "last_modified": model.last_modified.isoformat(),
             "repo": model.id,
@@ -213,52 +295,62 @@ def process_model(model_dir, model_name, filter, work_dir, exclude=None):
             "likes": model.likes,
             "trending": model.trending_score,
             "tags": model.tags,
-            "adapters": []
         }
-        adapters = {}
+        configs = []
         templates = {}
         has_safetensors = False
         has_config = False
-        if model.siblings:
-            for file in model.siblings:
-                fn = file.rfilename
-                filename = os.path.basename(fn)
-                dirname = os.path.dirname(fn)
-                if filename.endswith(".safetensors"):
-                    has_safetensors = True
-                if filename == 'config.json':
-                    has_config = True
-                if not prev_valid and len(adapters) < MAX_NUM_ADAPTERS:
-                    if filename == 'adapter_config.json':
-                        adapters[dirname] = { "path": fn }
-                        afile = api.hf_hub_download(repo_id=model.id, filename=filename, subfolder=dirname, cache_dir=os.path.join(work_dir, 'adapter_cache'))
-                        with open(afile, "r") as ac:
-                            parse_adapter_config(json.load(ac), adapters[dirname])
-                    if filename == 'chat_template.jinja':
-                        templates[dirname] = fn
+        for file in model.siblings or []:
+            fn = file.rfilename
+            filename = os.path.basename(fn)
+            if filename.endswith(".safetensors"):
+                has_safetensors = True
+            if filename == 'config.json':
+                has_config = True
+            if filename == 'adapter_config.json':
+                configs.append(fn)
+            if filename == 'chat_template.jinja':
+                templates[os.path.dirname(fn)] = fn
         if has_safetensors and has_config:
             record["safetensors"] = True
 
         if prev_valid:
-            record["updated_at"] = prev_loras[model.sha]["updated_at"]
-            record["adapters"] = prev_loras[model.sha]["adapters"]
+            adapters = prev["adapters"]
         else:
-            for p,a in adapters.items():
-                if p in templates:
-                    a["chat_template"] = templates[p]
-                record["adapters"].append(a)
+            try:
+                adapters = scan_adapters(api, model, configs, templates, work_dir)
+            except Exception as e:
+                tqdm.write(f"{model.id}: {e}; keeping what was known")
+                if prev is not None:
+                    seen.add(model.id)
+                    out.append(prev)
+                continue
+        # Matched every run, from the hash: the base gains templates its adapters may have
+        # been made with ahead of time.
+        for a in adapters:
+            a.pop("chat_template_base", None)
+            base = base_tmpl.get(a.get("chat_template_sha256"))
+            if base:
+                a["chat_template_base"] = base
+        record["adapters"] = adapters
 
         cat, matching = categorize(model.tags)
         record["cat"] = cat
         if matching:
             record["cat_tags"] = sorted(matching)
-        if model.sha not in prev_loras or prev_loras[model.sha] != record:
-            record["updated_at"] = model.created_at.isoformat()
-            file = os.path.join(model_dir, f"{record['repo'].replace('/', '--')}.json")
-            with open(file, "w") as f:
+        if prev is not None and {k: v for k, v in prev.items() if k != "updated_at"} == record:
+            record["updated_at"] = prev["updated_at"]
+        else:
+            record["updated_at"] = cur_time.isoformat()
+            with open(record_path(model_dir, model.id), "w") as f:
                 json.dump(record, f)
-                updated = True
+            updated = True
+        seen.add(model.id)
         out.append(record)
+
+    for repo in prev_loras.keys() - seen:
+        os.remove(record_path(model_dir, repo))
+        updated = True
 
     return out, updated
 
@@ -268,20 +360,18 @@ def is_quant(tags):
             return True
     return False
 
-def best_adapter(adapters):
-    min_len = None
-    best = None
-    for a in adapters:
-        if min_len is None or min_len > len(a["path"]):
-            min_len = len(a["path"])
-            best = a
-    return best
+def day(iso):
+    """A timestamp as whole days since the Unix epoch: compact, and sorts."""
+    return int(datetime.datetime.fromisoformat(iso).timestamp() // 86400)
+
+#: What the index carries of the best adapter; the rest is in the repo's own file.
+INDEX_ADAPTER = ("path", "max_rank", "routed_experts", "embed", "chat_template", "chat_template_base")
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('-c', '--catalog', default='../vllm_untwisted/catalogue/models.yaml', type=Path)
     parser.add_argument('-w', '--work-dir', default='work', type=Path)
-    args = parser.parse_args()    
+    args = parser.parse_args()
 
     cat = []
     with open(args.catalog, "r") as f:
@@ -289,7 +379,7 @@ def main():
 
     updated = False
     index = {}
-    
+
     for m in cat["models"]:
         model = m["model"]
         modeldir = os.path.join(args.work_dir, "models", model)
@@ -299,26 +389,30 @@ def main():
 
         model_index = {}
         for r in repos:
-            if r.get("adapters") and r["likes"] + r["trending"] + r["downloads"] > 0:
+            if r.get("adapters"):
+                best = r["adapters"][0]
                 model_index[r["repo"]] = {
                     "cat": r["cat"],
-                    "dl": r["downloads"], 
-                    "lk": r["likes"], 
-                    "tr": round(r["trending"], 1), 
-                    "a": best_adapter(r["adapters"]),
+                    "dl": r["downloads"],
+                    "lk": r["likes"],
+                    "tr": round(r["trending"], 1),
+                    "c": day(r["created_at"]),
+                    "m": day(r["last_modified"]),
+                    "a": {k: best[k] for k in INDEX_ADAPTER if k in best},
                 }
         index[model] = model_index
 
     prev_index = {}
-    indexfile = os.path.join(args.work_dir, "models", "lora_index.json")
+    indexfile = os.path.join(args.work_dir, "models", "lora_index.json.gz")
     if os.path.isfile(indexfile):
-        with open(indexfile, "r") as f:
+        with gzip.open(indexfile, "rt") as f:
             prev_index = json.load(f)
     if prev_index != index:
         print("index changed")
-        with open(indexfile, "w") as f:
-            json.dump(index, f)
-            updated = True
+        data = json.dumps(index, separators=(",", ":")).encode()
+        with open(indexfile, "wb") as f:
+            f.write(gzip.compress(data, mtime=0))
+        updated = True
 
     exit(0 if updated else 1)
 
