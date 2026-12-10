@@ -1157,11 +1157,30 @@ def _assess_rule(then: Requirements, req: Requirements, kept: dict | None,
         better.append("the quant rule's limits or ranking changed")
 
 
-def stale(fit, intent: Intent, slot: Slot | None, *, lora_rank=UNKNOWN) -> list[str]:
-    return assess(fit, intent, slot, lora_rank=lora_rank).stale
+def stale(fit, intent: Intent, slot: Slot | None, *, lora_rank=UNKNOWN,
+          budget_capped: bool = False) -> list[str]:
+    return assess(fit, intent, slot, lora_rank=lora_rank, budget_capped=budget_capped).stale
 
 
-def assess(fit, intent: Intent, slot: Slot | None, *, lora_rank=UNKNOWN) -> Assessment:
+#: A start's share of its card, as its configuration file gave it.
+SHARE_LINE = re.compile(r"^gpu_memory_utilization:\s*([\d.]+)", re.M)
+
+
+def borrowed(fit_doc: dict) -> bool:
+    """Whether a fit was measured on part of a card before the budget was a hard cap
+    (`probe.HARD_BUDGET`): its start may have held more than its share -- its context, its
+    startup, torch's reserve beyond the budget -- and fitted by borrowing. On a whole card,
+    or measured under the cap, nothing was borrowed. A gemma-4-26B that started at 32K so
+    fits about 8K honestly (the plugin's docs/memory-accounting.md, 2026-12-09)."""
+    if (fit_doc.get("software") or {}).get("capability.hard_budget") == "yes":
+        return False
+    measured = fit_doc.get("measured") or {}
+    m = SHARE_LINE.search(measured.get("config_yaml") or "")
+    return m is not None and float(m[1]) < 1.0
+
+
+def assess(fit, intent: Intent, slot: Slot | None, *, lora_rank=UNKNOWN,
+           budget_capped: bool = False) -> Assessment:
     """Whether a fit still holds for its intent and slot, and whether a refit might do
     better (`docs/design.md`, "Bounds and priorities").
 
@@ -1184,6 +1203,9 @@ def assess(fit, intent: Intent, slot: Slot | None, *, lora_rank=UNKNOWN) -> Asse
     batch = intent.requirements.loras if intent.requirements is not None else 1
     if (outgrown := lora_outgrown(fit.doc, lora_rank, batch)) is not None:
         stale_.append(outgrown)
+    if budget_capped and fit.config_id and borrowed(fit.doc):
+        stale_.append("it was measured on part of a card before the budget was a hard cap, "
+                      "and may have held more than its share: refit it")
     if slot is None and fit.slot_id != WHOLE_BOX:
         stale_.append("the slot is gone")
     elif slot is not None:

@@ -221,6 +221,11 @@ class Manager:
         self.make_supervisor = supervisor or Supervisor
         #: A fixed fingerprint, used verbatim in place of collecting one.
         self._fixed_fingerprint = fingerprint
+        #: Whether the engines' budget is a hard cap on all they hold, their CUDA context
+        #: included (`probe.HARD_BUDGET`): then a share is not shrunk by what a start costs
+        #: outside it, for nothing is outside it. Learned from the software at startup and
+        #: at every start; False until known, which keeps the older, cautious arithmetic.
+        self.hard_budget = bool((fingerprint or {}).get("capability.hard_budget") == "yes")
         #: The box half, collected once: it does not change between starts, and shelling
         #: out to nvidia-smi on every launch would be noise. The software half is probed
         #: per start (see `start`).
@@ -345,8 +350,8 @@ class Manager:
         out = []
         for f in fits:
             slot = slots.get(f.slot_id)
-            if f.config_id is None or slot is None or fit.stale(f, intent, slot,
-                                                                 lora_rank=rank):
+            if f.config_id is None or slot is None or fit.stale(
+                    f, intent, slot, lora_rank=rank, budget_capped=self.hard_budget):
                 continue
             entry = self.store.get(f.config_id)
             if entry is not None:
@@ -434,7 +439,8 @@ class Manager:
         slots = {s.id: s for s in self.slots()}
         rank = self.lora_rank(intent)
         why = sorted({r for f in fits
-                      for r in (fit.stale(f, intent, slots.get(f.slot_id), lora_rank=rank)
+                      for r in (fit.stale(f, intent, slots.get(f.slot_id), lora_rank=rank,
+                                          budget_capped=self.hard_budget)
                                 if f.slot_id in slots else ["its slot is gone"])})
         if why:
             return (f"{intent.handle!r} has fits, but none holds now ({'; '.join(why)}): "
@@ -552,7 +558,8 @@ class Manager:
         past that, there is no slot's worth free -- `NoRoom`, saying how much there is."""
         if config.option("gpu_memory_utilization") is not None or slot.share is None:
             return None, {}
-        overhead = self.overhead_gib(slot)
+        # Under a hard cap the context is inside the budget, and comes out of nothing else.
+        overhead = 0.0 if self.hard_budget else self.overhead_gib(slot)
         cards = self.as_vllm_sees()
         util = placement.utilization_for(slot, cards, self.slots(), overhead)
         if util is None or self.free_now is None:
@@ -585,6 +592,16 @@ class Manager:
             seen = self.store.observation(f"card:{g.uuid}") if g.uuid else None
             out.append(replace(g, total_gib=seen["total_gib"]) if seen else g)
         return out
+
+    async def learn_software(self, launcher) -> None:
+        """What the engines' software can do, before the first start says: whether their
+        budget is a hard cap (`hard_budget`)."""
+        try:
+            software = await fp.software(launcher)
+        except Exception as exc:              # an environment the probe cannot run in
+            log.warning("could not read the engines' software: %s", exc)
+            return
+        self.hard_budget = software.get("capability.hard_budget") == "yes"
 
     async def learn_cards(self, launcher) -> list[str]:
         """Read, for each card here whose total vLLM will see is not yet known, what it is
@@ -672,6 +689,7 @@ class Manager:
             fingerprint = self._fixed_fingerprint
             if fingerprint is None:
                 fingerprint = self.box | await fp.software(config.launcher)
+            self.hard_budget = fingerprint.get("capability.hard_budget") == "yes"
             engine.launched = config
             record = await engine.supervisor.start(config, engine_id=engine.id)
         except BaseException:

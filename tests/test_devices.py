@@ -373,3 +373,19 @@ def test_a_whole_card_slot_is_budgeted_at_what_vllm_sees_of_it(tmp_path):
               if not c.config.option("kv_cache_dtype")]
     assert seen.estimate.budget == pytest.approx(15.52 * 2**30)
     assert not seen.fits
+
+
+def test_under_a_hard_cap_a_share_is_not_shrunk_by_what_a_start_costs(tmp_path):
+    """The context, once outside every budget, is inside it: a share is its share."""
+    from types import SimpleNamespace
+    from vllm_untwisted.engine import EngineConfig
+    store, m = manager_with(tmp_path, slots=[lambda s: s.add_share_slot("quarter", ["GPU-bbbb"], 0.25)])
+    [quarter] = m.slots()
+    cfg = EngineConfig(name="c", options={"model": "m"})
+    m._learn_overhead(SimpleNamespace(slot=quarter, free_before={"GPU-bbbb": 15.52}),
+                      {"memory_free_gib": "15.31", "memory_total_gib": "15.52"})
+    before, _ = m._headroom(cfg, quarter)
+    assert before * 15.52 == pytest.approx(3.98 - 0.21, abs=0.02)
+    m.hard_budget = True
+    capped, _ = m._headroom(cfg, quarter)
+    assert capped * 15.52 == pytest.approx(3.98, abs=0.02)

@@ -108,7 +108,13 @@ def image(manifest: Path) -> dict[str, str]:
 CAPABILITIES = {
     # 2026-12-03, plugin 8ae811c: LoRA on EXL3 MoE models, routed experts excepted.
     "capability.lora_exl3_moe": ("vllm_exl3_plugin", "stock_compat.py", "def _lora_moe_on_exl3"),
+    # 2026-12-09, the fork's v0.35 (6089ff6): gpu_memory_utilization below 1.0 is a hard cap
+    # on what the process holds -- its CUDA context included, startup capped too.
+    "capability.hard_budget": ("vllm", "platforms/interface.py", "def process_device_memory"),
 }
+
+#: The capability that makes a share's budget all an engine holds (`Manager.hard_budget`).
+HARD_BUDGET = "capability.hard_budget"
 
 
 def capabilities() -> dict[str, str]:

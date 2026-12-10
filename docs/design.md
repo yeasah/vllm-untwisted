@@ -337,6 +337,23 @@ Recorded from the user: fits are expensive, so they are managed rather than redo
   degraded fit saying what it misses. The fit goes on to its next slot. Its shortfall is
   not staleness; a change to what it is (quant, features, cards) still is.
 
+### The budget is a hard cap (2026-12-09)
+
+The fork's v0.35 makes `gpu_memory_utilization` below 1.0 a hard cap on all an engine
+holds -- its CUDA context, its startup, torch's reserve -- where before it bounded only how
+large the KV cache was sized, and an engine could borrow past it (the plugin's
+docs/memory-accounting.md, "The budget is a hard cap"). untwisted reads it as a capability
+of the engines' software (`capability.hard_budget`, learned at startup and at every start):
+
+- **A share is its share.** What a start cost a card outside its budget -- learned per card
+  and taken off every share so that each engine of a shared card was the same size -- is
+  inside the budget now, and taken off nothing. The quarter of a 5060 Ti gave 3.77 GiB; it
+  gives 3.97.
+- **A fit measured before the cap, at a utilization below 1, is stale under it**: it may
+  have fitted by borrowing (a gemma-4-26B that started at 32K so fits about 8K honestly).
+  That includes whole-card starts trimmed below 1 for what the desktop held. One measured
+  under the cap, or at 1.0, stands.
+
 ### Engines never ask the hub (2026-12-08)
 
 Recorded from the user, after a broken IPv6 route left the hub unreachable and vLLM hung

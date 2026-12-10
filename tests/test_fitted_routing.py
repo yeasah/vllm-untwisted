@@ -332,3 +332,21 @@ async def test_a_model_starts_where_its_fit_is_most_capable_or_where_it_costs_le
     assert order()[0] == "little"
     with pytest.raises(ValueError):
         store.set_setting("placement", "largest")
+
+
+async def test_a_part_card_fit_from_before_the_hard_cap_is_stale_under_it(manager):
+    """Before the budget was a hard cap, a start on part of a card could hold more than its
+    share and fit by borrowing: under the cap, refit it. A whole card borrowed nothing; a
+    fit measured under the cap borrowed nothing."""
+    fitted(manager.store, "card0")
+    i = manager.store.get_intent("Coder")
+    [f] = manager.store.fits()
+    slot = manager.store.get_slot("card0")
+    part = {**f.doc, "measured": {"config_yaml": "model: m\ngpu_memory_utilization: 0.473\n"}}
+    whole = {**f.doc, "measured": {"config_yaml": "model: m\n"}}
+    under = {**part, "software": {"capability.hard_budget": "yes"}}
+    from vllm_untwisted.store.db import Fit
+    judge = lambda doc, capped: fit.assess(Fit(f.intent_id, f.slot_id, f.config_id, f.tier, doc,
+                                                   f.fitted_at), i, slot, budget_capped=capped).stale
+    assert any("hard cap" in s for s in judge(part, True))
+    assert judge(part, False) == [] and judge(whole, True) == [] and judge(under, True) == []

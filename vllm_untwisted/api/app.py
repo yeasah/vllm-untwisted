@@ -126,10 +126,12 @@ async def _lifespan(app: FastAPI):
     # sizes against (`Manager.as_vllm_sees`).
     cards = asyncio.create_task(app.state.manager.learn_cards(DEFAULT_LAUNCHER),
                                 name="learn-cards")
+    software = asyncio.create_task(app.state.manager.learn_software(DEFAULT_LAUNCHER),
+                                   name="learn-software")
     try:
         yield
     finally:
-        for task in (releaser, watcher, cards):
+        for task in (releaser, watcher, cards, software):
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
@@ -1067,7 +1069,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
             else:
                 by_slot = {f.slot_id: f for f in fits}
                 want = [s for s in slots if s.id in by_slot
-                        and fit.stale(by_slot[s.id], intent, s, lora_rank=rank)]
+                        and fit.stale(by_slot[s.id], intent, s, lora_rank=rank,
+                                      budget_capped=manager.hard_budget)]
                 why = "stale"
             if intent.id in queued:
                 q = queued[intent.id]
@@ -1540,7 +1543,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         for f in store.fits(intent.id):
             slot = slots.get(f.slot_id)
             config = store.get(f.config_id) if f.config_id else None
-            judged = fit.assess(f, intent, slot, lora_rank=rank)
+            judged = fit.assess(f, intent, slot, lora_rank=rank,
+                                budget_capped=app.state.manager.hard_budget)
             # A slot where nothing fit holds nothing to go stale: what still says something
             # is whether a refit might find something now.
             stale = judged.stale if f.config_id else []
