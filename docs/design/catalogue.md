@@ -106,4 +106,110 @@ plugin. But if recipes are generated, the plugin has to carry the catalogue and 
 intent renderer, which is appliance business by any measure. **Open**; see
 `TODO: recipe-render`.
 
-How every one of these objects is identified and referred to is the next section.
+## LoRAs come from an index of the hub, not from curation
+
+Recorded 2026-12-10, from the user. Curating LoRAs by hand stopped being possible: the rate
+at which adapters are published for a popular base model has exploded, and the hub cannot
+say which exist -- its tags are unreliable, and the only way to know is to look, repo by
+repo. So a scanner looks (`hub/scan_hub.py`, run on a schedule outside the appliance), and
+what it finds is published apart from the application, as eval sets are, to the bucket
+`yeasah/untwisted-catalog-metadata`.
+
+**What the scanner records.** One `list_models` query per catalogue base model, every
+derived repo with its file listing, is most of it: the listing says whether a repo holds
+adapters (an `adapter_config.json` beside weights), where they are, and whether a chat
+template sits beside one. Only a repo whose commit has changed has its adapter configs
+read, for rank and targets. Each repo gets a file of its own, `<base>/<org>--<repo>.json`;
+`lora_index.json.gz` summarises every repo with an adapter, per base model:
+
+- its category, from string matching over its hub tags (`CATEGORIES`, a rule set expected
+  to grow as unmatched tags are reviewed), and the hub's popularity counters -- downloads,
+  likes, trending;
+- when it was created and last modified, as whole days since the Unix epoch;
+- **one adapter**, its best: the shortest path, of at most ten inspected. A repo with many
+  adapters is almost always carrying old epochs, uninteresting to anyone, so the path is
+  not a choice among peers; it is where the one adapter of interest is, which is not
+  always the root. Its rank, whether it adapts routed experts or the embeddings and head,
+  and its chat template if it has one.
+
+**A template is recorded as the base model's when it is one.** Most adapters that ship a
+`chat_template.jinja` are carrying a copy of the base model's, written by the tokenizer
+save, not a template they need -- 1771 of 1990 when first measured. Binding those would
+override what the catalogue chose for the model (a template fix, say) with a possibly stale
+copy. Templates churn, so the scanner hashes every template the base model has ever shipped
+-- any `.jinja`, or one embedded in a tokenizer config, anywhere in the repo, at every commit
+-- and an adapter's that matches one records `chat_template_base`, the first commit that
+had it. Only a template beside the adapter is considered: pairing files from elsewhere in a
+repo would be speculating, and the aim is fewer templates, not more.
+
+**The routed-expert and embedding flags are hints.** They are read from `target_modules`,
+which is not reliable -- dense models list expert modules, and an MoE adapter could adapt
+experts without listing them -- and what each means for serving is a property of the
+engine (the EXL3 MoE restriction is the plugin's, and may change), so the index states
+what the config says and the appliance judges.
+
+### The catalogue's LoRAs and the index's are separate
+
+The catalogue keeps its LoRAs, fully specified -- repo, path, and what goes with them -- since
+it exists for exactly the judgements the index cannot make: that this adapter, at this path,
+with this template or none, is the one worth having, under a short name. The index offers
+everything else, and the two are not reconciled: no catalogue entry overrides an index entry
+or hides it. The catalogue's modes are presented first; the index is browsed, by popularity
+and category.
+
+**A browsed LoRA becomes catalogue entries when it is chosen**, not before: the index holds
+thousands, and nothing about one needs an id until an intent points at it. Choosing it
+makes, in the store, the LoRA (repo and adapter path, pinned to the commit the repo's file
+records), its chat template if it has one that is not the base model's, and a mode binding
+them -- origin `hub`, keyed by base model, repo and adapter path, so choosing it again finds
+the same entries. Neither the LoRA nor the template is offered on its own; only the mode.
+The mode is named from the repo, without the org and without the base model's name and
+suffixes like `-LoRA` that only repeat what it is under; where that name is taken, the org
+is added back. Same-named repos from different orgs exist, mostly copies of one another,
+and wanting two is not a case worth more than that.
+
+A mode reference resolves by id, then by name, then as `hub:<org>/<repo>`, which makes the
+entries on first resolution. So a draft intent can carry a browsed mode before anything is
+stored, and saving it, or surveying with it, makes it real.
+
+**Entries made from the index are kept, whatever the index later says.** A repo leaves the
+index when it is deleted, gated, or loses its adapter; an intent using it should keep
+working from what it pinned, as one using a withdrawn catalogue entry does. A catalogue
+reload withdraws only shipped entries, so it never touches these.
+
+**Fetching it.** The index is fetched as eval sets are: from a local tree if one is set
+(`hub/work/models`, in development), else from the bucket, at most every so often, and the
+last copy kept for when the hub cannot be reached. A repo's own file is read when someone
+looks at it. Engines still never ask the hub: a chosen adapter is downloaded before its
+engine starts, as a catalogue one is.
+
+**Not attempted:** a model whose card names an intermediate base the hub never resolved to
+the real one is missed. Finding those would mean guessing which derived repos are bases of
+others and searching under each; the hub has no field that says, and it is not worth it.
+
+## A mode's parts may be written inside it
+
+Recorded 2026-12-10, from the user. A mode that wants a LoRA with its own template and
+sampling needs three or four lists in the file -- the LoRA, the template, the sampling
+configuration, the mode naming each -- usually under overlapping names, one referring to
+the others. That is error-prone to write, and a tool to manage it would be the wrong fix
+for a loader that could simply be smarter.
+
+So a mode's `lora`, `chat_template` and `sampling_config` take either a name, as before, or
+the entry itself, inline and unnamed:
+
+```yaml
+  modes:
+  - name: 'Anthropos'
+    lora: { repo: 'SubMaroon/Anthropos-LoRA-v2-EXP', path: 'l07' }
+    sampling_config: { temperature: 0.85, min_p: 0.05 }
+```
+
+It is a parser's convenience and nothing more: the loader makes an ordinary entry of that
+kind, with the mode's name and earlier names and `standalone: false`, since a part written
+inside a mode is not wanted on its own. An entry that was named and is rewritten inline
+keeps its name and kind, so it keeps its id. An inline part whose name a named entry of its
+kind already has fails the load rather than choosing between them.
+
+How every one of these objects is identified and referred to is in
+[identity.md](identity.md).

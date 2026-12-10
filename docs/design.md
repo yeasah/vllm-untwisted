@@ -31,6 +31,8 @@ ones made for a reason survive contact with the first refactor.
 - [The catalogue: what is known about a base model](design/catalogue.md)
   - A model reference is an identifier, not a path
   - Three layers: catalogue, intent, configuration
+  - LoRAs come from an index of the hub, not from curation
+  - A mode's parts may be written inside it
 - [System knowledge: what is true of the stack](design/knowledge.md)
   - System knowledge: what is true of the stack
   - Most of tier 0 already exists
