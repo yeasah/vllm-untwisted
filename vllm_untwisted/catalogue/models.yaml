@@ -43,34 +43,34 @@
 #                        (docs/design.md, "Identity")
 
 models:
-- model: 'thinkingmachines/Inkling-2-Mini'
-  min_vram: 12
-  tool_parser: inkling
-  reasoning_parser: inkling
-  spec_models:
-  - method: dspark
-    num_speculative_tokens: 7
-    draft_sample_method: probabilistic
-  - method: dflash
-    repo: 'incoai/Inkling-2-Mini-DFlash2'
-    num_speculative_tokens: 8
-  quants:
-  - name: 'EXL3-turboderp-SC'
-    repo: 'turboderp/Inkling-2-Mini-exl3'
-    revisions: 'sc_[0-9.]+bpw.*'
-  loras:
-  - name: 'OpenUncensored'
-    repo: 'OpenUncensored/Inkling-2-Mini-Uncensored-LoRA'
-  - name: 'pi-adapted'
-    repo: 'harness-hub/Inkling-2-Mini-pi-adapted'
-  - name: 'hermes-adapted'
-    repo: 'harness-hub/Inkling-2-Mini-hermes-adapted'
-  - name: 'codex-adapted'
-    repo: 'harness-hub/Inkling-2-Mini-codex-adapted'
-  - name: 'Cyber'
-    repo: 'sergiogmn/Inkling-2-Mini-Cyber-LoRA'
-  - name: 'Prime'
-    repo: 'nokeepai/Inkling-2-Mini-Prime-LoRA'
+# - model: 'thinkingmachines/Inkling-2-Mini'
+#   min_vram: 12
+#   tool_parser: inkling
+#   reasoning_parser: inkling
+#   spec_models:
+#   - method: dspark
+#     num_speculative_tokens: 7
+#     draft_sample_method: probabilistic
+#   - method: dflash
+#     repo: 'incoai/Inkling-2-Mini-DFlash2'
+#     num_speculative_tokens: 8
+#   quants:
+#   - name: 'EXL3-turboderp-SC'
+#     repo: 'turboderp/Inkling-2-Mini-exl3'
+#     revisions: 'sc_[0-9.]+bpw.*'
+#   loras:
+#   - name: 'OpenUncensored'
+#     repo: 'OpenUncensored/Inkling-2-Mini-Uncensored-LoRA'
+#   - name: 'pi-adapted'
+#     repo: 'harness-hub/Inkling-2-Mini-pi-adapted'
+#   - name: 'hermes-adapted'
+#     repo: 'harness-hub/Inkling-2-Mini-hermes-adapted'
+#   - name: 'codex-adapted'
+#     repo: 'harness-hub/Inkling-2-Mini-codex-adapted'
+#   - name: 'Cyber'
+#     repo: 'sergiogmn/Inkling-2-Mini-Cyber-LoRA'
+#   - name: 'Prime'
+#     repo: 'nokeepai/Inkling-2-Mini-Prime-LoRA'
 
 # recipe: attention-backend FLASHMLA_SPARSE
 - model: 'tencent/Hy4-flash'
