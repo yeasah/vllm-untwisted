@@ -128,7 +128,9 @@ details.advanced > * + * { margin-top: 6px; }
 .panetabs .add { margin-left: auto; }
 section.pane[hidden] { display: none; }
 .pane h2 { cursor: default; }
-.panenav { justify-content: space-between; margin-top: 14px; border-top: 1px solid var(--line); padding-top: 10px; }
+/* The way on stays in sight however tall the pane: pinned to the window's foot while the pane is. */
+.panenav { justify-content: space-between; margin: 14px -16px -12px; border-top: 1px solid var(--line); padding: 10px 16px 12px;
+           position: sticky; bottom: 0; z-index: 2; background: var(--card); border-radius: 0 0 10px 10px; }
 .panenav .next { margin-left: auto; }
 .modelpane { display: grid; grid-template-columns: minmax(220px, 320px) 1fr; gap: 16px; align-items: start; margin-top: 8px; }
 @media (max-width: 760px) { .modelpane { grid-template-columns: 1fr; } }
@@ -159,14 +161,14 @@ section.pane[hidden] { display: none; }
 .badges i.refused { color: var(--warn); border-color: var(--warn); }
 .modecolumn { min-width: 0; }
 .badges.cardtags { margin: 2px 0 8px; }
-.modeldetail.sticky { position: sticky; top: 8px; align-self: start; max-height: calc(100vh - 16px); overflow: auto; }
+.modeldetail.sticky { position: sticky; top: 8px; align-self: start; max-height: calc(100vh - 80px); overflow: auto; }
 .browse { margin-top: 14px; }
 .browse h3 { margin: 0 0 4px; }
 .browsecontrols label.check { display: inline-flex; gap: 6px; align-items: center; }
 .chips { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0 8px; }
 .chips button { font-size: 12px; padding: 1px 8px; border-radius: 99px; }
 .chips button.on { border-color: var(--accent); color: var(--accent); font-weight: 600; }
-.browselist { max-height: none; }
+.browselist { max-height: 60vh; }
 .modeitem .quiet { font-size: 12px; overflow-wrap: anywhere; }
 table.params { width: auto; border-collapse: collapse; margin: 4px 0 8px; font-variant-numeric: tabular-nums; }
 table.params th { text-align: left; font-weight: 400; color: var(--muted); padding: 1px 12px 1px 0; }
