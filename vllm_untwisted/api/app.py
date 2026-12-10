@@ -33,8 +33,8 @@ from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 
 from vllm_untwisted.api import access
 from vllm_untwisted.api.events import CLOSED, EventBus
-from vllm_untwisted import (adapters, choose, devices, engine_env, evals, facts, fit, placement,
-                            render, selection, storage, templates)
+from vllm_untwisted import (adapters, choose, devices, engine_env, evals, facts, fit, hub_index,
+                            placement, render, selection, storage, templates)
 from vllm_untwisted.store import Intent, ids
 from vllm_untwisted.store.db import ModeLink
 from vllm_untwisted.adapters import hub_cache, snapshot
@@ -561,6 +561,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
     app.state.downloads = {}
     #: Eval sets fetched, by base model: when, and where.
     app.state.evalsets = {}
+    app.state.hub_index = hub_index.HubIndex()
     #: What a rendered configuration launches with. The same as any configuration's
     #: default; a seam for tests, which launch a stand-in.
     app.state.launcher = DEFAULT_LAUNCHER
@@ -785,12 +786,13 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         return [_intent_out(i) for i in app.state.store.intents()]
 
     @api.post("/intents", response_model=IntentOut, status_code=201)
-    def create_intent(body: IntentIn) -> IntentOut:
+    async def create_intent(body: IntentIn) -> IntentOut:
+        refs = await _hub_modes(body.model, [m.mode for m in body.modes])
         try:
             iid = app.state.store.add_intent(
                 body.name, body.handle, body.configuration, description=body.description,
                 idle_release_minutes=body.idle_release_minutes, model=body.model,
-                modes=[(m.mode, m.as_) for m in body.modes],
+                modes=[(ref, m.as_) for ref, m in zip(refs, body.modes)],
                 requirements=_requirements_in(body.requirements))
         except KeyError as exc:
             raise HTTPException(404, str(exc)) from exc
@@ -810,8 +812,10 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         return _intent_out(_or_404(app.state.store.get_intent(ref), "intent", ref))
 
     @api.patch("/intents/{ref}", response_model=IntentOut)
-    def patch_intent(ref: str, body: IntentPatch) -> IntentOut:
+    async def patch_intent(ref: str, body: IntentPatch) -> IntentOut:
         intent = _or_404(app.state.store.get_intent(ref), "intent", ref)
+        refs = (None if body.modes is None else
+                await _hub_modes(body.model or intent.model_id, [m.mode for m in body.modes]))
         try:
             app.state.store.update_intent(
                 intent.id, name=body.name, description=body.description,
@@ -820,7 +824,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                 clear_idle_release="idle_release_minutes" in body.model_fields_set
                 and body.idle_release_minutes is None,
                 model=body.model,
-                modes=None if body.modes is None else [(m.mode, m.as_) for m in body.modes],
+                modes=None if body.modes is None else [(r, m.as_)
+                                                       for r, m in zip(refs, body.modes)],
                 requirements=_requirements_in(body.requirements),
                 clear_requirements="requirements" in body.model_fields_set
                 and body.requirements is None,
@@ -1289,7 +1294,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         # the rest, and the floor is a bound each evaluation applies -- a survey at one no
         # configuration holds would measure nothing.
         links = []
-        for ref in body.modes:
+        for ref in await _hub_modes(model.id, body.modes):
             mode = store.get_entry(ref) or store.find_entry("mode", ref, model.id)
             if mode is None or mode.kind != "mode" or mode.parent != model.id:
                 raise HTTPException(404, f"{model.name} has no mode {ref!r}")
@@ -1824,6 +1829,23 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
             raise HTTPException(502, str(exc)) from exc
         return {"repo": repo, "revision": revision, "text": got["text"]}
 
+    async def _lora_serving(base) -> tuple[dict | None, bool, bool]:
+        """What LoRA costs on a base model, per adapter slot per unit of rank, estimated from
+        its config (`adapters.buffer_elements`); whether it is an MoE; and whether the
+        plugin declines its routed experts. On an EXL3 MoE model, what the plugin can do
+        decides (`probe.CAPABILITIES`): an older build takes no LoRA there at all; a newer
+        one declines the routed experts -- so they cost no buffers -- and refuses only
+        adapters that adapt them."""
+        try:
+            found_facts = await _facts(base.name, "main")
+            elements = adapters.buffer_elements(facts.text_config(found_facts),
+                                                facts.layer_kinds(found_facts))
+        except HTTPException:
+            elements = None
+        software = await fp.software(DEFAULT_LAUNCHER)
+        return (elements, bool(elements and elements["experts"]),
+                software.get("capability.lora_exl3_moe") == "yes")
+
     @api.get("/loras")
     async def model_loras(model: str) -> dict:
         """A base model's catalogue LoRAs, each with its rank read ahead from its config --
@@ -1853,18 +1875,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                     "routed_experts": adapters.routed_experts(found)}
 
         found = await asyncio.gather(*(one(e) for e in loras))
-        try:
-            found_facts = await _facts(base.name, "main")
-            elements = adapters.buffer_elements(facts.text_config(found_facts),
-                                                facts.layer_kinds(found_facts))
-        except HTTPException:
-            elements = None
-        # On an EXL3 MoE model, what the plugin can do decides (`probe.CAPABILITIES`): an
-        # older build takes no LoRA there at all; a newer one declines the routed experts --
-        # so they cost no buffers -- and refuses only adapters that adapt them.
-        moe = bool(elements and elements["experts"])
-        software = await fp.software(DEFAULT_LAUNCHER)
-        experts_declined = software.get("capability.lora_exl3_moe") == "yes"
+        elements, moe, experts_declined = await _lora_serving(base)
         for lora in found:
             lora["refused"] = ({"exl3": adapters.EXL3_ROUTED_REFUSED}
                                if moe and experts_declined and lora.get("routed_experts") else {})
@@ -1875,6 +1886,79 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                 "declined": {"exl3": ["experts"]} if moe and experts_declined else {},
                 "bytes_per_rank": None if elements is None
                 else {k: v * adapters.BUFFER_BYTES for k, v in elements.items()}}
+
+    @api.get("/hub-loras")
+    async def hub_loras(model: str) -> dict:
+        """The LoRAs the hub index lists for a base model (`hub_index.py`): each repo's
+        popularity, category, dates and best adapter, the mode it would be offered as, the
+        mode it already is if it has been chosen, and why it cannot be served here if it
+        cannot. Unavailable, with why, when there is no index to be had."""
+        store = app.state.store
+        base = store.get_entry(model) or store.find_entry("model", model)
+        if base is None or base.kind != "model":
+            raise HTTPException(404, f"no base model {model!r} in the catalogue")
+        index = app.state.hub_index
+        try:
+            models = await index.models(store.settings(), DEFAULT_LAUNCHER)
+        except hub_index.HubIndexError as exc:
+            return {"available": False, "why": str(exc), "loras": []}
+        _, moe, experts_declined = await _lora_serving(base)
+        out = []
+        for repo, e in (models.get(base.name) or {}).items():
+            a = e.get("a") or {}
+            chosen = store.hub_mode(base.id, repo)
+            refused = {}
+            if a.get("embed"):
+                refused["all"] = ("it adapts the embeddings or the head, which cannot be "
+                                  "served as a LoRA here")
+            if moe and not experts_declined:
+                refused["exl3"] = adapters.EXL3_MOE_REFUSED
+            elif moe and a.get("routed_experts"):
+                refused["exl3"] = adapters.EXL3_ROUTED_REFUSED
+            out.append({
+                "repo": repo, "name": hub_index.mode_name(base.name, repo),
+                "category": e.get("cat"), "downloads": e.get("dl"), "likes": e.get("lk"),
+                "trending": e.get("tr"), "created": e.get("c"), "modified": e.get("m"),
+                "path": a.get("path"), "rank": a.get("max_rank"),
+                "template": ("base" if a.get("chat_template_base") else
+                             "own" if a.get("chat_template") else None),
+                "routed_experts": bool(a.get("routed_experts")), "embed": bool(a.get("embed")),
+                "mode": chosen.id if chosen else None, "refused": refused})
+        return {"available": True, "stale": index.stale, "loras": out}
+
+    @api.get("/hub-loras/record")
+    async def hub_lora_record(model: str, repo: str) -> dict:
+        """A repo's own record in the hub index: every adapter found in it, best first, its
+        tags, and the commit they were found at."""
+        store = app.state.store
+        base = store.get_entry(model) or store.find_entry("model", model)
+        if base is None or base.kind != "model":
+            raise HTTPException(404, f"no base model {model!r} in the catalogue")
+        try:
+            return await app.state.hub_index.record(store.settings(), DEFAULT_LAUNCHER,
+                                                    base.name, repo)
+        except hub_index.HubIndexError as exc:
+            raise HTTPException(404, str(exc)) from exc
+
+    async def _hub_modes(model_ref: str | None, refs: list[str]) -> list[str]:
+        """Mode references with each `hub:<org>/<repo>` made into the mode it is -- made
+        now, the first time (`hub_index.choose`). Others pass as they are."""
+        if not any(r.startswith(hub_index.PREFIX) for r in refs):
+            return refs
+        store = app.state.store
+        base = (store.get_entry(model_ref) or store.find_entry("model", model_ref)
+                if model_ref else None)
+        if base is None or base.kind != "model":
+            raise HTTPException(404, f"no base model {model_ref!r} in the catalogue")
+        out = []
+        for ref in refs:
+            try:
+                repo = hub_index.repo_of(ref)
+                out.append(ref if repo is None else await hub_index.choose(
+                    store, app.state.hub_index, store.settings(), DEFAULT_LAUNCHER, base, repo))
+            except hub_index.HubIndexError as exc:
+                raise HTTPException(422, str(exc)) from exc
+        return out
 
     @api.get("/quants")
     async def model_quants(model: str) -> list[dict]:

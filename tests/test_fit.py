@@ -6,6 +6,7 @@ import asyncio
 import os
 import dataclasses
 import contextlib
+import json
 import sys
 import textwrap
 from pathlib import Path
@@ -1032,6 +1033,79 @@ async def test_an_exl3_moe_takes_loras_as_the_plugin_built_allows(box, monkeypat
     cfg.write_text('{"r": 24, "target_modules": ["q_proj", "experts.0.up_proj"]}')
     routed = await plugin("yes")
     assert "routed experts" in routed["loras"][0]["refused"]["exl3"]
+
+
+@pytest.fixture
+def indexed(box, tmp_path):
+    """A LoRA index in a local tree, as the scanner lays one out: one adapter worth having,
+    one that adapts the head."""
+    import gzip
+    c, store, app = box
+    root = tmp_path / "index"
+    (root / "Org" / "M").mkdir(parents=True)
+    index = {"Org/M": {
+        "org/M-Terse-LoRA": {"cat": "work", "dl": 50, "lk": 3, "tr": 1.5, "c": 20700,
+                             "m": 20710, "a": {"path": "adapter_config.json", "max_rank": 16,
+                                               "chat_template": "chat_template.jinja"}},
+        "org/M-Head": {"cat": "other", "dl": 1, "lk": 0, "tr": 0, "c": 20700, "m": 20700,
+                       "a": {"path": "adapter_config.json", "max_rank": 8, "embed": True}}}}
+    (root / "lora_index.json.gz").write_bytes(gzip.compress(json.dumps(index).encode()))
+    (root / "Org" / "M" / "org--M-Terse-LoRA.json").write_text(json.dumps({
+        "sha": "feed01", "repo": "org/M-Terse-LoRA",
+        "adapters": [{"path": "adapter_config.json", "max_rank": 16,
+                      "chat_template": "chat_template.jinja"}]}))
+    store.set_setting("loras_dir", str(root))
+    return box
+
+
+async def test_the_hub_index_offers_a_models_loras_as_modes(indexed):
+    c, store, app = indexed
+    r = (await c.get("/api/hub-loras", params={"model": "Org/M"})).json()
+    assert r["available"] is True
+    by = {l["repo"]: l for l in r["loras"]}
+    terse = by["org/M-Terse-LoRA"]
+    assert (terse["name"], terse["rank"], terse["template"], terse["mode"]) == \
+        ("Terse", 16, "own", None)
+    assert terse["refused"] == {}
+    assert "embeddings or the head" in by["org/M-Head"]["refused"]["all"]
+
+
+async def test_an_intent_naming_a_hub_lora_makes_its_mode_once(indexed):
+    c, store, app = indexed
+    body = {"name": "Terse", "handle": "terse", "model": "Org/M",
+            "requirements": {"quant": "EXL3", "revision": "4.0bpw"},
+            "modes": [{"mode": "hub:org/M-Terse-LoRA"}]}
+    r = await c.post("/api/intents", json=body)
+    assert r.status_code == 201, r.text
+    [mode] = r.json()["modes"]
+    assert (mode["mode"], mode["as"]) == ("Terse", "Terse")
+    made = store.get_entry(mode["id"])
+    lora = store.get_entry(made.doc["lora"])
+    assert (made.origin, lora.doc["repo"], lora.doc["revision"]) == \
+        ("hub", "org/M-Terse-LoRA", "feed01")
+    assert store.get_entry(made.doc["chat_template"]).doc["path"] == "chat_template.jinja"
+    r = await c.post("/api/intents", json={**body, "name": "Terse 2", "handle": "terse2"})
+    assert r.json()["modes"][0]["id"] == mode["id"]
+    listed = (await c.get("/api/hub-loras", params={"model": "Org/M"})).json()["loras"]
+    assert next(l for l in listed if l["repo"] == "org/M-Terse-LoRA")["mode"] == mode["id"]
+
+
+async def test_a_hub_lora_that_cannot_be_served_is_refused_when_named(indexed):
+    c, store, app = indexed
+    (Path(store.settings()["loras_dir"]) / "Org" / "M" / "org--M-Head.json").write_text(
+        json.dumps({"sha": "1", "adapters": [{"path": "adapter_config.json", "embed": True}]}))
+    r = await c.post("/api/intents", json={
+        "name": "Head", "handle": "head", "model": "Org/M",
+        "requirements": {"quant": "EXL3", "revision": "4.0bpw"},
+        "modes": [{"mode": "hub:org/M-Head"}]})
+    assert r.status_code == 422 and "embeddings or the head" in r.text
+
+
+async def test_without_an_index_the_hub_has_nothing_to_offer(box):
+    c, store, app = box
+    store.set_setting("loras_bucket", "")
+    r = (await c.get("/api/hub-loras", params={"model": "Org/M"})).json()
+    assert r == {"available": False, "why": "no LoRA index is configured", "loras": []}
 
 
 async def test_making_changing_and_removing_an_intent_is_said_on_the_stream(box):

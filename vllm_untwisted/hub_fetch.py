@@ -13,6 +13,7 @@ answers with where the thing is and the revision it was read at, which is what c
     python -I hub_fetch.py '{"op": "size", "repo": ..., "revision": ...}'
     python -I hub_fetch.py '{"op": "snapshot", "repo": ..., "revision": ...}'
     python -I hub_fetch.py '{"op": "shared", "cache": ..., "sweep": [...] | "all" | null}'
+    python -I hub_fetch.py '{"op": "bucket_file", "bucket": ..., "path": ...}'
 """
 
 from __future__ import annotations
@@ -220,6 +221,47 @@ def shared(request: dict) -> dict:
     return out
 
 
+def _one_line(exc: Exception) -> str:
+    """The hub's errors run to several lines; the caller reads only the last."""
+    return " ".join(str(exc).split())
+
+
+def bucket_file(request: dict) -> dict:
+    """A file published to a bucket on the hub -- the LoRA index, or one repo's record in it
+    (`docs/design/catalogue.md`, "LoRAs come from an index of the hub") -- kept under
+    HF_HOME beside the hub's cache, not in it, and downloaded again only when the bucket's
+    copy has changed. When the hub cannot be reached, the copy last read is the answer, with
+    why it may be stale."""
+    import os
+
+    from huggingface_hub import HfApi, constants
+
+    api, bucket, path = HfApi(), request["bucket"], request["path"]
+    local = Path(constants.HF_HOME) / "untwisted" / "buckets" / bucket / path
+    stamp = local.with_name(local.name + ".hash")
+    try:
+        meta = api.get_bucket_file_metadata(bucket, path)
+    except Exception as exc:
+        if local.is_file():
+            return {"path": str(local), "stale": _one_line(exc)}
+        raise SystemExit(f"cannot read {path} from the bucket {bucket}: {_one_line(exc)}") from exc
+    xet = getattr(meta, "xet_file_data", None)
+    current = getattr(xet, "file_hash", None) or f"size:{meta.size}"
+    if local.is_file() and stamp.is_file() and stamp.read_text() == current:
+        return {"path": str(local), "stale": None}
+    local.parent.mkdir(parents=True, exist_ok=True)
+    part = local.with_name(f"{local.name}.{os.getpid()}.part")
+    try:
+        api.download_bucket_files(bucket, [(path, str(part))], raise_on_missing_files=True)
+        part.replace(local)
+    except Exception as exc:
+        part.unlink(missing_ok=True)
+        raise SystemExit(f"cannot download {path} from the bucket {bucket}: "
+                         f"{_one_line(exc)}") from exc
+    stamp.write_text(current)
+    return {"path": str(local), "stale": None}
+
+
 def main(argv: list[str]) -> None:
     request = json.loads(argv[1])
     op = request.pop("op")
@@ -241,6 +283,8 @@ def main(argv: list[str]) -> None:
         out = weights_commit(request)
     elif op == "shared":
         out = shared(request)
+    elif op == "bucket_file":
+        out = bucket_file(request)
     else:
         raise SystemExit(f"no operation {op!r}")
     json.dump(out, sys.stdout)

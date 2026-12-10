@@ -387,6 +387,11 @@ SETTINGS_DEFAULTS: dict[str, object] = {
     # which is read instead when set. An empty repo for none.
     "evals_repo": "yeasah/exl3-evals",
     "evals_dir": "",
+    # Where the index of LoRAs published for each base model comes from (hub_index.py): a
+    # bucket on the hub, or -- for developing the scanner -- a local tree laid out the same
+    # (its work/models), read instead when set. An empty bucket for none.
+    "loras_bucket": "yeasah/untwisted-catalog-metadata",
+    "loras_dir": "",
     # Whether the router asks for an API key. Off only for a box nobody else can reach:
     # the interface says so while it is.
     "router_requires_key": True,
@@ -1074,6 +1079,41 @@ class Store:
         self.db.executemany("UPDATE catalogue SET withdrawn = 1 WHERE id = ?",
                             [(i,) for i in gone])
         return gone
+
+    @_locked
+    def hub_mode(self, parent: str, repo: str) -> CatalogueEntry | None:
+        """The mode made when a base model's LoRA from `repo` was chosen from the hub index,
+        if one has been (`hub_index.py`)."""
+        row = self.db.execute(
+            "SELECT m.* FROM catalogue m JOIN catalogue l ON json_extract(m.doc, '$.lora') = l.id"
+            " WHERE m.kind = 'mode' AND m.origin = 'hub' AND m.parent = ?"
+            " AND json_extract(l.doc, '$.repo') = ?", (parent, repo)).fetchone()
+        return None if row is None else self._entry_of(row)
+
+    @_locked
+    def add_hub(self, parent: str, name: str, lora: dict, template: dict | None,
+                description: str | None = None) -> str:
+        """A LoRA chosen from the hub index, made into catalogue entries: the LoRA, its
+        template if it brings one, and the mode binding them -- all under `name`, and only
+        the mode offered. Kept whatever the index later says; returns the mode's id."""
+        now = _now()
+        rows, mode = [], {}
+        for kind, doc in (("lora", lora), ("chat_template", template)):
+            if doc is None:
+                continue
+            eid = ids.mint(ids.CATALOGUE)
+            rows.append((eid, kind, parent, name, None, json.dumps(doc), "hub", now, now))
+            mode[kind] = eid
+        mode_id = ids.mint(ids.CATALOGUE)
+        rows.append((mode_id, "mode", parent, name, description, json.dumps(mode), "hub", now,
+                     now))
+        try:
+            self.db.executemany("INSERT INTO catalogue VALUES (?,?,?,?,?,?,?,0,?,?)", rows)
+        except sqlite3.IntegrityError as exc:
+            self.db.rollback()
+            raise ValueError(f"{name!r} is taken in this model's catalogue") from exc
+        self.db.commit()
+        return mode_id
 
     def commit(self) -> None:
         with self._lock:
