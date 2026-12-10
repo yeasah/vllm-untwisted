@@ -114,9 +114,17 @@ def adapter_config(entry: dict) -> dict:
     return {"config": json.loads(local.read_text())}
 
 
+#: What a card's front matter says that the hub shows on it, as tags, in the hub's order:
+#: what it does, what loads it, its own tags, what it was trained on, its languages, its
+#: license.
+CARD_META = ("pipeline_tag", "library_name", "tags", "datasets", "language", "license")
+
+
 def readme(request: dict) -> dict:
     """A repo's README.md: its model card, shown in place since the hub's pages refuse to
-    be framed. Its front matter -- the metadata block between `---` lines -- is left out."""
+    be framed. Its front matter -- the metadata block between `---` lines -- is not part of
+    the text; what the hub shows of it as tags is returned beside it, each a list of
+    strings. A block that does not parse is passed over, as the hub would show none."""
     from huggingface_hub import hf_hub_download
 
     try:
@@ -125,11 +133,32 @@ def readme(request: dict) -> dict:
     except Exception as exc:
         raise SystemExit(f"cannot read {request['repo']}'s README.md: {exc}") from exc
     text = local.read_text(errors="replace")
+    meta: dict[str, list[str]] = {}
     if text.startswith("---"):
         end = text.find("\n---", 3)
         if end != -1:
+            meta = _card_meta(text[3:end])
             text = text[end + 4:].lstrip("\n")
-    return {"text": text}
+    return {"text": text, "meta": meta}
+
+
+def _card_meta(block: str) -> dict[str, list[str]]:
+    try:
+        import yaml
+        found = yaml.safe_load(block)
+    except Exception:
+        return {}
+    if not isinstance(found, dict):
+        return {}
+    out = {}
+    for key in CARD_META:
+        value = found.get(key)
+        values = [value] if isinstance(value, (str, int, float)) else value
+        if isinstance(values, list):
+            kept = [str(v) for v in values if isinstance(v, (str, int, float)) and str(v).strip()]
+            if kept:
+                out[key] = kept
+    return out
 
 
 def branches(request: dict) -> dict:

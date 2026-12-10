@@ -1821,13 +1821,15 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
 
     @api.get("/readme")
     async def model_readme(repo: str, revision: str = "main") -> dict:
-        """A repo's model card, as markdown -- the hub caches it, so a second read is local."""
+        """A repo's model card, as markdown, and what its front matter says that the hub
+        shows as tags -- the hub caches it, so a second read is local."""
         try:
             got = await templates.run({"op": "readme", "repo": repo, "revision": revision},
                                       DEFAULT_LAUNCHER, timeout=60.0)
         except engine_env.EngineEnvError as exc:
             raise HTTPException(502, str(exc)) from exc
-        return {"repo": repo, "revision": revision, "text": got["text"]}
+        return {"repo": repo, "revision": revision, "text": got["text"],
+                "meta": got.get("meta") or {}}
 
     async def _lora_serving(base) -> tuple[dict | None, bool, bool]:
         """What LoRA costs on a base model, per adapter slot per unit of rank, estimated from

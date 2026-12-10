@@ -4,15 +4,31 @@
 import DOMPurify from "dompurify";
 import { marked } from "marked";
 import { useEffect, useState } from "react";
-import { api } from "../api/client";
+import { api, type CardMeta } from "../api/client";
+
+/** The card's tags as the hub shows them: what it does and what loads it, its own tags,
+ * then what it was trained on, its languages and license, each said for what it is. */
+export function cardTags(meta: CardMeta): string[] {
+  return [
+    ...(meta.pipeline_tag ?? []), ...(meta.library_name ?? []), ...(meta.tags ?? []),
+    ...(meta.datasets ?? []).map((d) => `dataset: ${d}`),
+    ...(meta.language ?? []).map((l) => `language: ${l}`),
+    ...(meta.license ?? []).map((l) => `license: ${l}`),
+  ].filter((t, i, all) => all.indexOf(t) === i);
+}
 
 export function ModelCard({ repo }: { repo: string }) {
   const [html, setHtml] = useState<string | null>(null);
+  const [tags, setTags] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     setHtml(null);
+    setTags([]);
     setError(null);
-    api.readme(repo).then((r) => setHtml(render(r.text, repo))).catch((e) => setError(e.message));
+    api.readme(repo).then((r) => {
+      setHtml(render(r.text, repo));
+      setTags(cardTags(r.meta ?? {}));
+    }).catch((e) => setError(e.message));
   }, [repo]);
   const hub = `https://huggingface.co/${repo}`;
   return (
@@ -22,6 +38,7 @@ export function ModelCard({ repo }: { repo: string }) {
       </p>
       {error && <p className="warn">The card could not be read: {error}</p>}
       {!error && html === null && <p className="quiet">Reading the card…</p>}
+      {tags.length > 0 && <p className="badges cardtags">{tags.map((t) => <i key={t}>{t}</i>)}</p>}
       {html !== null && <div className="readme" dangerouslySetInnerHTML={{ __html: html }} />}
     </div>
   );

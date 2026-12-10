@@ -158,6 +158,7 @@ section.pane[hidden] { display: none; }
 .modeitem label.mode, .modeitem span.mode { display: inline-flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .badges i.refused { color: var(--warn); border-color: var(--warn); }
 .modecolumn { min-width: 0; }
+.badges.cardtags { margin: 2px 0 8px; }
 .modeldetail.sticky { position: sticky; top: 8px; align-self: start; max-height: calc(100vh - 16px); overflow: auto; }
 .browse { margin-top: 14px; }
 .browse h3 { margin: 0 0 4px; }

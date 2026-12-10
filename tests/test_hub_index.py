@@ -158,3 +158,28 @@ async def test_the_bucket_is_asked_again_only_after_a_while(monkeypatch, tmp_pat
     monkeypatch.setattr(hub_index, "TTL", 0.0)
     await index.models(settings, ())
     assert len(asked) == 2
+
+
+def card(monkeypatch, tmp_path, text):
+    import huggingface_hub
+
+    from vllm_untwisted import hub_fetch
+    local = tmp_path / "README.md"
+    local.write_text(text)
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", lambda *a, **kw: str(local))
+    return hub_fetch.readme({"repo": "org/a"})
+
+
+def test_a_cards_front_matter_is_its_tags_and_not_its_text(monkeypatch, tmp_path):
+    got = card(monkeypatch, tmp_path, "---\nlicense: apache-2.0\nlibrary_name: peft\n"
+               "tags:\n- lora\n- roleplay\nbase_model: Org/Base\nlanguage: [en, fr]\n"
+               "datasets:\n- org/chats\n---\n\n# A\n")
+    assert got["text"] == "# A\n"
+    assert got["meta"] == {"library_name": ["peft"], "tags": ["lora", "roleplay"],
+                           "datasets": ["org/chats"], "language": ["en", "fr"],
+                           "license": ["apache-2.0"]}
+
+
+def test_front_matter_that_does_not_parse_is_no_tags(monkeypatch, tmp_path):
+    got = card(monkeypatch, tmp_path, "---\ntags: [unclosed\n---\n# A\n")
+    assert got == {"text": "# A\n", "meta": {}}

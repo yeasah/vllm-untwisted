@@ -458,6 +458,15 @@ describe("model card", () => {
   });
 });
 
+describe("model card tags", () => {
+  it("are the hub's: what it does and loads with, its own, then data, language, license", async () => {
+    const { cardTags } = await import("../components/ModelCard");
+    expect(cardTags({ license: ["mit"], tags: ["lora", "roleplay", "lora"], library_name: ["peft"],
+                      datasets: ["org/chats"], language: ["en"], pipeline_tag: ["text-generation"] }))
+      .toEqual(["text-generation", "peft", "lora", "roleplay", "dataset: org/chats", "language: en", "license: mit"]);
+  });
+});
+
 describe("model card alerts", () => {
   it("renders a [!Note] quote as a note", async () => {
     const { render: card } = await import("../components/ModelCard");

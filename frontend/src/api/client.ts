@@ -172,6 +172,16 @@ export interface Loras {
   declined?: Record<string, string[]>;
 }
 
+/** What a model card's front matter says that the hub shows on it as tags, each a list. */
+export interface CardMeta {
+  pipeline_tag?: string[];
+  library_name?: string[];
+  tags?: string[];
+  datasets?: string[];
+  language?: string[];
+  license?: string[];
+}
+
 /** One repo's LoRA as the hub index lists it (`GET /api/hub-loras`). */
 export interface HubLora {
   repo: string;
@@ -428,7 +438,7 @@ export const api = {
     call<SlotInfo>("PATCH", `/api/slots/${encodeURIComponent(ref)}`, body),
   deleteSlot: (ref: string) => call<void>("DELETE", `/api/slots/${encodeURIComponent(ref)}`),
   readme: (repo: string) =>
-    call<{ repo: string; text: string }>("GET", `/api/readme?repo=${encodeURIComponent(repo)}`),
+    call<{ repo: string; text: string; meta?: CardMeta }>("GET", `/api/readme?repo=${encodeURIComponent(repo)}`),
   loras: (model: string) => call<Loras>("GET", `/api/loras?model=${encodeURIComponent(model)}`),
   hubLoras: (model: string) => call<HubLoras>("GET", `/api/hub-loras?model=${encodeURIComponent(model)}`),
   quants: (model: string) => call<Ladder[]>("GET", `/api/quants?model=${encodeURIComponent(model)}`),
