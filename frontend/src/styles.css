@@ -123,7 +123,9 @@ details.advanced > * + * { margin-top: 6px; }
 .modes { display: grid; gap: 2px; margin-top: 8px; }
 .modes label.mode { display: block; }
 .modes code { font-size: 12px; }
-.panetabs { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+/* The panes stay in reach as the way on does: pinned to the window's head. */
+.panetabs { display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
+            position: sticky; top: 0; z-index: 3; background: var(--bg); padding: 8px 0; margin: -8px 0 0; }
 .panetabs button.on { border-color: var(--accent); color: var(--accent); font-weight: 600; }
 .panetabs .add { margin-left: auto; }
 section.pane[hidden] { display: none; }
@@ -161,7 +163,7 @@ section.pane[hidden] { display: none; }
 .badges i.refused { color: var(--warn); border-color: var(--warn); }
 .modecolumn { min-width: 0; }
 .badges.cardtags { margin: 2px 0 8px; }
-.modeldetail.sticky { position: sticky; top: 8px; align-self: start; max-height: calc(100vh - 80px); overflow: auto; }
+.modeldetail.sticky { position: sticky; top: 56px; align-self: start; max-height: calc(100vh - 128px); overflow: auto; }
 .browse { margin-top: 14px; }
 .browse h3 { margin: 0 0 4px; }
 .browsecontrols label.check { display: inline-flex; gap: 6px; align-items: center; }
