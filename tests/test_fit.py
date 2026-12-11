@@ -2112,6 +2112,12 @@ def test_a_minimum_slot_is_kept_with_the_requirements_and_judged():
     assert "half offers 7.8 GiB" in fit.too_small(r, half)
     assert fit.too_small(r, dual) is None                     # 15.5 across two cards
     assert fit.too_small(Requirements(quant="q", context=1000), half) is None
+    # Nominal: the card as sold, or the slot's budget as it was, still takes it.
+    single = Slot(id="s", name="single", gpus=(0,), vram_gib=15.5)
+    assert fit.too_small(dataclasses.replace(r, min_slot_gib=16.0), single) is None
+    assert fit.too_small(dataclasses.replace(r, min_slot_gib=7.75),
+                         dataclasses.replace(half, vram_gib=7.4)) is None
+    assert fit.too_small(dataclasses.replace(r, min_slot_gib=16.0), half) is not None
 
 
 async def test_a_minimum_slot_is_taken_over_the_api_and_a_negative_one_refused(box):
@@ -2122,3 +2128,31 @@ async def test_a_minimum_slot_is_taken_over_the_api_and_a_negative_one_refused(b
     assert r.status_code == 200 and r.json()["requirements"]["min_slot_gib"] == 12
     r = await c.patch("/api/intents/Coder", json={"requirements": {**req, "min_slot_gib": -1}})
     assert r.status_code == 422
+
+
+def test_a_refit_leaves_its_last_choice_only_for_a_prediction_clear_of_the_bound():
+    """Laguna on dual: 4.0bpw predicted 49.99% slower, 50% allowed, fetched -- leaving the
+    3.5bpw the last fit chose. Within two points of the bound, a prediction does not move
+    a refit off its anchor; clear of it, it does; and if the anchor fails, anything goes."""
+    from vllm_untwisted import choose as C
+    anchor = {"quant": "q@3.5", "kv_cache_dtype": "fp8"}
+    mine = C.Point("fp8", 262144, True, None, quant="q@3.5", slowdown=0.45, measured=True)
+    edge = C.Point("fp8", 262144, True, None, quant="q@4.0", slowdown=0.4999)
+    clear = C.Point("fp8", 262144, True, None, quant="q@4.0b", slowdown=0.40)
+    out = {p.quant: p for p in fit.steady([mine, edge, clear], anchor, 0.50)}
+    assert not out["q@4.0"].feasible and "within 2 points of the 50% allowed" in out["q@4.0"].why
+    assert out["q@4.0b"].feasible and out["q@3.5"].feasible
+    failed = dataclasses.replace(mine, feasible=False)
+    assert fit.steady([failed, edge], anchor, 0.50)[1].feasible
+    assert fit.steady([edge], None, 0.50) == [edge]                     # a first fit
+
+
+async def test_a_refit_that_confirms_a_prediction_completes(trading):
+    """Once a confirming start measured its KV, the anchor's name was reused for it -- a
+    refit confirming anything crashed choosing the next point."""
+    c, store, app = trading
+    slowdown_allowed(store, 0.15)
+    await run_fit(c, app, slot="card0")
+    again = done(await run_fit(c, app, slot="card0"))
+    assert any(a.get("choice") for a in again.values())
+    assert store.get("Coder @ card0") is not None

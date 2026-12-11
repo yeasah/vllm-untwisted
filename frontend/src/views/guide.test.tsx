@@ -740,6 +740,7 @@ describe("guide, a degraded band", () => {
     fireEvent.change(band, { target: { value: "15" } });
     const least = screen.getByText(/Only slots offering at least/).closest("label")!.querySelector("input")!;
     fireEvent.change(least, { target: { value: "12" } });
+    expect(screen.getByText(/Of the slots here:/).textContent).toMatch(/fitted|left out/);
     fireEvent.click(screen.getByText(/· Priorities$/));
     fireEvent.change(screen.getByPlaceholderText("e.g. coder"), { target: { value: "coder" } });
     fireEvent.click(screen.getByText("Create it"));

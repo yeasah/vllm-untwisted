@@ -21,6 +21,8 @@ import { Modes } from "./Modes";
 import { type QuantMode, QuantRule, type Rule } from "./QuantRule";
 
 const PRIORITIES = ["quality", "performance", "kv_precision", "context"] as const;
+/** How far under an intent's minimum slot a slot may offer and still count (`fit.NOMINAL_SLACK`). */
+const NOMINAL_SLACK = 0.1;
 const CONTEXTS = [8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576];
 const DRAFT = "untwisted.guide";
 /** An intent the fit page is to start fitting as it opens: "create and fit". */
@@ -933,9 +935,19 @@ export function Guide({ edit = false }: { edit?: boolean }) {
             <span className="hint">
               0: every slot. Slots offering less -- on every card they span, or one card's share for
               "any one of" -- are not fitted, and a fit made there before is set aside with its download.
-              For slots it is known not to fit, or whose compromises are of no interest.
+              For slots it is known not to fit, or whose compromises are of no interest. Nominal: a slot
+              within 10% under it still counts -- "16" takes a 15.5 GiB card.
             </span>
           </label>
+          {(draft.minSlotGib ?? 0) > 0 && (
+            <p className="quiet">
+              Of the slots here: {slots.filter((x) => x.id).map((x) => {
+                const offers = x.vram_gib * (x.any_of ? 1 : Math.max(x.gpus.length, 1));
+                const ok = offers + 1e-6 >= (draft.minSlotGib ?? 0) * (1 - NOMINAL_SLACK);
+                return `${x.name} (${offers.toFixed(1)} GiB) ${ok ? "fitted" : "left out"}`;
+              }).join(" · ")}
+            </p>
+          )}
         </div>
         <div className="row">
           <span className="quiet">Never use KV:</span>

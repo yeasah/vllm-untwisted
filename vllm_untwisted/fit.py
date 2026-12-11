@@ -653,7 +653,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
     # What the slot's last fit kept: a start of the same, a hair over the bound, is let pass
     # -- a refit should not change its mind on a decode's noise.
     before = store.get_fit(intent.id, slot.id)
-    held = anchor_of(before.doc if before is not None else None)
+    anchor_was = anchor_of(before.doc if before is not None else None)
 
     def lenient(attempt: Attempt, slowdown: float, points: list[C.Point],
                 key: tuple) -> str | None:
@@ -662,7 +662,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         have to be downloaded. None if neither, or if it is over by more."""
         if not 0 < slowdown - req.max_slowdown <= SLOWDOWN_SLACK:
             return None
-        if held is not None and (held["quant"], held["kv_cache_dtype"]) == \
+        if anchor_was is not None and (anchor_was["quant"], anchor_was["kv_cache_dtype"]) == \
                 (attempt.quant, attempt.kv_cache_dtype):
             return "it is what the last fit kept"
         instead = C.best([p for p in points if p.key != key], req.prefer)
@@ -942,7 +942,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         offloaded: set[str] = set()
         if not survey and grid.experts is None:
             points, offloaded = await offloading_base(points)
-        top = C.best(points, req.prefer)
+        top = C.best(steady(points, anchor_was, req.max_slowdown), req.prefer)
         if top is not None and not top.measured:
             attempt.detail += (f"; the priorities choose "
                                + (f"{top.quant} with " if top.quant else "")
@@ -993,7 +993,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                 _publish_attempt(publish, intent, slot, chosen, of)
                 if blocked is not None:
                     break       # nothing more starts while the cards are held
-                top = C.best(points, req.prefer)
+                top = C.best(steady(points, anchor_was, req.max_slowdown), req.prefer)
                 continue
             cest = await estimate(chosen) if chosen.outcome == FITS else None
             why = (within(chosen, cest, points, top.key) if chosen.outcome == FITS
@@ -1026,7 +1026,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                           and math.ceil(p.context * req.kv_reserve) > held else p
                           for p in points]
             started[top.key] = (chosen, cand.config.name, config, ccid, need)
-            top = C.best(points, req.prefer)
+            top = C.best(steady(points, anchor_was, req.max_slowdown), req.prefer)
             _publish_attempt(publish, intent, slot, chosen, of)
         result.points = [p.to_doc() for p in points]
 
@@ -1092,13 +1092,19 @@ def offers_gib(slot: Slot) -> float:
     return slot.vram_gib * (1 if slot.any_of else max(len(slot.gpus), 1))
 
 
+#: How far under an intent's minimum a slot may offer and still be taken: the minimum is
+#: nominal. Written as the card ("16", for a card vLLM sees as 15.5) or as a slot's budget
+#: today (7.75, made 7.6 tomorrow) -- slots differ by halves and quarters, not by this.
+NOMINAL_SLACK = 0.10
+
+
 def too_small(req: Requirements | None, slot: Slot | None) -> str | None:
     """Why an intent is not fitted to a slot, nor run there: it offers less than the
-    intent's minimum (`Requirements.min_slot_gib`). None if it offers enough."""
+    intent's minimum (`Requirements.min_slot_gib`), nominally. None if it offers enough."""
     if req is None or slot is None or not req.min_slot_gib:
         return None
     has = offers_gib(slot)
-    if has + 1e-6 >= req.min_slot_gib:
+    if has + 1e-6 >= req.min_slot_gib * (1 - NOMINAL_SLACK):
         return None
     return (f"{slot.name} offers {has:.1f} GiB; the intent asks for slots of at least "
             f"{req.min_slot_gib:g}")
@@ -1115,6 +1121,28 @@ def evidence_of(result: SlotResult) -> str | None:
     measured = [a for a in result.attempts if a.n > 0 and a.quant and a.run_id
                 and a.outcome != HINDERED]
     return measured[-1].quant if measured else None
+
+
+def steady(points: list[C.Point], anchor: dict | None, allowed: float) -> list[C.Point]:
+    """The points a refit chooses among: leaving the anchor -- what the last fit chose --
+    for a prediction within `SLOWDOWN_SLACK` of the slowdown allowed is no gain worth a
+    start, let alone a download, on a prediction that close. The other side of the band
+    that lets a start a hair over pass (`lenient`): Laguna on dual predicted 4.0bpw at
+    49.99% against 50% and fetched it, leaving 3.5bpw (2026-12-11). Only while the anchor
+    still has a point that holds: one that does not leaves the rest to choose from."""
+    if anchor is None:
+        return points
+    mine = (anchor.get("quant"), anchor.get("kv_cache_dtype"))
+    if not any((p.quant, p.kv_cache_dtype) == mine and p.feasible for p in points):
+        return points
+    return [replace(p, feasible=False,
+                    why=f"predicted ~{p.slowdown:.1%} slower, within {SLOWDOWN_SLACK * 100:.0f} "
+                        f"points of the {allowed:.0%} allowed: not worth leaving the last fit's "
+                        f"{anchor.get('quant') or ''} {anchor.get('kv_cache_dtype')}".replace("  ", " "))
+            if p.feasible and not p.measured and p.slowdown is not None
+            and (p.quant, p.kv_cache_dtype) != mine
+            and p.slowdown > allowed - SLOWDOWN_SLACK else p
+            for p in points]
 
 
 def evidence_in(doc: dict | None) -> str | None:
