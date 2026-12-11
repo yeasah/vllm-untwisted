@@ -100,10 +100,6 @@ models:
   - method: 'mtp'
     num_speculative_tokens: 3
     index_share_for_mtp_iteration: true
-  loras:
-  - name: 'Heretic'
-    type: 'hf_repo'
-    repo: 'nchapman/Qwen4-35B-A3B-Heretic-LoRA'
   modes:
   - name: 'Thinking'
     description: 'Thinking Mode'
@@ -387,10 +383,6 @@ models:
     type: 'hf_repo'
     repo: 'froggeric/Qwen-Fixed-Chat-Templates'
     description: 'Fixed jinja chat templates for Qwen 3.5, 3.6 & 3.8 (v22.5)'
-  loras:
-  - name: 'Heretic'
-    type: 'hf_repo'
-    repo: 'nchapman/Qwen3.8-Flash-Next-Heretic-LoRA'
   sampling_configs:
   - name: 'Thinking'
     temperature: 1.0
@@ -544,11 +536,6 @@ models:
     type: 'hf_repo'
     repo: 'froggeric/Qwen-Fixed-Chat-Templates'
     description: 'Fixed jinja chat templates for Qwen 3.5, 3.6 & 3.8 (v22.5)'
-  loras:
-  - name: 'Heretic'
-    type: 'hf_repo'
-    repo: 'nchapman/Qwen3.6-35B-A3B-Heretic-LoRA'
-    standalone: false
   sampling_configs:
   - name: 'Thinking'
     temperature: 1.0
@@ -614,8 +601,6 @@ models:
     repo: 'joycx/Qwen3.8-27B-Velocity'
   - name: 'Swift-1.5'
     repo: 'nchapman/Qwen3.8-27B-Swift-1.5-LoRA'
-  - name: 'Heretic'
-    repo: 'nchapman/Qwen3.8-27B-Heretic-LoRA'
   sampling_configs:
   - name: 'Thinking'
     temperature: 1.0
@@ -716,11 +701,6 @@ models:
     type: 'hf_repo'
     repo: 'Richter03/Gemma-4-26B-A4B-Think-Effort-Chat-Template'
     path: 'gemma-4-it-chat_template_think_effort_config.jinja'
-  loras:
-  - name: 'Humanlike-Chat'
-    repo: 'Carchofa/Gemma-4-26B-A4B-Humanlike-Chat'
-  - name: 'Decision'
-    repo: 'bipul22/Gemma-4-26B-A4B-Decision-LoRA'
   modes:
   - name: 'Anthropos'
     sampling_config:
