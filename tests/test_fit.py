@@ -1172,20 +1172,32 @@ async def test_a_quant_not_downloaded_is_downloaded_before_its_engine_starts(und
     assert store.get("Coder @ card0").config.option("revision") == "6.0bpw"
 
 
-async def test_a_download_that_fails_fails_the_attempt_without_an_engine(undownloaded):
+async def test_a_download_that_fails_hinders_the_attempt_without_an_engine(undownloaded):
+    """Not a finding about 6.0bpw: hindered, nothing started -- and what is kept from the
+    rest says it was, degraded until a refit, which "fit all" offers."""
     c, store, app, asked, hub = undownloaded
     hub["fail"] = "the hub is unreachable"
     by_bits(store, context=160_000, prefer=("quality", "kv_precision"))
     runs_before = len(store.db.execute("SELECT id FROM runs").fetchall())
     events = await run_fit(c, app, slot="card0")
     six = [s for s in tried(events) if s[0] == "EXL3@6.0bpw"]
-    assert six[-1][2] == "failed"
+    assert six[-1][2] == fit.HINDERED
     detail = [e.data["detail"] for e in events if e.type == "fit.attempt"
-              and e.data["quant"] == "EXL3@6.0bpw" and e.data["outcome"] == "failed"][0]
+              and e.data["quant"] == "EXL3@6.0bpw" and e.data["outcome"] == fit.HINDERED][0]
     assert "the hub is unreachable" in detail
     started = len(store.db.execute("SELECT id FROM runs").fetchall()) - runs_before
     assert started == len([s for s in tried(events) if s[0] == "EXL3@4.0bpw"])  # 6.0: none
     assert store.get("Coder @ card0").config.option("revision") == "4.0bpw"
+    [slot] = [e.data for e in events if e.type == "fit.slot"]
+    assert slot["outcome"] == "degraded" and "the hub is unreachable" in slot["degraded"]
+    intent = store.get_intent("Coder")
+    kept = next(f for f in store.fits(intent.id) if f.config_id)
+    card0 = next(s for s in app.state.manager.slots() if s.id == kept.slot_id)
+    assessed = fit.assess(kept, intent, card0)
+    assert not assessed.stale and any("a download failed" in d for d in assessed.degraded)
+    needed = (await c.get("/api/fits/needed")).json()
+    assert [(n["why"], n["slots"]) for n in needed if n["intent"] == intent.id] == \
+        [("hindered", ["card0"])]
 
 
 async def test_a_refused_start_corrects_the_next_rather_than_trying_the_next_step(box, monkeypatch):
@@ -1630,7 +1642,138 @@ async def test_once_a_download_fails_a_fit_chooses_from_what_is_here(choosing, t
     by_bits(store, context=160_000, prefer=("quality", "kv_precision"))
     events = await run_fit(c, app, slot="card0")
     fetched = [e.data for e in events if e.type == "fit.attempt"
-               and e.data["outcome"] == "failed" and "download" in e.data["detail"]]
+               and e.data["outcome"] == fit.HINDERED and "download" in e.data["detail"]]
     assert len(fetched) == 1 and fetched[0]["quant"].endswith("6.0bpw")
     kept = store.get("Coder @ card0")
     assert kept is not None and kept.config.option("revision") == "4.0bpw"
+
+
+# -- what passes: hindered, not a finding ---------------------------------------------------
+
+async def test_a_start_refused_for_memory_something_else_holds_teaches_nothing(box, monkeypatch):
+    """vLLM found the cards' free memory short of the budget: not the KV type's fault, so
+    nothing is learned or ruled out by it -- and what is kept says it was hindered."""
+    c, store, app = box
+    monkeypatch.setenv("FAKE_OCCUPIED_DTYPE", "auto")
+    events = await run_fit(c, app, slot="card0")
+    assert ("auto", fit.HINDERED) in attempts(events)
+    assert ("auto", "failed") not in attempts(events)
+    model = store.get_intent("Coder").model_id
+    assert "auto" not in (store.observation(f"refused:{model}") or {}).get("kv", {})
+    intent = store.get_intent("Coder")
+    kept = next(f for f in store.fits(intent.id) if f.config_id)
+    assert any("too little of the cards free" in h for h in kept.doc["hindered"])
+
+
+async def test_cards_held_by_something_else_stop_the_fit_without_a_finding(box, monkeypatch):
+    """Held, and still held after the wait: nothing is started, and the slot is not a
+    finding -- no fit kept, "nothing fits" not said."""
+    from vllm_untwisted.api import app as app_module
+    c, store, app = box
+    monkeypatch.setattr(fit, "OCCUPIED_WAIT_S", 0.0)
+    monkeypatch.setattr(app_module, "held_elsewhere",
+                        lambda app_, slot, samples: "something outside untwisted holds 6.0 GiB")
+    events = await run_fit(c, app, slot="card0")
+    assert not [e for e in events if e.type == "fit.attempt"
+                and e.data["outcome"] == "starting"]
+    [slot] = [e.data for e in events if e.type == "fit.slot"]
+    assert slot["outcome"] == "interrupted" and "holds 6.0 GiB" in slot["detail"]
+    assert not [f for f in store.fits(store.get_intent("Coder").id)]
+
+
+async def test_cards_let_go_of_within_the_wait_hinder_nothing(box, monkeypatch):
+    """A trial just stopped often holds its memory a moment longer: waited out, not
+    counted against anything."""
+    from vllm_untwisted.api import app as app_module
+    c, store, app = box
+    monkeypatch.setattr(fit, "OCCUPIED_POLL_S", 0.01)
+    held = iter(["held", "held"])
+    monkeypatch.setattr(app_module, "held_elsewhere",
+                        lambda app_, slot, samples: next(held, None))
+    events = await run_fit(c, app, slot="card0")
+    assert fit.HINDERED not in [o for _, o in attempts(events)]
+    kept = next(f for f in store.fits(store.get_intent("Coder").id) if f.config_id)
+    assert "hindered" not in kept.doc
+
+
+def test_memory_held_elsewhere_is_more_than_the_card_usually_holds_and_too_much_to_fit():
+    from types import SimpleNamespace
+
+    from vllm_untwisted import devices
+    from vllm_untwisted.api.app import held_elsewhere
+    from vllm_untwisted.placement import Gpu
+    from vllm_untwisted.store import Slot
+    gpus = [Gpu(0, 15.9, "RTX", "GPU-a"), Gpu(1, 15.9, "RTX", "GPU-b")]
+    manager = SimpleNamespace(gpus=gpus, live=lambda: [], as_vllm_sees=lambda: gpus)
+    watch = devices.Watch()
+    # A desktop's half GiB, as usual on card 0.
+    watch.record([devices.Sample("GPU-a", 0.5, 15.4, 15.9)], {})
+    app = SimpleNamespace(state=SimpleNamespace(manager=manager, watch=watch))
+    whole = Slot(id="s0", name="card0", gpus=(0,), vram_gib=15.0)
+
+    def held(slot, a_used, b_used=0.2):
+        return held_elsewhere(app, slot, [devices.Sample("GPU-a", a_used, 15.9 - a_used, 15.9),
+                                          devices.Sample("GPU-b", b_used, 15.9 - b_used, 15.9)])
+    assert held(whole, 0.5) is None                        # what it usually holds
+    why = held(whole, 6.5)
+    assert why is not None and "6.0 GiB of GPU 0" in why
+    # Held, but what is free still takes the budget: a quarter of the card.
+    assert held(Slot(id="s1", name="quarter", gpus=(0,), vram_gib=3.9), 6.5) is None
+    # Any one of like cards: held only when every one is.
+    either = Slot(id="s2", name="either", gpus=(0, 1), vram_gib=15.0, any_of=True)
+    assert held(either, 6.5) is None
+    assert held(either, 6.5, 6.5) is not None
+
+
+async def test_a_refusal_learned_on_one_architecture_is_tried_on_another(box, monkeypatch):
+    """Kernels are per architecture: what one card refused, another may take."""
+    from vllm_untwisted.placement import Gpu
+    c, store, app = box
+    app.state.manager.gpus = [Gpu(0, 16.0, "RTX 5060 Ti", "", "sm_120"),
+                              Gpu(1, 16.0, "RTX 3090", "", "sm_86")]
+    monkeypatch.setenv("FAKE_REFUSE_DTYPE", "auto")
+
+    def started(events):
+        return [e.data["kv_cache_dtype"] for e in events
+                if e.type == "fit.attempt" and e.data["outcome"] == "starting"]
+    first = await run_fit(c, app, slot="card0")
+    assert "auto" in started(first)
+    assert "auto" in started(await run_fit(c, app, slot="card1"))
+    assert "auto" not in started(await run_fit(c, app, slot="card0"))
+
+
+async def test_when_the_quant_to_measure_first_cannot_be_downloaded_one_that_is_here_is(
+        undownloaded, tmp_path):
+    """3.0bpw fits by the estimate and is not on the box; 6.0bpw is, and does not by the
+    estimate. The download fails: 6.0bpw is measured -- the estimate may be wrong -- rather
+    than nothing."""
+    import shutil
+    c, store, app, asked, hub = undownloaded
+    for gone in ("3.0bpw", "4.0bpw"):
+        shutil.rmtree(tmp_path / "hub" / "models--org--m-exl3" / "snapshots" / f"c-{gone}")
+    downloaded(tmp_path / "hub", "org/m-exl3", "6.0bpw")
+    hub["fail"] = "No space left on device"
+    store.add_slot("small", [1], 6.9)
+    by_bits(store, context=16_000, prefer=("quality", "kv_precision"), min_bits=3.0)
+    events = await run_fit(c, app, slot="small")
+    seen = list(dict.fromkeys(s for s in tried(events) if s[2] != fit.DOWNLOADING))
+    assert [(q, o) for q, _, o in seen][:2] == [("EXL3@3.0bpw", fit.HINDERED),
+                                                ("EXL3@6.0bpw", fit.FITS)]
+    assert any("6.0bpw is downloaded: measuring it instead" in e.data["detail"]
+               for e in events if e.type == "fit.attempt")
+    intent = store.get_intent("Coder")
+    kept = next(f for f in store.fits(intent.id) if f.config_id)
+    assert any("No space left on device" in h for h in kept.doc["hindered"])
+
+
+async def test_when_nothing_allowed_can_be_downloaded_the_slot_is_not_a_finding(
+        undownloaded, tmp_path):
+    import shutil
+    c, store, app, asked, hub = undownloaded
+    shutil.rmtree(tmp_path / "hub" / "models--org--m-exl3" / "snapshots" / "c-4.0bpw")
+    hub["fail"] = "No space left on device"
+    by_bits(store, context=160_000, prefer=("quality", "kv_precision"))
+    events = await run_fit(c, app, slot="card0")
+    [slot] = [e.data for e in events if e.type == "fit.slot"]
+    assert slot["outcome"] == "interrupted" and "No space left" in slot["detail"]
+    assert not store.fits(store.get_intent("Coder").id)

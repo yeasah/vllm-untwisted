@@ -289,6 +289,13 @@ def main() -> int:
     scale = {**KV_SCALE, **{d: float(x) for d, x in (kv.split("=") for kv in
              os.environ.get("FAKE_KV_SCALE", "").split(",") if kv)}}
     tokens = int(auto * scale.get(args.kv_cache_dtype, 1.0))
+    if os.environ.get("FAKE_OCCUPIED_DTYPE") == args.kv_cache_dtype:
+        # vLLM's check of free memory against the budget (v1/worker/utils.py).
+        print("(EngineCore pid=1) ERROR ValueError: Free memory on device cuda:0 (9.1/15.5 "
+              "GiB) on startup is less than desired GPU memory utilization (0.99, 15.4 GiB). "
+              "Decrease GPU memory utilization or reduce GPU memory used by other "
+              "processes.", flush=True)
+        return 1
     if args.kv_cache_dtype in args.fake_refuse_dtype:
         print(f"(EngineCore pid=1) ERROR NotImplementedError: no attention backend takes "
               f"kv_cache_dtype {args.kv_cache_dtype}", flush=True)

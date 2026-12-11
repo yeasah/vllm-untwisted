@@ -237,6 +237,37 @@ def ours(manager: Manager) -> dict[str, float]:
     return out
 
 
+#: Memory beyond what a card usually holds besides ours, past which something else is
+#: taken to hold it -- with less free than a slot is budgeted (`held_elsewhere`); and the
+#: slack between the driver's free and what vLLM finds free.
+OCCUPIED_MARGIN_GIB = 0.5
+FREE_SLACK_GIB = 0.25
+
+
+def held_elsewhere(app: FastAPI, slot, samples) -> str | None:
+    """Why `slot`'s cards lack the memory it is budgeted, held by something outside
+    untwisted -- more than the card usually holds besides our engines (`devices.Watch`),
+    and too much for the budget to fit in what is free -- or None. A slot of any one of
+    like cards is held only when every one of them is."""
+    manager = app.state.manager
+    budgets = ours(manager)
+    by_uuid = {s.uuid: s for s in samples}
+    reasons = []
+    for g in manager.gpus:
+        if g.index not in slot.gpus or (s := by_uuid.get(g.uuid)) is None:
+            continue
+        seen = app.state.watch.cards.get(g.uuid)
+        usual = (seen.min_unexpected_gib or 0.0) if seen is not None else 0.0
+        extra = s.used_gib - budgets.get(g.uuid, 0.0) - usual
+        if extra > OCCUPIED_MARGIN_GIB and s.free_gib + FREE_SLACK_GIB < slot.vram_gib:
+            reasons.append(f"something outside untwisted holds {extra:.1f} GiB of GPU "
+                           f"{g.index}: {s.free_gib:.1f} GiB free, {slot.vram_gib:.1f} "
+                           f"budgeted")
+        elif slot.any_of:
+            return None
+    return reasons[0] if reasons else None
+
+
 #: How often idle engines are looked for. Release is measured in minutes; this only
 #: bounds how late past its limit an engine is stopped.
 RELEASE_EVERY = 15.0
@@ -1073,10 +1104,14 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                 want, why = [s for s in slots], "never fitted"
             else:
                 by_slot = {f.slot_id: f for f in fits}
-                want = [s for s in slots if s.id in by_slot
-                        and fit.stale(by_slot[s.id], intent, s, lora_rank=rank,
-                                      budget_capped=manager.hard_budget)]
-                why = "stale"
+                stale = [s for s in slots if s.id in by_slot
+                         and fit.stale(by_slot[s.id], intent, s, lora_rank=rank,
+                                       budget_capped=manager.hard_budget)]
+                # Kept despite what kept starts from being measured: worth another go.
+                hindered = [s for s in slots if s.id in by_slot and s not in stale
+                            and by_slot[s.id].doc.get("hindered")]
+                want = stale + hindered
+                why = "stale" if stale else "hindered"
             if intent.id in queued:
                 q = queued[intent.id]
                 want = [] if q is None else [s for s in want if s.id not in q and s.name not in q]
@@ -1164,9 +1199,10 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                 # so far, and the fit goes on to the next.
                 accept = asyncio.Event()
                 app.state.fit_accept = (slot.name, accept)
-                refused_before, learn_refusal = await _refusals(intent.model_id)
+                refused_before, learn_refusal = await _refusals(intent.model_id, slot)
                 result = await fit.fit_slot(
                     accept=accept, refused_before=refused_before, learn_refusal=learn_refusal,
+                    occupied=lambda slot=slot: _occupied(slot),
                     store=app.state.store, manager=app.state.manager, intent=intent,
                     slot=slot, candidates=[] if quants else cands,
                     launcher=app.state.launcher,
@@ -1199,9 +1235,12 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                 if kept is not None:
                     found.append(kept.name)
                 bus.publish("fit.slot", intent=intent.id, name=intent.name,
-                            slot=slot.name, outcome=("degraded" if kept and result.degraded
+                            slot=slot.name, outcome=("degraded" if kept and (result.degraded
+                                                                     or result.hindered)
                                                      else fit.FITS if kept else "nothing fits"),
-                            degraded=result.degraded,
+                            degraded=result.degraded or (
+                                "hindered: " + "; ".join(result.hindered)
+                                if result.hindered else None),
                             config=kept.name if kept else None,
                             config_id=kept.id if kept else None, overridden_by=overridden,
                             compromises=result.compromises,
@@ -1222,10 +1261,18 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                             cancelled=True)
         bus.publish("fit.done", intent=intent.id, name=intent.name, fitted=found)
 
-    async def _refusals(model_id: str | None):
-        """What this base model's engines refused before, by KV type -- with the software
-        they run now, for a change of vLLM or plugin may take what was refused -- and how
-        to record what a fit finds refused (`fit.refusals`)."""
+    async def _occupied(slot) -> str | None:
+        try:
+            samples = await asyncio.to_thread(app.state.sampler)
+        except Exception:
+            return None
+        return held_elsewhere(app, slot, samples)
+
+    async def _refusals(model_id: str | None, slot):
+        """What this base model's engines refused before, by KV type -- on the software they
+        run now and the slot's kind of card, for a change of vLLM or plugin may take what
+        was refused, and another architecture has other kernels -- and how to record what
+        a fit finds refused (`fit.refusals`)."""
         if model_id is None:
             return {}, None
         try:
@@ -1235,13 +1282,25 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         tag = " ".join(filter(None, (software.get("pkg.vllm"),
                                      software.get("pkg.vllm-exl3-plugin"),
                                      software.get("pkg.vllm-exl3-plugin.commit"))))
+        cards = sorted({g.arch or g.name for g in app.state.manager.gpus
+                        if g.index in slot.gpus})
+        hardware = " ".join(cards)
         key = f"refused:{model_id}"
-        known = (app.state.store.observation(key) or {}).get("kv", {})
-        before = {d: v["why"] for d, v in known.items() if v.get("software") == tag}
+
+        def known() -> dict[str, list[dict]]:
+            kv = (app.state.store.observation(key) or {}).get("kv", {})
+            # One scope a type, as first kept (2026-12-11): a list of them now.
+            return {d: v if isinstance(v, list) else [v] for d, v in kv.items()}
+        before = {d: s["why"] for d, scopes in known().items() for s in scopes
+                  if (s.get("software"), s.get("hardware")) == (tag, hardware)}
 
         def learn(dtype: str, why: str) -> None:
-            now = (app.state.store.observation(key) or {}).get("kv", {})
-            now[dtype] = {"why": why, "software": tag}
+            now = known()
+            now[dtype] = [s for s in now.get(dtype, [])
+                          if (s.get("software"), s.get("hardware")) != (tag, hardware)
+                          and s.get("hardware") is not None
+                          ][-(REFUSAL_SCOPES - 1):] + [
+                {"why": why, "software": tag, "hardware": hardware}]
             app.state.store.observe(key, {"kv": now})
         return before, learn
 
@@ -1362,9 +1421,10 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
             quant, revision = _measured_first(stand_in, quants)
             checkpoint = await _facts(quant.doc["repo"], revision)
             max_context, moe = _shape_of(checkpoint)
-            refused_before, learn_refusal = await _refusals(stand_in.model_id)
+            refused_before, learn_refusal = await _refusals(stand_in.model_id, slot)
             result = await fit.fit_slot(
                 refused_before=refused_before, learn_refusal=learn_refusal,
+                occupied=lambda: _occupied(slot),
                 store=store, manager=app.state.manager, intent=stand_in, slot=slot,
                 candidates=[] if quants else cands, launcher=app.state.launcher,
                 launch=lambda engine: launch(app, engine),
@@ -2646,6 +2706,9 @@ def _download_out(job: dict) -> dict:
 
 
 #: Kept free beyond what a download needs: the disk is the system's as well as the cache's.
+#: Of a base model's refusals of a KV type, the scopes -- software and card -- kept: an
+#: upgrade or another card adds one, and the oldest go.
+REFUSAL_SCOPES = 4
 DISK_MARGIN = 2 * 2**30
 
 

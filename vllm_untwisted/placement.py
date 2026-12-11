@@ -37,6 +37,8 @@ class Gpu:
     name: str = ""
     #: What names the card across restarts and re-cablings; an index does not.
     uuid: str = ""
+    #: Its compute capability (`devices.Device.arch`).
+    arch: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -191,4 +193,4 @@ def utilization_for(slot: Slot, gpus: Sequence[Gpu],
 def detect() -> list[Gpu]:
     """The box's GPUs, by NVML (`devices.detect`); none if there is no driver."""
     from vllm_untwisted import devices
-    return [Gpu(d.index, d.total_gib, d.name, d.uuid) for d in devices.detect()]
+    return [Gpu(d.index, d.total_gib, d.name, d.uuid, d.arch) for d in devices.detect()]

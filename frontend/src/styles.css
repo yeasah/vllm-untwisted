@@ -207,6 +207,7 @@ p.legend { display: flex; flex-wrap: wrap; gap: 14px; margin: 2px 0; font-size: 
 ol.attempts { margin: 4px 0; padding-left: 22px; font-size: 13px; }
 ol.attempts li.fits { color: var(--ok); }
 ol.attempts li.short, ol.attempts li.failed { color: var(--muted); }
+ol.attempts li.hindered { color: var(--warn); }
 .modesedit { border-top: 1px solid var(--line); margin-top: 6px; padding-top: 4px; }
 .fitview { display: grid; gap: 14px; }
 /* A link that does what a button does -- go somewhere -- looks like one. */

@@ -111,6 +111,15 @@ CASCADES = 2
 TRIAL_LOG_LINES = 150
 #: Fetching a start's weights before it, outside the slot (`fit_slot`'s `fetch`).
 DOWNLOADING = "downloading"
+#: Not a finding about the configuration: kept from starting, or from starting properly,
+#: by something that passes -- a download that failed (a full disk, the network), card
+#: memory something outside untwisted holds. Rules nothing out and teaches nothing; the
+#: fit goes on with what it can still measure, and what it keeps says it was hindered.
+HINDERED = "hindered"
+#: How long a start waits for card memory something else holds -- often a trial just
+#: stopped, still letting go -- before it is hindered, and how often it looks.
+OCCUPIED_WAIT_S = 30.0
+OCCUPIED_POLL_S = 2.0
 
 
 @dataclass
@@ -203,6 +212,9 @@ class SlotResult:
     #: Accepted short of the bounds (`accept`): how, and the start it was kept from.
     degraded: str | None = None
     accepted: Attempt | None = None
+    #: What passing conditions kept starts from being measured (`HINDERED`): what is kept
+    #: anyway is the best the fit could measure, and a refit may do better.
+    hindered: list[str] = field(default_factory=list)
 
     @property
     def measured(self) -> bool:
@@ -325,7 +337,8 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                    | None = None,
                    accept: asyncio.Event | None = None,
                    refused_before: dict[str, str] | None = None,
-                   learn_refusal: Callable[[str, str], None] | None = None
+                   learn_refusal: Callable[[str, str], None] | None = None,
+                   occupied: Callable[[], Awaitable[str | None]] | None = None
                    ) -> SlotResult:
     """Fit an intent to one slot (`docs/design/intents.md`, "Bounds and priorities").
 
@@ -345,7 +358,17 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
     cost in tokens (`choose.Base.token_bytes`). `fetch(repo, revision, announce)` downloads
     weights before a start that needs them -- outside the slot and the start's timeout --
     calling `announce` first if there is anything to download, and says why not if it could
-    not; the start is then a failed attempt.
+    not. `occupied()` says why the slot's cards lack the memory it is budgeted, held by
+    something outside untwisted, or None.
+
+    Three ways a start can come to nothing. Short or refused is a finding: it rules out
+    what needs as much or more. A KV type refused on a quant that otherwise loads is also
+    knowledge, about the model on this software and card (`refusals`): `refused_before`
+    are skipped, and `learn_refusal` told what is found. And `HINDERED` -- a download
+    failed, something else holds the cards -- is neither: the fit goes on with what can
+    still be measured (only what is downloaded, after a download fails; nothing more,
+    while the cards are held), and what it keeps says so (`SlotResult.hindered`). If
+    nothing could be measured, the slot is not a finding either: interrupted.
 
     A survey stops after 2: the points are what it is for, and nothing is kept. Each start
     runs as the intent's trial -- with its adapters and templates, since they take memory
@@ -384,6 +407,33 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
             _publish_attempt(publish, intent, slot, note, len(candidates))
     tried = candidates[:limit] if limit else candidates
     of = len(tried)
+    # Why the cards are held by something else, once a start found them so: nothing more
+    # is started on them (`HINDERED`).
+    blocked: str | None = None
+
+    def hinder(why: str) -> None:
+        if why not in result.hindered:
+            result.hindered.append(why)
+
+    def blocked_now(why: str) -> None:
+        nonlocal blocked
+        blocked = why
+        hinder(why)
+
+    async def held_by_others() -> str | None:
+        """Why the slot's cards lack the memory it is budgeted, after waiting a while for
+        it -- or None. Once held for good, held from then on."""
+        if blocked is not None:
+            return blocked
+        if occupied is None:
+            return None
+        waited = 0.0
+        while (why := await occupied()) is not None and waited < OCCUPIED_WAIT_S:
+            await asyncio.sleep(OCCUPIED_POLL_S)
+            waited += OCCUPIED_POLL_S
+        if why is not None:
+            blocked_now(why)
+        return why
 
     async def trial(attempt: Attempt, name: str, config: EngineConfig,
                     need: Requirements) -> str | None:
@@ -403,7 +453,8 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
             if problem is not None:
                 # Once is enough: every other start on these weights would fail the same.
                 unfetchable[where] = problem
-                attempt.outcome, attempt.detail = FAILED, problem
+                attempt.outcome, attempt.detail = HINDERED, problem
+                hinder(f"a download failed ({problem[:160]})")
                 return ""
             attempt.outcome, attempt.detail = "starting", ""
         env = dict(config.env)
@@ -422,6 +473,9 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         attempt.config_id = cid
         if accept is not None and accept.is_set():
             raise Accepted
+        if (why := await held_by_others()) is not None:
+            attempt.outcome, attempt.detail = HINDERED, f"not started: {why}"
+            return ""
         try:
             engine = manager.reserve(cid, slot=slot.id or None, intent=intent, trial=True)
         except NoRoom as exc:
@@ -457,6 +511,14 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
             need, ready=ready, facts=facts, compile_state=engine.supervisor.compile_state,
             failure_kind=failure.kind if failure else None,
             failure=(failure.summary if failure else engine.error))
+        if attempt.outcome != FITS:
+            # Short of memory something else took: nothing learned about the configuration.
+            why = await held_by_others()
+            if why is None and failure is not None and failure.kind == FailureKind.OCCUPIED:
+                why = "vLLM found too little of the cards free: something else held them"
+                hinder(why)     # and has let go since: the next start may get them
+            if why is not None:
+                attempt.outcome, attempt.detail = HINDERED, f"{why}; {attempt.detail}"
         attempt.tokens = _tokens(facts)
         if facts.get("estimated_max_model_len"):
             attempt.could_hold = int(facts["estimated_max_model_len"])
@@ -508,9 +570,11 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         detail = (f"{attempt.experts['experts_idle_gib']} GiB of the {allowed} GiB host "
                   f"allowance pinned and idle")
         tcid = await trial(trimmed, name, config.with_options(cpu_offload_gb=less), need)
-        if tcid is None:
+        if not tcid:
             result.interrupted = None   # what held is still a finding
+            trimmed.detail = f"{detail}; kept {allowed} GiB allowed: {trimmed.detail}"
             trimmed.outcome = UNTRIMMED
+            _publish_attempt(publish, intent, slot, trimmed, of)
             return
         if trimmed.outcome == FITS:
             await estimate(trimmed)
@@ -531,6 +595,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         cascades = 0
         while True:
             short: list[tuple[float, float]] = []
+            fetch_failed = False
             for cand in tried:
                 dtype = cand.config.option("kv_cache_dtype") or "auto"
                 offloaded = cand.estimate.offloaded
@@ -540,6 +605,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                 n += 1
                 attempt = Attempt(n, dtype, round(offloaded / GiB, 2), context=req.context,
                                   quant=rep_key)
+                failing = len(unfetchable)
                 cid = await trial(attempt, cand.config.name, cand.config, req)
                 if cid is None:
                     return result
@@ -549,22 +615,43 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                 if attempt.outcome == SHORT:
                     short.append((F.KV_DTYPE_BYTES[dtype], offloaded))
                 _publish_attempt(publish, intent, slot, attempt, of)
-            if base is not None or not options or cascades >= CASCADES:
+                fetch_failed = len(unfetchable) > failing
+                if blocked is not None or fetch_failed:
+                    break       # the cards, or its weights: the same for every candidate
+            if base is not None or blocked is not None:
                 break
-            # With a quant chosen by a rule, nothing holding at the floor is a finding
-            # about the quant measured, not the rule: what the refusals say was missing,
-            # in weights, picks a smaller quant to measure instead.
             mine = [a for a in result.attempts if a.quant == rep_key]
-            nxt = smaller_quant(options, rep_key, mine, req, kv_bytes)
-            if nxt is None:
-                break
-            cascades += 1
-            mine[-1].detail += f"; {nxt.variant.key} is small enough to try instead"
+            if options and fetch_failed:
+                # Not downloaded, and downloading failed: a quant that is here instead,
+                # the best the rule allows of those -- not a cascade, which is about size.
+                tried_keys = {a.quant for a in result.attempts}
+                nxt = next((o for k, o in options.items()
+                            if o.variant.cached and k not in tried_keys), None)
+                if nxt is None:
+                    break
+                mine[-1].detail += f"; {nxt.variant.key} is downloaded: measuring it instead"
+            else:
+                if not options or cascades >= CASCADES:
+                    break
+                # With a quant chosen by a rule, nothing holding at the floor is a finding
+                # about the quant measured, not the rule: what the refusals say was
+                # missing, in weights, picks a smaller quant to measure instead -- once a
+                # download has failed, of those already here.
+                pool = options if not unfetchable else {
+                    k: o for k, o in options.items() if o.variant.cached or k == rep_key}
+                nxt = smaller_quant(pool, rep_key, mine, req, kv_bytes)
+                if nxt is None:
+                    break
+                cascades += 1
+                mine[-1].detail += f"; {nxt.variant.key} is small enough to try instead"
             _publish_attempt(publish, intent, slot, mine[-1], of)
             options = rebased(options, nxt.variant)
             rep_key = nxt.variant.key
             tried = nxt.candidates[:limit] if limit else nxt.candidates
             candidates = tried
+        if base is None and result.hindered:
+            result.interrupted = ("nothing could be measured: " + "; ".join(result.hindered))
+            return result
         if base is None:
             result.compromises = C.compromises_unstarted(
                 {a.kv_cache_dtype: a.could_hold for a in result.attempts if a.could_hold},
@@ -587,7 +674,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         # A dtype that failed at the floor is off the grid: short at the floor is short
         # above it, and a backend that refuses it refuses it at any length.
         failed = {a.kv_cache_dtype: a for a in result.attempts
-                  if a.outcome != FITS and (a.quant == rep_key or a.n < 0)}
+                  if a.outcome not in (FITS, HINDERED) and (a.quant == rep_key or a.n < 0)}
         variants = [o.variant for o in options.values()] or None
         own = options[rep_key].variant if options else None
 
@@ -672,9 +759,17 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
             if len(unfetchable) > failing:
                 # A download failed -- a full disk, as often as not: the rest is chosen from
                 # what is here, not by fetching the next quant only for it to fail too.
-                stop = f"not downloaded, and downloading failed ({chosen.detail[:120]})"
-                points = [replace(p, feasible=False, why=stop)
+                gone = f"not downloaded, and downloading failed ({chosen.detail[:120]})"
+                points = [replace(p, feasible=False, why=gone)
                           if not p.measured and not p.cached else p for p in points]
+            if chosen.outcome == HINDERED:
+                # Not measured: out of the running for this fit, and for no other reason.
+                points = _replace(points, replace(top, feasible=False, why=chosen.detail))
+                _publish_attempt(publish, intent, slot, chosen, of)
+                if blocked is not None:
+                    break       # nothing more starts while the cards are held
+                top = C.best(points, req.prefer)
+                continue
             cest = await estimate(chosen) if chosen.outcome == FITS else None
             why = within(chosen, cest) if chosen.outcome == FITS else chosen.detail
             if cest is not None:
@@ -696,6 +791,10 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
 
         # What is kept: the best measured point.
         final = C.best([p for p in points if p.measured], req.prefer)
+        if final is None and result.hindered:
+            result.interrupted = ("nothing measured meets the bounds, and what might "
+                                  "could not be: " + "; ".join(result.hindered))
+            return _settled(store, result)
         if final is None:
             result.compromises = C.compromises(
                 grid, floor=req.context, max_slowdown=req.max_slowdown,
@@ -1067,6 +1166,9 @@ def keep(store: Store, intent: Intent, result: SlotResult, *,
         if result.degraded:
             store.describe(winner, f"fitted {intent.name!r} to {slot.name} (tier {TIER}), "
                                    f"accepted short: {result.degraded}")
+        elif result.hindered:
+            store.describe(winner, f"fitted {intent.name!r} to {slot.name} (tier {TIER}), "
+                                   f"hindered: {'; '.join(result.hindered)}")
         else:
             won = next(a for a in reversed(result.attempts) if a.outcome == FITS)
             store.describe(winner, f"fitted {intent.name!r} to {slot.name} (tier {TIER}): "
@@ -1097,6 +1199,8 @@ def keep(store: Store, intent: Intent, result: SlotResult, *,
         "software": software or {},
         # Accepted short of the bounds: what it misses (`assess` runs it, degraded).
         **({"degraded": result.degraded} if result.degraded else {}),
+        # Kept despite starts it could not measure (`HINDERED`): degraded until refitted.
+        **({"hindered": result.hindered} if result.hindered else {}),
     })
 
 
@@ -1252,6 +1356,9 @@ def assess(fit, intent: Intent, slot: Slot | None, *, lora_rank=UNKNOWN,
     accepted = fit.doc.get("degraded")
     if accepted:
         degraded.append(f"accepted short of its bounds: {accepted}")
+    if fit.doc.get("hindered"):
+        degraded.append(f"fitted while {'; '.join(fit.doc['hindered'])}: a refit may do "
+                        f"better once that has passed")
 
     def short(why: str) -> None:
         # A bound it falls short of: stale -- or, accepted that way, what it is degraded by.

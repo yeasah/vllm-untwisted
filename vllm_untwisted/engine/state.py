@@ -29,6 +29,8 @@ class FailureKind(StrEnum):
     OOM = "oom"
     #: Profiling succeeded but no memory was left for the cache.
     NO_KV_CACHE = "no_kv_cache"
+    #: The cards had less free than the budget at startup: something else holds them.
+    OCCUPIED = "occupied"
     #: Never became healthy within the deadline, and never exited either.
     START_TIMEOUT = "start_timeout"
     PORT_IN_USE = "port_in_use"

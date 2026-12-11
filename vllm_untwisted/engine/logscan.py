@@ -188,6 +188,10 @@ EXPERTS: tuple[Pattern, ...] = (
 
 #: Failure signatures, most specific first -- the first match wins.
 FAILURES: tuple[tuple[Pattern, FailureKind], ...] = (
+    # vLLM's check of free memory against the budget before it loads anything
+    # (`v1/worker/utils.py`): not the configuration's fault. Read from its source.
+    (_p("occupied", r"reduce GPU memory used by other processes", LIKELY),
+     FailureKind.OCCUPIED),
     (_p("cuda_oom", r"torch\.(?:cuda\.)?OutOfMemoryError|CUDA out of memory", LIKELY),
      FailureKind.OOM),
     # vLLM checks an explicit max_model_len against the cache it got -- in 0.34 again

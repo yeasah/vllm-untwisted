@@ -93,7 +93,7 @@ export interface Startable { intent: string; handle: string; name: string; slots
 export interface QueuedFit { id: string; intent: string; name: string; slots: string[] | null; queued_at: number }
 
 /** An intent wanting fits: never fitted (every slot), or stale on some slots. */
-export interface FitNeed { intent: string; name: string; handle: string; why: "never fitted" | "stale"; slots: string[] }
+export interface FitNeed { intent: string; name: string; handle: string; why: "never fitted" | "stale" | "hindered"; slots: string[] }
 
 export interface User { id: string; name: string; created_at: string; last_login_at: string | null }
 

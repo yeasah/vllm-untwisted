@@ -29,6 +29,9 @@ class Device:
     uuid: str
     name: str
     total_gib: float
+    #: CUDA compute capability, "sm_120": what a kernel's support goes by -- a KV type
+    #: refused on one architecture may start on another. "" where the driver does not say.
+    arch: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,8 +70,13 @@ def detect() -> list[Device]:
         out = []
         for i in range(nv.nvmlDeviceGetCount()):
             h = nv.nvmlDeviceGetHandleByIndex(i)
+            try:
+                major, minor = nv.nvmlDeviceGetCudaComputeCapability(h)
+                arch = f"sm_{major}{minor}"
+            except Exception:
+                arch = ""
             out.append(Device(i, _text(nv.nvmlDeviceGetUUID(h)), _text(nv.nvmlDeviceGetName(h)),
-                              round(nv.nvmlDeviceGetMemoryInfo(h).total / GiB, 2)))
+                              round(nv.nvmlDeviceGetMemoryInfo(h).total / GiB, 2), arch))
         return out
     finally:
         nv.nvmlShutdown()

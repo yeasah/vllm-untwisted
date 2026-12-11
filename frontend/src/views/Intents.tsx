@@ -22,6 +22,10 @@ interface Requirements {
 }
 
 const pct = (x: number) => `${Math.round(x * 100)}%`;
+// Why a fit is wanted: never made, stale, or kept while something kept starts from being
+// measured -- a failed download, cards held by something else.
+const needLabel = (n: FitNeed) => n.why === "never fitted" ? "never fitted"
+  : `${n.why === "stale" ? "stale" : "hindered"} on ${n.slots.join(", ")}`;
 
 export function Intents() {
   const [intents, setIntents] = useState<Intent[] | null>(null);
@@ -67,7 +71,7 @@ export function Intents() {
         <a className="button primary" href="#/new">Add new model</a>
         {needs.length > 0 && (
           <Act run={() => api.fitAll().then(loadFits).catch((e) => setError(e.message))}
-               title={needs.map((n) => `${n.handle}: ${n.why === "stale" ? `stale on ${n.slots.join(", ")}` : "never fitted"}`).join("\n")}>
+               title={needs.map((n) => `${n.handle}: ${needLabel(n)}`).join("\n")}>
             Fit all ({needs.length})</Act>
         )}
         {!intents.length && <span className="quiet">No models yet.</span>}
@@ -99,7 +103,7 @@ export function Intents() {
                   const queued = queue.find((q) => q.intent === i.id);
                   if (queued) return <span className="tag" title="waiting its turn to be fitted">queued</span>;
                   return need ? <span className="tag warn" title={`fits wanted on ${need.slots.join(", ")}`}>
-                    {need.why === "stale" ? `stale on ${need.slots.join(", ")}` : "never fitted"}</span> : null;
+                    {needLabel(need)}</span> : null;
                 })()}
               </h2>
               <span className="ops">
