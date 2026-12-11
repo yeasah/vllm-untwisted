@@ -102,6 +102,11 @@ UNTRIMMED = "untrimmed"
 UNCHOSEN = "unchosen"
 #: Held its KV, but decodes slower than the intent allows.
 SLOW = "slow"
+#: How far over the slowdown allowed a measured start may be and still be let pass -- when
+#: refusing it would mean a download, or it is what the slot's last fit kept. A decode
+#: timed again lands a point or so either side: Qwen4 on half measured 40.1% against 40%,
+#: and a refit may as well land on 39.9% and keep the other quant (2026-12-11).
+SLOWDOWN_SLACK = 0.02
 #: Starts a fit spends confirming predicted points, beyond its base.
 CONFIRMS = 2
 #: Smaller quants a rule's fit may measure instead, when the one it measured holds nothing at
@@ -163,6 +168,8 @@ class Attempt:
     quant: str | None = None
     #: The trial configuration it started, while the fit runs: what accepting it keeps.
     config_id: str | None = None
+    #: Over the slowdown allowed by less than `SLOWDOWN_SLACK`, and let pass: why.
+    lenient: str | None = None
     #: The last lines its engine wrote, kept as it was stopped: a trial's log goes with it,
     #: and why a start came up short is often only there.
     log: list[str] = field(default_factory=list)
@@ -560,9 +567,43 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
             attempt.resident_ms = round(est.resident_ms, 2)
         return est
 
-    def within(attempt: Attempt, est: D.Estimate | None) -> str | None:
-        """Why a start that held misses a bound, or None."""
+    # What the slot's last fit kept: a start of the same, a hair over the bound, is let pass
+    # -- a refit should not change its mind on a decode's noise.
+    before = store.get_fit(intent.id, slot.id)
+    kept_before = (before.doc.get("kept") or {}) if before is not None else {}
+
+    def lenient(attempt: Attempt, slowdown: float, points: list[C.Point],
+                key: tuple) -> str | None:
+        """Why a start over the slowdown allowed by less than `SLOWDOWN_SLACK` is let
+        pass: it is what the last fit kept, or what the priorities choose instead would
+        have to be downloaded. None if neither, or if it is over by more."""
+        if not 0 < slowdown - req.max_slowdown <= SLOWDOWN_SLACK:
+            return None
+        q = kept_before.get("quant") or {}
+        was = f"{q['quant']}@{q['revision']}" if q.get("quant") else None
+        if kept_before and kept_before.get("kv_cache_dtype") == attempt.kv_cache_dtype \
+                and was == attempt.quant:
+            return "it is what the last fit kept"
+        instead = C.best([p for p in points if p.key != key], req.prefer)
+        if instead is not None and not instead.measured and not instead.cached:
+            return f"{instead.quant or 'the next choice'} would have to be downloaded instead"
+        return None
+
+    def over(attempt: Attempt) -> str:
+        """What a slow start's detail says of the bound: over it, or let pass."""
+        if attempt.lenient:
+            return (f" -- over the {req.max_slowdown:.0%} allowed by under "
+                    f"{SLOWDOWN_SLACK * 100:.0f} points, let pass: {attempt.lenient}")
+        return f" -- over the {req.max_slowdown:.0%} allowed" if attempt.outcome == SLOW else ""
+
+    def within(attempt: Attempt, est: D.Estimate | None,
+               points: list[C.Point] | None = None, key: tuple | None = None) -> str | None:
+        """Why a start that held misses a bound, or None -- None too for one a hair over
+        that `lenient` lets pass, when the points to choose among instead are given."""
         if est is not None and est.slowdown > req.max_slowdown:
+            if points is not None and (why := lenient(attempt, est.slowdown, points, key)):
+                attempt.lenient = why
+                return None
             attempt.outcome = SLOW
             return (f"decode ~{pct(est.slowdown, req.max_slowdown)} slower than resident, "
                     f"{req.max_slowdown:.0%} allowed")
@@ -575,7 +616,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
             return
         allowed = config.option("cpu_offload_gb")
         trimmed = Attempt(len(result.attempts) + 1, attempt.kv_cache_dtype, float(less),
-                          trim=True, context=attempt.context)
+                          trim=True, context=attempt.context, lenient=attempt.lenient)
         detail = (f"{attempt.experts['experts_idle_gib']} GiB of the {allowed} GiB host "
                   f"allowance pinned and idle")
         tcid = await trial(trimmed, name, config.with_options(cpu_offload_gb=less), need)
@@ -637,11 +678,11 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
             return _replace(points, tag2(C.Point(dtype, req.context, False, two.detail,
                                                  measured=True))), set()
         est2 = await estimate(two)
-        missed = within(two, est2)
+        missed = within(two, est2, points,
+                        (key, dtype, req.context))
         if est2 is not None:
             two.detail += (f"; decode ~{pct(est2.slowdown, req.max_slowdown)} slower than "
-                           f"resident, estimated"
-                           + (f" -- over the {req.max_slowdown:.0%} allowed" if missed else ""))
+                           f"resident, estimated" + over(two))
         _publish_attempt(publish, intent, slot, two, of)
         grid2 = _base(two, est2, moe, link, req, quant=key,
                       floor=kv_bytes(dtype) if kv_bytes else None,
@@ -740,11 +781,6 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         attempt, cand, cid, est = base
         attempt0 = attempt
         missed = within(attempt, est)
-        if est is not None:
-            attempt.detail += (f"; decode ~{pct(est.slowdown, req.max_slowdown)} slower than "
-                               f"resident, estimated")
-        if missed:
-            attempt.detail += f" -- over the {req.max_slowdown:.0%} allowed"
 
         # 2. Every point, predicted from it -- of every quant the rule allows.
         by_quant = {rep_key: {c.config.option("kv_cache_dtype") or "auto": c for c in tried}}
@@ -799,6 +835,14 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                           if (p.quant, p.kv_cache_dtype) == (a.quant, a.kv_cache_dtype)
                           and p.context >= req.context else p for p in points]
         here = tag(C.Point(attempt.kv_cache_dtype, req.context, missed is None, missed))
+        if missed and est is not None:
+            # Judged again, now that what would be chosen instead is known.
+            attempt.outcome = FITS
+            missed = within(attempt, est, points, here.key)
+            here = replace(here, feasible=missed is None, why=missed)
+        if est is not None:
+            attempt.detail += (f"; decode ~{pct(est.slowdown, req.max_slowdown)} slower than "
+                               f"resident, estimated" + over(attempt))
         points = _replace(points, C.measured(here, feasible=missed is None, why=missed,
                                              estimate=est))
         started = {here.key: (attempt, cand.config.name, cand.config, cid, req)}
@@ -859,12 +903,12 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                 top = C.best(points, req.prefer)
                 continue
             cest = await estimate(chosen) if chosen.outcome == FITS else None
-            why = within(chosen, cest) if chosen.outcome == FITS else chosen.detail
+            why = (within(chosen, cest, points, top.key) if chosen.outcome == FITS
+                   else chosen.detail)
             if cest is not None:
                 chosen.detail += (f"; decode {cest.token_ms:.1f} ms a token, ~"
                                   f"{pct(cest.slowdown, req.max_slowdown)} slower than resident"
-                                  + (f" -- over the {req.max_slowdown:.0%} allowed"
-                                     if chosen.outcome == SLOW else ""))
+                                  + over(chosen))
             points = _replace(points, C.measured(top, feasible=why is None, why=why,
                                                  estimate=cest))
             # What it held -- started, or as vLLM said when it refused -- corrects every
@@ -1312,7 +1356,8 @@ def _provides(store: Store, config_id: str | None, winning: Attempt | None,
             "kv_cache_dtype": c.option("kv_cache_dtype") or "auto",
             "offload_gib": c.option("cpu_offload_gb") or 0,
             "offload_params": list(c.option("cpu_offload_params") or []),
-            "tokens": winning.tokens, "slowdown": winning.slowdown}
+            "tokens": winning.tokens, "slowdown": winning.slowdown,
+            **({"lenient": winning.lenient} if winning.lenient else {})}
 
 
 def lora_outgrown(fit_doc: dict, needed, loras: int = 1) -> str | None:
@@ -1535,7 +1580,9 @@ def assess(fit, intent: Intent, slot: Slot | None, *, lora_rank=UNKNOWN,
         better.append(f"the KV reserve fell from {then.kv_reserve:g} to {req.kv_reserve:g}")
 
     slowdown = kept.get("slowdown")
-    if slowdown is not None and slowdown > req.max_slowdown:
+    # Let pass a hair over when kept (`SLOWDOWN_SLACK`): over by as much again is not stale.
+    slack = SLOWDOWN_SLACK if kept.get("lenient") else 0.0
+    if slowdown is not None and slowdown > req.max_slowdown + slack:
         short(f"decode was estimated {pct(slowdown, req.max_slowdown)} slower than resident; "
                       f"{req.max_slowdown:.0%} is allowed now")
     elif req.max_slowdown > then.max_slowdown and slowdown is not None:

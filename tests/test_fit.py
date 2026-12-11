@@ -1842,3 +1842,52 @@ async def test_with_speed_before_quality_a_quant_that_must_offload_is_not_measur
     assert not [e for e in events if e.type == "fit.attempt" and e.data["quant"] == "EXL3@6.0bpw"
                 and e.data["outcome"] not in ("starting", fit.DOWNLOADING)]
     assert store.get("Coder @ card0").config.option("revision") == "4.0bpw"
+
+
+# -- a hair over the slowdown allowed ------------------------------------------------------
+
+def done(events):
+    return {e.data["n"]: e.data for e in events if e.type == "fit.attempt"
+            and e.data["outcome"] not in ("starting", fit.DOWNLOADING)}
+
+
+async def test_a_refit_a_hair_over_keeps_what_the_last_fit_kept(trading):
+    """fp8 decodes ~17.7% slower: kept at 20% allowed. At 17%, a first fit would move on
+    -- a refit lets it pass, rather than change its mind on a decode's noise, and the fit
+    it keeps is not stale for it."""
+    c, store, app = trading
+    slowdown_allowed(store, 0.20)
+    await run_fit(c, app, slot="card0")
+    slowdown_allowed(store, 0.17)
+    second = done(await run_fit(c, app, slot="card0"))
+    assert second[2]["kv_cache_dtype"] == "fp8" and second[2]["outcome"] == fit.FITS
+    assert "let pass: it is what the last fit kept" in second[2]["detail"]
+    assert store.get("Coder @ card0").config.option("kv_cache_dtype") == "fp8"
+    intent = store.get_intent("Coder")
+    [kept] = [f for f in store.fits(intent.id) if f.config_id]
+    card0 = next(s for s in app.state.manager.slots() if s.id == kept.slot_id)
+    assert fit.assess(kept, intent, card0).stale == []
+
+
+async def test_a_first_fit_a_hair_over_with_nothing_to_download_moves_on(trading):
+    c, store, app = trading
+    slowdown_allowed(store, 0.17)
+    first = done(await run_fit(c, app, slot="card0"))
+    assert first[2]["kv_cache_dtype"] == "fp8" and first[2]["outcome"] == fit.SLOW
+    assert store.get("Coder @ card0").config.option("kv_cache_dtype") != "fp8"
+
+
+async def test_a_start_a_hair_over_is_let_pass_rather_than_download_the_next(outgrowing, tmp_path):
+    """6.0bpw is here and decodes ~9.9% slower, 9% allowed; 4.0bpw would do, and is not
+    here: 6.0bpw is kept, nothing downloaded."""
+    import shutil
+    c, store, app = outgrowing
+    downloaded(tmp_path / "hub", "org/m-exl3", "6.0bpw")
+    for gone in ("3.0bpw", "4.0bpw"):
+        shutil.rmtree(tmp_path / "hub" / "models--org--m-exl3" / "snapshots" / f"c-{gone}")
+    slowdown_allowed(store, 0.09)
+    first = done(await run_fit(c, app, slot="card0"))
+    assert first[1]["quant"] == "EXL3@6.0bpw" and first[1]["outcome"] == fit.FITS
+    assert "let pass: EXL3@4.0bpw would have to be downloaded instead" in first[1]["detail"]
+    assert store.get("Coder @ card0").config.option("revision") == "6.0bpw"
+    assert not (tmp_path / "hub" / "models--org--m-exl3" / "snapshots" / "c-4.0bpw").exists()
