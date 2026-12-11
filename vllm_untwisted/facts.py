@@ -55,6 +55,10 @@ def _still_good(cached: dict, repo: str, revision: str, plugin: str | None) -> b
         return False
     if cached["facts"].get("source") == "cache" and not cached["facts"].get("complete"):
         return False  # read from a snapshot that may have been part of a download
+    f = cached["facts"]
+    if f.get("source") == "hub" and (f.get("params") or {}).get("engram") \
+            and not f.get("engram_once"):
+        return False  # its indexed engram table counted twice in the bytes (facts_probe)
     ref = hub_cache() / f"models--{repo.replace('/', '--')}" / "refs" / revision
     # A revision the cache knows has moved on; one it does not know cannot be checked
     # here, and is trusted until refreshed.

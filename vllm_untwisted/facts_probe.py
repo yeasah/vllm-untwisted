@@ -114,9 +114,12 @@ def gather(repo: str, revision: str, degrees: list[int]) -> dict:
         return sum(b for n, (_s, _d, b) in tensors.items() if any(m in n for m in names))
 
     survey = checkpoint_survey.summarize(tensors, config)
-    # In the shards' own headers (a base model may index its table), and when read
-    # remotely, the separate file the index never names.
-    engram = bytes_where((NGRAM,)) + (remote_engram if local is None else 0)
+    # In the shards' own headers -- a base model indexes its table, and the shards' sum
+    # holds it already -- or, read remotely, the separate file a quant's index never names:
+    # one or the other. Both, Qwen4-35B-A3B's base read 144 GiB for some 106 (2026-12-11).
+    indexed = bytes_where((NGRAM,))
+    separate = remote_engram if local is None and not indexed else 0
+    engram = indexed + separate
 
     def params_where(names=None, but=()) -> int:
         n = 0
@@ -132,10 +135,12 @@ def gather(repo: str, revision: str, degrees: list[int]) -> dict:
         "repo": repo, "revision": revision, "commit": commit, "source": source,
         # Read from a snapshot holding every shard, or from the hub's headers: whole.
         "complete": True,
+        # An indexed engram table counted once in the bytes (`facts._still_good`).
+        "engram_once": True,
         "plugin": metadata.version("vllm-exl3-plugin"),
         "config": config,
         "generation": _json_file(local, repo, revision, "generation_config.json"),
-        "bytes": {"total": survey["bytes"] + (engram if local is None else 0),
+        "bytes": {"total": survey["bytes"] + separate,
                   "vision": bytes_where(vision),
                   # Read from disk a step at a time, never into VRAM or host RAM.
                   "engram": engram,

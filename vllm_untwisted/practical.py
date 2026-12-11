@@ -89,9 +89,15 @@ ASIDE = ("vision", "engram", "mtp", "embedding")
 
 
 def parameters(base: dict | None, exl3: dict | None, bits: float | None) -> float | None:
-    """A model's language-model parameter count: from its own checkpoint's headers -- two
-    bytes a weight, one where it is FP8 -- else from a quant's at its rate; less what is
-    set aside (`ASIDE`)."""
+    """A model's language-model parameter count: as its own checkpoint's shapes count it
+    (`facts._params`: the engram and vision tower apart) -- else from its bytes, two a
+    weight, one where it is FP8, or a quant's at its rate, less what is set aside
+    (`ASIDE`). Bytes mislead where the facts could not place every tensor: Qwen4-35B-A3B
+    has 60 GiB it does not recognize, and read 55B by its bytes, 35.9B by its shapes --
+    its card says 35B (2026-12-11)."""
+    counted = F._params(base, F.text_config(base)) if base is not None else None
+    if counted:
+        return float(counted["total"])
     if base is not None:
         method = (base["config"].get("quantization_config") or {}).get("quant_method", "")
         per = 1.0 if "fp8" in str(method).lower() else 2.0

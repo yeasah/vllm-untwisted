@@ -203,3 +203,63 @@ def test_a_snapshot_of_some_shards_is_not_a_download(tmp_path):
     assert not facts_probe.complete(str(tmp_path))
     (tmp_path / "model-2.safetensors").write_bytes(b"")
     assert facts_probe.complete(str(tmp_path))
+
+
+def _remote(monkeypatch, tensors, siblings):
+    """The probe reading from the hub, with the plugin's tools and the hub stood in."""
+    import sys
+    import types
+    from vllm_untwisted import facts_probe
+    tools = types.SimpleNamespace(
+        _checkpoint=types.SimpleNamespace(remote_tensors=lambda r, v: tensors,
+                                          remote_config=lambda r, v: {"num_hidden_layers": 1}),
+        checkpoint_survey=types.SimpleNamespace(
+            NEVER_LOADED=("visual", "mtp"),
+            summarize=lambda t, c: {"bytes": sum(b for _s, _d, b in t.values()), "buckets": {},
+                                    "clean": True, "unrecognized_families": {}}),
+        tp_preflight=types.SimpleNamespace(trellis_shapes=lambda t: {}))
+    pkg = types.ModuleType("vllm_exl3_plugin.tools")
+    pkg.__dict__.update(vars(tools))
+    monkeypatch.setitem(sys.modules, "vllm_exl3_plugin", types.ModuleType("vllm_exl3_plugin"))
+    monkeypatch.setitem(sys.modules, "vllm_exl3_plugin.tools", pkg)
+    hub = types.ModuleType("huggingface_hub")
+
+    class Api:
+        def model_info(self, repo, revision=None, files_metadata=False):
+            return types.SimpleNamespace(sha="c" * 40, siblings=[
+                types.SimpleNamespace(rfilename=n, size=s) for n, s in siblings])
+    hub.HfApi = Api
+    hub.hf_hub_download = lambda *a, **k: (_ for _ in ()).throw(OSError("offline"))
+    monkeypatch.setitem(sys.modules, "huggingface_hub", hub)
+    monkeypatch.setattr(facts_probe, "snapshot", lambda r, v: (None, None))
+    monkeypatch.setattr(facts_probe.metadata, "version", lambda name: "p1")
+    return facts_probe.gather("org/m", "main", [1])
+
+
+def test_an_engram_table_the_shards_index_is_counted_once(monkeypatch):
+    """Qwen4-35B-A3B's base indexes its table in its shards, and the hub lists the file:
+    read remotely, its bytes were the shards' sum -- table and all -- plus the table again,
+    144 GiB for some 106 (2026-12-11)."""
+    tensors = {"model.layers.0.mlp.weight": ((10,), "BF16", 1000),
+               "model.ngram_embedding.weight": ((50,), "BF16", 5000)}
+    got = _remote(monkeypatch, tensors, [("ngram_embedding.safetensors", 5000)])
+    assert (got["bytes"]["total"], got["bytes"]["engram"]) == (6000, 5000)
+    assert got["engram_once"] is True
+
+
+def test_an_engram_table_the_index_never_names_is_added_from_the_listing(monkeypatch):
+    """An EXL3 quant keeps its table in a file of its own, outside the index: its size is
+    the hub's listing's."""
+    tensors = {"model.layers.0.mlp.weight": ((10,), "BF16", 1000)}
+    got = _remote(monkeypatch, tensors, [("ngram_embedding.safetensors", 5000)])
+    assert (got["bytes"]["total"], got["bytes"]["engram"]) == (6000, 5000)
+
+
+async def test_facts_that_counted_an_indexed_engram_twice_are_read_again(store, probes):
+    await facts.gather(store, "org/m", "r", ("vllm",), plugin="p1")
+    stored = store.model_facts("org/m", "r")["facts"]
+    old = {k: v for k, v in stored.items() if k != "engram_once"}
+    store.put_model_facts("org/m", "r", {**old, "source": "hub",
+                                         "params": {"total": 1, "engram": 20}}, "p1")
+    await facts.gather(store, "org/m", "r", ("vllm",), plugin="p1")
+    assert len(probes) == 2

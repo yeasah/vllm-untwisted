@@ -76,3 +76,13 @@ async def test_the_table_is_served_with_its_parameters(tmp_path):
         assert (m["current"], m["bits"], m["card"]) == (24, 2.0, 10)
         assert (await c.get("/api/catalogue/practical", params={"derate": 1.5})).status_code == 422
     store.close()
+
+
+def test_a_model_s_size_is_its_shapes_count_where_the_headers_give_one():
+    """Qwen4-35B-A3B: 144 GiB of headers, 60 GiB of it unrecognized, read 55B by bytes; its
+    shapes count 35.9B with the engram apart -- its card says 35B."""
+    base = facts(weights=144.0, exl3=False)
+    base["config"]["quantization_config"] = None
+    base["params"] = {"total": 36_342_803_091, "vision": 446_571_248, "engram": 20_480_458_752,
+                      "experts": 33_017_561_088}
+    assert P.parameters(base, None, None) == pytest.approx(35.9e9, rel=0.01)
