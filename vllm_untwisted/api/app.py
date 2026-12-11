@@ -2144,7 +2144,9 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                     choose.Variant(c.key, c.quality, c.higher_is_better, c.band,
                                    weights_gib=(dense + experts - dense0 - experts0) / 2**30,
                                    dense_gib=(dense - dense0) / 2**30,
-                                   expert_ratio=experts / experts0 if experts0 else 1.0),
+                                   expert_ratio=experts / experts0 if experts0 else 1.0,
+                                   # The one measured first is fetched to be measured.
+                                   cached=c is first[0] or cached(c)),
                     cands, _choice_out(c)))
             out.append((slot, options, None))
         return out

@@ -405,6 +405,38 @@ do most of it), compared against the snapshots the cache holds; the stale-eval c
 `storage.broken` and the shared store's `unreferenced` count, already computed for the
 Storage page.
 
+## `cache-standing` -- What the appliance's own cache holds for nothing, and room kept
+
+Fitting is hungry for weights: confirming a predicted best and stepping down to a smaller
+quant each start one, and a few slots' fits leave most of a model's bitrates in the cache
+(on the user's, 2026-12-11: 65 catalogue-quant revisions, 997 GiB, that no configuration
+names, against 318 GiB that one does). Downloaded-first within every priority's band
+(`choose.best`) slows the growth; this bounds what is left. The outcome wanted: each
+revision's standing -- in use (a kept configuration names it, or it runs), a fit's leftover
+(fetched or tried by a fit, then not kept), or not the appliance's -- shown on the Storage
+page; leftovers removable at a button; and, opted into, a budget (a size, or disk kept
+free) that evicts leftovers least recently used first, after a grace period long enough
+not to churn a refit campaign.
+
+**Only for a cache the appliance has to itself.** On a cache shared with the host, a file
+the appliance fetched may since be used by something it cannot see, and calling it a
+leftover invites a bad decision; there the standing is not shown, and nothing is evicted.
+**Candidate approach:** a setting saying the cache is the appliance's alone -- the
+container's own volume -- off by default; the fit records which revisions each download
+was for, which the store already half knows from attempts.
+
+## `two-caches` -- Weights where they are best kept: shared with the host, or local
+
+Under WSL a bind-mounted cache is slow enough to make the expert cache's disk tier
+ruinous, while a volume inside the container is fast but not the host's. The outcome
+wanted: two caches, each revision in one -- dense models, and those whose weights stay in
+VRAM, on the shared bind mount where the host's own tools see them; MoEs that read
+experts from disk, on a local volume. Unblocks a container that is fast for disk-offloaded
+MoEs without duplicating every model the host already has. **Candidate approach:** the
+download decides by the configuration that wants it (disk tier in play or not), and an
+engine's `HF_HUB_CACHE` is the cache its revision lives in; Storage lists both, and moves
+a revision between them.
+
 ## `request-progress` -- Say what a long wait is waiting on
 
 A per-request progress event on the manager's stream -- engine start phase, prefill

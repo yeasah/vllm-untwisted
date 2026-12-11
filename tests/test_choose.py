@@ -358,3 +358,22 @@ def test_a_split_model_grows_by_its_ranks_share_and_its_measure_stands():
     assert C.seq_bytes(base, 327680) / C.GiB < 2.5
     one, _ = per_rank(lambda d: 100.0, None, 1)
     assert one("auto") == 100.0
+
+
+def test_a_quant_already_downloaded_wins_within_every_band():
+    """A better quant within quality's band of one already here is no gain worth fetching;
+    outside the band it is, and wins whatever it costs to fetch."""
+    here = C.Point("fp8", 65536, True, quant="q@4.00bpw", quality=0.0100, quality_band=0.0010,
+                   quality_higher=False, cached=True)
+    near = C.replace(here, quant="q@4.50bpw", quality=0.0095, cached=False)   # within 10%
+    far = C.replace(here, quant="q@6.00bpw", quality=0.0040, cached=False)    # well outside
+    assert C.best([near, here], ["quality"]).quant == "q@4.00bpw"
+    assert C.best([near, here, far], ["quality"]).quant == "q@6.00bpw"
+    # With nothing downloaded, the better as ever.
+    assert C.best([C.replace(here, cached=False), near], ["quality"]).quant == "q@4.50bpw"
+
+
+def test_a_variant_says_whether_it_is_downloaded_on_every_point():
+    v = C.Variant("q@4.50bpw", 0.0095, False, 0.001, cached=False)
+    [p] = C.tagged([C.Point("fp8", 65536, True)], v)
+    assert p.cached is False

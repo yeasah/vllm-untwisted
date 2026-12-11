@@ -75,6 +75,8 @@ class Point:
     quality: float | None = None
     quality_band: float = 0.0
     quality_higher: bool = True
+    #: With a quant chosen by a rule: whether it is downloaded.
+    cached: bool = True
 
     @property
     def key(self) -> tuple[str | None, str, int]:
@@ -185,6 +187,9 @@ class Variant:
     dense_gib: float = 0.0
     #: Its routed experts' size over the base's.
     expert_ratio: float = 1.0
+    #: Whether its weights are downloaded: within every priority's band, one that is wins
+    #: over one that would have to be fetched (`best`).
+    cached: bool = True
 
 
 def rebase(base: Base, v: Variant) -> Base | None:
@@ -218,7 +223,7 @@ def tagged(points: list[Point], v: Variant | None) -> list[Point]:
     if v is None:
         return points
     return [replace(p, quant=v.key, quality=v.quality, quality_band=v.band,
-                    quality_higher=v.higher_is_better) for p in points]
+                    quality_higher=v.higher_is_better, cached=v.cached) for p in points]
 
 
 def across(base: Base, variants: Sequence[Variant] | None, fn) -> list[Point]:
@@ -504,7 +509,11 @@ def best(points: Iterable[Point], prefer: Sequence[str]) -> Point | None:
     # What no priority settled: the better quant, the most precise KV, the preference
     # order, then the longest context if it is preferred and the floor if it is not.
     longer = "context" in prefer
-    return min(cand, key=lambda p: (p.quality is None, -_goodness(p) if p.quality is not None
+    # Downloaded first, among what the bands left: a better quant within a band of one
+    # already here is no gain worth fetching it for -- and slots each confirming their own
+    # by such margins filled a cache with quants nothing kept (2026-12-11).
+    return min(cand, key=lambda p: (p.quality is None, not p.cached,
+                                    -_goodness(p) if p.quality is not None
                                     else 0, -PRECISION[p.kv_cache_dtype],
                                     KV_DTYPES.index(p.kv_cache_dtype),
                                     -p.context if longer else p.context))
