@@ -430,7 +430,8 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                    refused_before: dict[str, str] | None = None,
                    learn_refusal: Callable[[str, str], None] | None = None,
                    occupied: Callable[[], Awaitable[str | None]] | None = None,
-                   prior: Prior | None = None
+                   prior: Prior | None = None,
+                   measured_before: Sequence[dict] = ()
                    ) -> SlotResult:
     """Fit an intent to one slot (`docs/design/intents.md`, "Bounds and priorities").
 
@@ -717,6 +718,35 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
             trimmed.detail = f"{detail}; kept {allowed} GiB allowed: with {less}, {worse}"
         _publish_attempt(publish, intent, slot, trimmed, of)
 
+    def recall(points: list[C.Point]) -> list[C.Point]:
+        """What the slot's last fit measured and found wanting, where it still is: a start
+        slower than the slowdown allowed now rules out its quant and KV type at that context
+        and above; one short of KV, every context whose need is past what it held. Not
+        predicted again -- nor downloaded and started -- to fail the same: Qwen3.8-Flash-Next
+        on single predicted 2.18bpw ~40% slower from 2.05bpw, fetched it, and measured 56%,
+        every refit (2026-12-11). Only failures: what held is measured again. Which of the
+        last fit's starts still apply -- same slot, software and sizing -- is the caller's
+        to say (`measured_before`)."""
+        for a in measured_before:
+            q, dtype, ctx = a.get("quant"), a.get("kv_cache_dtype"), a.get("context")
+            if not ctx:
+                continue
+            if a.get("outcome") == SLOW and a.get("slowdown") is not None \
+                    and a["slowdown"] > req.max_slowdown:
+                why = (f"measured ~{a['slowdown']:.0%} slower by the last fit, "
+                       f"{req.max_slowdown:.0%} allowed")
+                hit = lambda p, ctx=ctx: p.context >= ctx              # noqa: E731
+            elif a.get("outcome") == SHORT and (a.get("tokens") or a.get("could_hold")):
+                held = a.get("tokens") or a["could_hold"]
+                why = f"the last fit measured {held:,} tokens of KV here"
+                hit = lambda p, held=held: math.ceil(p.context * req.kv_reserve) > held  # noqa: E731
+            else:
+                continue
+            points = [replace(p, feasible=False, why=why)
+                      if (p.quant, p.kv_cache_dtype) == (q, dtype) and p.feasible
+                      and not p.measured and hit(p) else p for p in points]
+        return points
+
     async def offloading_base(points: list[C.Point]) -> tuple[list[C.Point], set[str]]:
         """A base measured resident predicts nothing of a quant that needs the rest of its
         experts off the card: "its weights leave no room". Where the priorities would choose
@@ -942,6 +972,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         offloaded: set[str] = set()
         if not survey and grid.experts is None:
             points, offloaded = await offloading_base(points)
+        points = recall(points)
         top = C.best(steady(points, anchor_was, req.max_slowdown), req.prefer)
         if top is not None and not top.measured:
             attempt.detail += (f"; the priorities choose "
@@ -993,6 +1024,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                 _publish_attempt(publish, intent, slot, chosen, of)
                 if blocked is not None:
                     break       # nothing more starts while the cards are held
+                points = recall(points)
                 top = C.best(steady(points, anchor_was, req.max_slowdown), req.prefer)
                 continue
             cest = await estimate(chosen) if chosen.outcome == FITS else None
@@ -1026,6 +1058,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                           and math.ceil(p.context * req.kv_reserve) > held else p
                           for p in points]
             started[top.key] = (chosen, cand.config.name, config, ccid, need)
+            points = recall(points)
             top = C.best(steady(points, anchor_was, req.max_slowdown), req.prefer)
             _publish_attempt(publish, intent, slot, chosen, of)
         result.points = [p.to_doc() for p in points]

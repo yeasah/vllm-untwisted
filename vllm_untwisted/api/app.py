@@ -1377,7 +1377,9 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                 accept = asyncio.Event()
                 app.state.fit_accept = (slot.name, accept)
                 refused_before, learn_refusal = await _refusals(intent.model_id, slot)
+                measured_before = await _measured_before(intent, slot)
                 result = await fit.fit_slot(
+                    measured_before=measured_before,
                     accept=accept, refused_before=refused_before, learn_refusal=learn_refusal,
                     occupied=lambda slot=slot: _occupied(slot),
                     prior=_decode_prior(intent.model_id, slot),
@@ -1404,6 +1406,11 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                                 slot=slot.name, outcome="surveyed", points=result.points)
                     continue
                 software = _software_of(result)
+                if not software:
+                    # Nothing kept, so no run to take it from: what is here, as the starts
+                    # ran on it -- what a refit's reuse of them is judged by.
+                    with contextlib.suppress(Exception):
+                        software = await fp.software(DEFAULT_LAUNCHER)
                 fit.keep(app.state.store, intent, result, software=software)
                 # Whether the intent will run what was found, or a configuration of its
                 # own that overrides its fits.
@@ -1438,6 +1445,40 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                 bus.publish("fit.done", intent=intent.id, name=intent.name, fitted=found,
                             cancelled=True)
         bus.publish("fit.done", intent=intent.id, name=intent.name, fitted=found)
+
+    async def _measured_before(intent, slot) -> list[dict]:
+        """The starts of the slot's last fit that still stand for a refit (`fit.recall`):
+        none unless it was measured on the slot's budget as it is, with the software there
+        is now, to the same sizing -- what is measured depends on all three -- context,
+        reserve and the slowdown allowed aside, which the fit judges each against."""
+        before = app.state.store.get_fit(intent.id, slot.id)
+        if before is None or intent.requirements is None:
+            return []
+        doc = before.doc
+        if (doc.get("slot") or {}).get("vram_gib") != slot.vram_gib:
+            return []
+        from vllm_untwisted.requirements import Requirements
+        try:
+            then = Requirements.from_doc(doc["requirements"]).sizing()
+        except (KeyError, TypeError, ValueError):
+            return []
+        now = intent.requirements.sizing()
+        for side in (then, now):
+            side["at_least"] = {k: v for k, v in side["at_least"].items()
+                                if k not in ("context", "kv_reserve")}
+        if then != now:
+            return []
+        try:
+            software = await fp.software(DEFAULT_LAUNCHER)
+        except Exception:
+            return []
+        keys = ("pkg.vllm", "pkg.vllm-exl3-plugin", "pkg.vllm-exl3-plugin.commit",
+                "pkg.exllamav3", "pkg.exllamav3.commit")
+        was = doc.get("software") or {}
+        if not was or any(was.get(k) != software.get(k) for k in keys):
+            return []
+        return [a for a in doc.get("attempts") or []
+                if a.get("n", 0) > 0 and a.get("run_id") and a.get("outcome") in (fit.SLOW, fit.SHORT)]
 
     def _decode_prior(model_id: str | None, slot) -> "fit.Prior | None":
         """A decode of this base model measured before (`fit.Prior`): on this slot, the

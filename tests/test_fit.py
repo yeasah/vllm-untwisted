@@ -2156,3 +2156,41 @@ async def test_a_refit_that_confirms_a_prediction_completes(trading):
     again = done(await run_fit(c, app, slot="card0"))
     assert any(a.get("choice") for a in again.values())
     assert store.get("Coder @ card0") is not None
+
+
+async def test_a_refit_does_not_start_again_what_the_last_fit_measured_too_slow(trading, monkeypatch):
+    """Qwen3.8-Flash-Next on single: 2.18bpw predicted ~40% slower, fetched, measured 56%,
+    every refit. What the last fit measured wanting, on this slot, software and sizing,
+    is not started again -- and with the software changed, it is."""
+    from vllm_untwisted import fingerprint
+    c, store, app = trading
+    slowdown_allowed(store, 0.15)
+    version = {"pkg.vllm": "0.35"}
+
+    async def probe(*a, **k):
+        return dict(version)
+    monkeypatch.setattr(fingerprint, "software", probe)
+    intent = store.get_intent("Coder")
+    card0 = next(s for s in app.state.manager.slots() if s.name == "card0")
+    store.put_fit(intent.id, card0.id, None, fit.TIER, {
+        "requirements": intent.requirements.to_doc(), "software": {"pkg.vllm": "0.35"},
+        "slot": {"name": "card0", "gpus": [0], "vram_gib": card0.vram_gib},
+        "attempts": [{"n": 2, "run_id": "r", "quant": None, "kv_cache_dtype": "turboquant_4bit_nc",
+                      "context": intent.requirements.context, "outcome": fit.SLOW,
+                      "slowdown": 0.30}]})
+    events = await run_fit(c, app, slot="card0")
+    started = {e.data["kv_cache_dtype"] for e in events if e.type == "fit.attempt"
+               and e.data["outcome"] == "starting"}
+    assert "turboquant_4bit_nc" not in started
+    points = [e.data["points"] for e in events if e.type == "fit.points"][-1]
+    assert any("measured ~30% slower by the last fit" in (p["why"] or "") for p in points)
+    # Another vLLM: what was measured on the last says nothing of this one.
+    store.put_fit(intent.id, card0.id, None, fit.TIER, {
+        "requirements": intent.requirements.to_doc(), "software": {"pkg.vllm": "0.34"},
+        "slot": {"name": "card0", "gpus": [0], "vram_gib": card0.vram_gib},
+        "attempts": [{"n": 2, "run_id": "r", "quant": None, "kv_cache_dtype": "turboquant_4bit_nc",
+                      "context": intent.requirements.context, "outcome": fit.SLOW,
+                      "slowdown": 0.30}]})
+    events = await run_fit(c, app, slot="card0")
+    assert "turboquant_4bit_nc" in {e.data["kv_cache_dtype"] for e in events
+                                    if e.type == "fit.attempt" and e.data["outcome"] == "starting"}
