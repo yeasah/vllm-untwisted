@@ -86,3 +86,19 @@ def test_a_model_s_size_is_its_shapes_count_where_the_headers_give_one():
     base["params"] = {"total": 36_342_803_091, "vision": 446_571_248, "engram": 20_480_458_752,
                       "experts": 33_017_561_088}
     assert P.parameters(base, None, None) == pytest.approx(35.9e9, rel=0.01)
+
+
+def test_kv_no_smaller_than_asked_and_none_its_engines_refused():
+    """Qwen4-35B-A3B and Qwen3.8-Flash-Next take bf16 or fp8 KV only, in vLLM as it is:
+    priced at turboquant they look smaller than they are."""
+    f = facts(weights=12.0)
+    quants = [("4.0bpw", f)]
+    smallest = P.work_out("m", 16, quants, None, None, LINK, P.Params())
+    fp8 = P.work_out("m", 16, quants, None, None, LINK, P.Params(min_kv="fp8"))
+    refused = P.work_out("m", 16, quants, None, None, LINK, P.Params(),
+                         refused={"turboquant_4bit_nc", "nvfp4"})
+    assert (smallest.kv, fp8.kv, refused.kv) == ("turboquant_4bit_nc", "fp8", "fp8")
+    assert smallest.needs_gib < fp8.needs_gib == refused.needs_gib
+    none = P.work_out("m", 16, quants, None, None, LINK, P.Params(min_kv="auto"),
+                      refused={"auto"})
+    assert none.basis == "every KV type allowed was refused"

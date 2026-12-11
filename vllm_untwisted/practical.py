@@ -30,8 +30,8 @@ GiB = 2**30
 RUNGS = (4, 6, 8, 10, 12, 16, 20, 24, 32, 48, 64, 80, 96, 128)
 #: What a card of N GB leaves an engine, about: the driver and the desktop take the rest.
 CARD_KEEPS_GIB = 0.5
-#: KV types, smallest first: the smallest a model's facts price is taken.
-SMALLEST_KV = ("turboquant_4bit_nc", "nvfp4", "fp8")
+#: KV types, smallest first: the smallest allowed is taken.
+KV_ORDER = ("turboquant_4bit_nc", "nvfp4", "fp8", "auto")
 #: Host rows the expert cache keeps spare, a rank, at most (`fit.EXPERT_SPARE_GIB`).
 SPARE_GIB = 0.6
 
@@ -47,6 +47,10 @@ class Params:
     #: With experts offloaded, the most decode may be slower than resident.
     max_slowdown: float = 0.30
     context: int = 32768
+    #: The smallest KV type allowed, and those larger. Qwen4-35B-A3B and Qwen3.8-Flash-Next
+    #: take bf16 or fp8 only in vLLM as it is -- knowledge the system has not got in general
+    #: (the user, 2026-12-11); learned refusals are left out besides (`work_out`).
+    min_kv: str = "turboquant_4bit_nc"
     #: A share taken off the link's measured rate: misses cost more by as much.
     derate: float = 0.0
     #: Resident time where no fit measured one, ms; and what an expert cache's start holds
@@ -67,6 +71,8 @@ class Row:
     resident_gib: float | None = None
     needs_gib: float | None = None
     card: int | None = None
+    #: The KV type it is priced at: the smallest allowed and not refused.
+    kv: str | None = None
     basis: str = ""
 
     def to_doc(self) -> dict:
@@ -111,10 +117,16 @@ def parameters(base: dict | None, exl3: dict | None, bits: float | None) -> floa
 
 def work_out(name: str, current: int | None, quants: list[tuple[str, dict]],
              base: dict | None, measured: tuple[float, float] | None, link: D.Link | None,
-             p: Params) -> Row:
+             p: Params, refused: set[str] = frozenset()) -> Row:
     """One model's row. `quants` are (revision, facts) of its EXL3 quants; `measured` a
-    resident time and hit calibration from a fit on one card."""
+    resident time and hit calibration from a fit on one card; `refused` KV types its
+    engines refused (`fit.refusals`)."""
     row = Row(name, current)
+    kvs = [d for d in KV_ORDER[KV_ORDER.index(p.min_kv):] if d not in refused]
+    if not kvs:
+        row.basis = "every KV type allowed was refused"
+        return row
+    row.kv = kvs[0]
     rated = [(rev, f, bits_of(rev)) for rev, f in quants if bits_of(rev)]
     if not rated and base is not None:
         # No quant's headers read: the model's own, at the rate they are stored at.
@@ -138,7 +150,7 @@ def work_out(name: str, current: int | None, quants: list[tuple[str, dict]],
     # The embedding in host RAM, as the plugin keeps an EXL3 checkpoint's (`render`).
     weights = F.weight_bytes(f, vision=False, embedding=False) * scale / GiB
     experts = f["bytes"].get("experts", 0) * scale / GiB
-    kv = min(F.kv_bytes(f, p.context, d) for d in SMALLEST_KV) / GiB
+    kv = F.kv_bytes(f, p.context, row.kv) / GiB
     resident = weights + kv + render.OVERHEAD_PER_GPU / GiB
     row.resident_gib = round(resident, 1)
     row.needs_gib, row.basis = row.resident_gib, "resident"
@@ -193,8 +205,9 @@ def table(store, p: Params) -> list[Row]:
                  if not e.withdrawn}
         quants = [(rev, f) for (repo, rev), f in facts.items() if repo in repos and F.exl3(f)]
         base = facts.get((model.name, "main"))
+        known = (store.observation(f"refused:{model.id}") or {}).get("kv", {})
         rows.append(work_out(model.name, model.doc.get("min_vram"), quants, base,
-                             measured.get(model.id), link, p))
+                             measured.get(model.id), link, p, set(known)))
     return rows
 
 

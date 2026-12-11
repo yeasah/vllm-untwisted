@@ -901,14 +901,17 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
     @api.get("/catalogue/practical")
     def catalogue_practical(bits_small: float = 4.0, bits: float = 3.0, bits_large: float = 2.0,
                             max_slowdown: float = 0.30, context: int = 32768,
-                            derate: float = 0.0) -> dict:
+                            derate: float = 0.0, min_kv: str = "turboquant_4bit_nc") -> dict:
         """The smallest card each catalogue model is practical on, worked out from what the
         box knows (`practical.py`) -- beside the catalogue's own `min_vram`, to judge it by."""
         if not 0 <= derate < 1 or not 0 < max_slowdown < 1 or context < 1:
             raise HTTPException(422, "derate is a share from 0 to under 1, the slowdown cap "
                                 "a share over 0 and under 1, the context a number of tokens")
+        if min_kv not in practical.KV_ORDER:
+            raise HTTPException(422, f"min_kv is one of {', '.join(practical.KV_ORDER)}")
         params = practical.Params(bits_small=bits_small, bits=bits, bits_large=bits_large,
-                                  max_slowdown=max_slowdown, context=context, derate=derate)
+                                  max_slowdown=max_slowdown, context=context, derate=derate,
+                                  min_kv=min_kv)
         return {"params": dataclasses.asdict(params),
                 "models": [r.to_doc() for r in practical.table(app.state.store, params)]}
 

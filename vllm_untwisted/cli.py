@@ -270,27 +270,34 @@ async def cmd_catalogue(client: httpx.AsyncClient, args) -> int:
     return 0
 
 
+#: KV types in a column's width.
+KV_SHORT = {"turboquant_4bit_nc": "tq4", "nvfp4": "nvfp4", "fp8": "fp8", "auto": "16-bit"}
+
+
 async def cmd_practical(client: httpx.AsyncClient, args) -> int:
     """The smallest card each catalogue model is practical on, worked out (`practical.py`),
     beside what the catalogue says: a draft to judge the catalogue's `min_vram` by."""
     r = await client.get("/api/catalogue/practical", params={
         "bits_small": args.bits_small, "bits": args.bits, "bits_large": args.bits_large,
-        "max_slowdown": args.max_slowdown, "context": args.context, "derate": args.derate})
+        "max_slowdown": args.max_slowdown, "context": args.context, "derate": args.derate,
+        "min_kv": args.min_kv})
     if r.status_code >= 400:
         return _fail(r)
     doc = r.json()
     p = doc["params"]
-    print(f"text only, {p['context'] // 1024}K context, the smallest KV; {p['bits_small']:g} bpw "
+    print(f"text only, {p['context'] // 1024}K context, KV no smaller than {p['min_kv']}; "
+          f"{p['bits_small']:g} bpw "
           f"under {p['small_b'] / 1e9:g}B parameters, {p['bits']:g} between, {p['bits_large']:g} "
           f"from {p['large_b'] / 1e9:g}B; experts offloaded at most {p['max_slowdown']:.0%} "
           f"slower" + (f"; the link derated {p['derate']:.0%}" if p["derate"] else ""))
-    print(f"{'model':32} {'now':>4} {'card':>4} {'needs':>6}  {'size':12} {'from':22} basis")
+    print(f"{'model':32} {'now':>4} {'card':>4} {'needs':>6}  {'size':12} {'kv':6} {'from':22} basis")
     for m in doc["models"]:
         size = f"{m['size']} {m['params_b']:g}B" if m["size"] else ""
         need = f"{m['needs_gib']:.1f}" if m["needs_gib"] is not None else "--"
         flag = " <<" if m["card"] and m["current"] and m["card"] != m["current"] else ""
         print(f"{m['model']:32} {m['current'] or '--':>4} {m['card'] or '--':>4} {need:>6}  "
-              f"{size:12} {(m['revision'] or '')[:22]:22} {m['basis']}{flag}")
+              f"{size:12} {KV_SHORT.get(m['kv'], m['kv'] or ''):6} {(m['revision'] or '')[:22]:22} "
+              f"{m['basis']}{flag}")
     return 0
 
 
@@ -1099,6 +1106,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-slowdown", type=float, default=0.30,
                    help="experts offloaded: the most decode may be slower than resident (0.30)")
     p.add_argument("--context", type=int, default=32768, help="tokens of context (32768)")
+    p.add_argument("--min-kv", default="turboquant_4bit_nc",
+                   choices=("turboquant_4bit_nc", "nvfp4", "fp8", "auto"),
+                   help="the smallest KV type allowed (turboquant_4bit_nc); KV types a model's "
+                        "engines refused are left out besides")
     p.add_argument("--derate", type=float, default=0.0,
                    help="a share off the measured link rate, for slower buses (0)")
     p.set_defaults(func=cmd_practical)
