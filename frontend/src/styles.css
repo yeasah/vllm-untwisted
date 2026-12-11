@@ -164,7 +164,8 @@ section.pane[hidden] { display: none; }
 .modecolumn { min-width: 0; }
 .badges.cardtags { margin: 2px 0 8px; }
 .modeldetail.sticky { position: sticky; top: 56px; align-self: start; max-height: calc(100vh - 128px); overflow: auto; }
-.browse { margin-top: 14px; }
+.browse { margin-top: 4px; }
+.sourcetabs { margin: 0 0 6px; gap: 6px; }
 .browse h3 { margin: 0 0 4px; }
 .browsecontrols label.check { display: inline-flex; gap: 6px; align-items: center; }
 .chips { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0 8px; }
@@ -273,8 +274,15 @@ table.keys tr.off td { opacity: 0.5; }
   pointer-events: none; -webkit-appearance: none; appearance: none; }
 .rungtrack input[type="range"]::-webkit-slider-thumb { pointer-events: auto; }
 .rungtrack input[type="range"]::-moz-range-thumb { pointer-events: auto; }
-.rungtrack input[type="range"]:first-child::-webkit-slider-runnable-track { background: var(--line); height: 4px; border-radius: 2px; }
-.rungtrack input[type="range"]:first-child::-moz-range-track { background: var(--line); height: 4px; border-radius: 2px; }
+/* The track drawn once, under both inputs, and the span between the handles over it: an
+   input's own track would cover the span. Ends at the handles' centres, 8px in. */
+.rungtrack::before { content: ""; position: absolute; left: 8px; right: 8px; top: 50%; height: 4px;
+  margin-top: -2px; background: var(--line); border-radius: 2px; }
+.rungtrack .rungfill { position: absolute; top: 50%; height: 4px; margin-top: -2px; border-radius: 2px;
+  background: var(--accent); pointer-events: none; }
+.rungtrack input[type="range"]::-webkit-slider-runnable-track { background: transparent; }
+.rungtrack input[type="range"]::-moz-range-track { background: transparent; }
+.rungtrack input[type="range"]::-moz-range-progress { background: transparent; }
 .rungticks { display: flex; justify-content: space-between; color: var(--muted); }
 .rungticks .on { font-weight: 600; }
 .modellist li.rung { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted);
@@ -286,3 +294,10 @@ table.keys tr.off td { opacity: 0.5; }
 .card.startone { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 16px; }
 .card.startone select { min-width: 0; }
 .card.startone .primary { margin-left: auto; }
+.qchartplot { position: relative; max-width: 720px; }
+.qchartplot .unzoom { position: absolute; z-index: 1; background: var(--accent); border-color: var(--accent);
+  color: #fff; font-weight: 600; font-size: 12px; padding: 2px 10px; }
+.qchartplot .unzoom:hover { filter: brightness(1.1); }
+/* A section within a pane: under the pane's own heading, not over it. */
+.pane h3.section { font-size: 14px; margin: 14px 0 4px; }
+.pane h2 + h3.section { margin-top: 4px; }

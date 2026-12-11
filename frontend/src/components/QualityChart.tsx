@@ -117,8 +117,13 @@ export function QualityChart({ members, metric, use, family, allowed, limits, on
         ))}
         {shown.some((m) => !mine(m)) && <span className="key"><i className="other" />other families and references</span>}
         <span className="quiet">filled: allowed · hollow: outside the limits · drag to zoom</span>
-        {zoom && <button className="add" onClick={() => setZoom(null)}>reset zoom</button>}
       </div>
+      <div className="qchartplot">
+      {/* In the plot's own corner, in the accent: zoomed is a state to see, and to leave. */}
+      {zoom && (
+        <button className="unzoom" style={{ top: `${(100 * (T + 6)) / H}%`, right: `${(100 * (R + 6)) / W}%` }}
+                onClick={() => setZoom(null)}>reset zoom</button>
+      )}
       <svg ref={svgRef} className="qchart" viewBox={`0 0 ${W} ${H}`} role="img"
            aria-label={`${METRIC_LABELS[metric]} against size`}>
         <defs><clipPath id="plot"><rect x={L} y={T} width={W - L - R} height={H - T - B} /></clipPath></defs>
@@ -184,6 +189,7 @@ export function QualityChart({ members, metric, use, family, allowed, limits, on
                 width={Math.abs(drag.x2 - drag.x)} height={Math.abs(drag.y2 - drag.y)} />
         )}
       </svg>
+      </div>
     </div>
   );
 }

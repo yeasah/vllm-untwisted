@@ -620,7 +620,7 @@ export function Guide({ edit = false }: { edit?: boolean }) {
     { id: "concurrency", title: "Concurrency" },
     { id: "performance", title: "Performance" },
     { id: "advanced", title: "Advanced" },
-    { id: "explore", title: "Explore" },
+    { id: "explore", title: "Priorities" },
   ];
   const at = Math.max(PANES.findIndex((p) => p.id === draft.pane), 0);
   const go = (id: string) => update({ pane: id });
@@ -945,13 +945,13 @@ export function Guide({ edit = false }: { edit?: boolean }) {
       </>)}
 
       {pane("explore", <>
-        <h2>Explore</h2>
-        <p className="quiet">
-          What all of the above can be in a slot. One engine start, measured, and every other setting
-          predicted from it, so you can see whether it is achievable, what it would get, and,
-          if it is not, what it would have to give up and where. A fit does the same with more starts,
-          and keeps what holds.
-        </p>
+        <h2>Priorities</h2>
+        {/* The intent's own, and kept with it: settled here with or without a survey, which
+            only shows what each order would choose. */}
+        <h3 className="section">What matters most</h3>
+        <Priorities prefer={bounds.prefer}
+                    offered={PRIORITIES.filter((p) => p !== "quality" || quantMode !== "exact")}
+                    onChange={(prefer) => set((b) => { b.prefer = prefer; return b; })} />
         {!draft.editing && (
           <p className="quiet">
             Sure it will work in a slot?{" "}
@@ -962,12 +962,13 @@ export function Guide({ edit = false }: { edit?: boolean }) {
             {!handle && <span> (give it a handle below first)</span>}
           </p>
         )}
-        {/* The intent's own, and kept with it: settled here with or without a survey, which
-            only shows what each order would choose. */}
-        <h3>What matters most</h3>
-        <Priorities prefer={bounds.prefer}
-                    offered={PRIORITIES.filter((p) => p !== "quality" || quantMode !== "exact")}
-                    onChange={(prefer) => set((b) => { b.prefer = prefer; return b; })} />
+        <h3 className="section">Explore</h3>
+        <p className="quiet">
+          What all of the above can be in a slot. One engine start, measured, and every other setting
+          predicted from it, so you can see whether it is achievable, what it would get, and,
+          if it is not, what it would have to give up and where. A fit does the same with more starts,
+          and keeps what holds.
+        </p>
         <div className="row">
           <label>Slot
             <select value={slot} onChange={(e) => update({ slot: e.target.value })}>
@@ -1148,6 +1149,10 @@ function RungRange({ rungs, range, onChange }: {
   return (
     <div className="rungrange" aria-label="practical card range">
       <div className="rungtrack">
+        {/* The span chosen, centre of one handle to the other's (16px handles). */}
+        <div className="rungfill" style={{
+          left: `calc(8px + (100% - 16px) * ${rungs.length > 1 ? lo / (rungs.length - 1) : 0})`,
+          width: `calc((100% - 16px) * ${rungs.length > 1 ? (hi - lo) / (rungs.length - 1) : 0})` }} />
         <input type="range" min={0} max={rungs.length - 1} step={1} value={lo} aria-label="smallest card"
                onChange={(e) => onChange([Math.min(Number(e.target.value), hi), hi])} />
         <input type="range" min={0} max={rungs.length - 1} step={1} value={hi} aria-label="largest card"

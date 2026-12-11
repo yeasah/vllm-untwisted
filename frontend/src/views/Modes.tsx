@@ -58,6 +58,9 @@ export function Modes({ modes, entries, loras, hub, chosen, onChange, family, mo
 }) {
   const [focus, setFocus] = useState<string | null>(null);
   const browsed = hub?.loras ?? [];
+  // One list at a time: the modes, or the hub's -- each a pane's height, and two in one
+  // scrolling pane scrolled every way at once (as the user found it, 2026-12-11).
+  const [source, setSource] = useState<"modes" | "hub" | null>(null);
   // The catalogue's own first; a mode made from the hub is listed with them once chosen.
   const listed = modes.filter((m) => m.origin !== "hub" || chosen.includes(m.id));
   if (!listed.length && !browsed.length) return null;
@@ -88,6 +91,7 @@ export function Modes({ modes, entries, loras, hub, chosen, onChange, family, mo
     : listed.find((m) => m.id === focus) ?? listed.find((m) => chosen.includes(m.id)) ?? listed[0];
   // Browsed LoRAs chosen but not yet modes here, shown with the chosen ones above the list.
   const picked = browsed.filter((l) => isChosen(l) && !listed.some((m) => m.id === l.mode));
+  const tab = source ?? (listed.length || picked.length || !hub ? "modes" : "hub");
 
   const parts = (m: CatalogueEntry) => [
     m.lora ? `LoRA${lora(m)?.rank != null ? ` r${lora(m)!.rank}` : ""}` : null,
@@ -105,7 +109,18 @@ export function Modes({ modes, entries, loras, hub, chosen, onChange, family, mo
       </p>
       <div className="modelpane">
         <div className="modecolumn">
-        <ul className="modellist">
+        {hub && (
+          <div className="tabs row sourcetabs">
+            <button className={tab === "modes" ? "on" : ""} onClick={() => setSource("modes")}>
+              Modes ({listed.length + picked.length})</button>
+            <button className={tab === "hub" ? "on" : ""} onClick={() => setSource("hub")}>
+              From the hub ({browsed.length})</button>
+          </div>
+        )}
+        {tab === "modes" && !listed.length && !picked.length && (
+          <p className="quiet">None yet: choose from the hub's.</p>
+        )}
+        {tab === "modes" && <ul className="modellist">
           {listed.map((m) => {
             const why = refused(m);
             return (
@@ -132,9 +147,9 @@ export function Modes({ modes, entries, loras, hub, chosen, onChange, family, mo
                        onFocus={() => setFocus(HUB + l.repo)} onCheck={(v) => toggleHub(l, v)} />
             </li>
           ))}
-        </ul>
-        {hub && <Browse hub={hub} focus={focus} setFocus={setFocus} isChosen={isChosen}
-                        toggle={toggleHub} why={hubWhy} />}
+        </ul>}
+        {hub && tab === "hub" && <Browse hub={hub} focus={focus} setFocus={setFocus} isChosen={isChosen}
+                                         toggle={toggleHub} why={hubWhy} />}
         </div>
         <div className="modeldetail sticky">
           {focusHub ? <HubDetail l={focusHub} why={hubWhy(focusHub)} />
@@ -250,7 +265,6 @@ function Browse({ hub, focus, setFocus, isChosen, toggle, why }: {
   }
   return (
     <div className="browse">
-      <h3>From the hub</h3>
       <p className="quiet">
         Every adapter published for this model, as a scan of the hub found them -- {hub.loras.length} of
         them, unreviewed. Choosing one makes it a mode when the intent is kept.

@@ -367,7 +367,7 @@ describe("guide, modes", () => {
     expect(made.requirements.at_least.loras).toBe(2);
   });
 
-  it("browses the hub index's LoRAs below the catalogue's, and names a chosen one to make it", async () => {
+  it("browses the hub index's LoRAs beside the catalogue's, and names a chosen one to make it", async () => {
     const { surveyed_, created } = withModes();
     const lora = { downloads: 10, likes: 1, trending: 0, created: 20700, modified: 20710, path: "adapter_config.json",
                    rank: 16, template: null, routed_experts: false, embed: false, mode: null, refused: {} };
@@ -378,7 +378,8 @@ describe("guide, modes", () => {
       { ...lora, repo: "org/M-Chosen", name: "Chosen", category: "work", mode: "mode_chosen" },
     ] });
     await opened();
-    expect(await screen.findByText("From the hub")).toBeTruthy();
+    // One list at a time: the hub's behind a tab of its own.
+    fireEvent.click(await screen.findByText("From the hub (3)"));
     // What cannot be served here is left out unless asked for, and then cannot be chosen.
     expect(screen.queryByText("Head", { selector: ".modeitem b" })).toBeNull();
     fireEvent.click(screen.getByText("only what can be served here"));
@@ -430,7 +431,7 @@ describe("guide, as panes", () => {
     expect(screen.queryByText(/· Modes$/)).toBeNull();            // this model has none
     fireEvent.click(screen.getAllByText("Use →")[0]);
     expect(shown()).toBe("use");
-    fireEvent.click(screen.getByText(/· Explore$/));
+    fireEvent.click(screen.getByText(/· Priorities$/));
     expect(shown()).toBe("explore");
     fireEvent.click(screen.getAllByText("← Advanced").find((b) => !b.closest("[hidden]"))!);
     expect(shown()).toBe("advanced");
@@ -667,7 +668,7 @@ describe("guide, waiting rather than guessing", () => {
     const { created } = setup();
     render(<Guide />);
     await chooseModel();
-    fireEvent.click(screen.getByText(/· Explore$/));
+    fireEvent.click(screen.getByText(/· Priorities$/));
     const handle = screen.getByPlaceholderText("e.g. coder");
     expect(handle.closest(".inert")).toBeNull();
     expect(screen.getByText("Org/M", { selector: ".keeping b" })).toBeTruthy();   // what is being named
@@ -688,7 +689,7 @@ describe("guide, waiting rather than guessing", () => {
     await waitFor(() => expect([...quant.options].some((o) => o.value === "EXL3")).toBe(true));
     fireEvent.change(quant, { target: { value: "EXL3" } });
     expect(await screen.findByText(/18.7 GiB of weights/)).toBeTruthy();
-    fireEvent.click(screen.getByText(/· Explore$/));
+    fireEvent.click(screen.getByText(/· Priorities$/));
     fireEvent.click(await screen.findByText("Survey this slot"));
     expect(await screen.findByText("cancel")).toBeTruthy();
     expect(screen.getByText("starting…")).toBeTruthy();
@@ -715,7 +716,7 @@ describe("guide, without a survey", () => {
     const { created } = setup();
     render(<Guide />);
     await chooseModel();
-    fireEvent.click(screen.getByText(/· Explore$/));
+    fireEvent.click(screen.getByText(/· Priorities$/));
     const ups = screen.getAllByTitle("higher").filter((b) => !(b as HTMLButtonElement).disabled);
     expect(ups[0].closest(".inert")).toBeNull();
     fireEvent.click(ups[ups.length - 1]);                       // the last priority up one
@@ -735,7 +736,7 @@ describe("guide, a degraded band", () => {
     fireEvent.click(screen.getByText(/· Advanced$/));
     const band = (await screen.findByText(/Run degraded if a slot shrinks/)).closest("label")!.querySelector("input")!;
     fireEvent.change(band, { target: { value: "15" } });
-    fireEvent.click(screen.getByText(/· Explore$/));
+    fireEvent.click(screen.getByText(/· Priorities$/));
     fireEvent.change(screen.getByPlaceholderText("e.g. coder"), { target: { value: "coder" } });
     fireEvent.click(screen.getByText("Create it"));
     await waitFor(() => expect(created.length).toBe(1));
