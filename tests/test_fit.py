@@ -1777,3 +1777,11 @@ async def test_when_nothing_allowed_can_be_downloaded_the_slot_is_not_a_finding(
     [slot] = [e.data for e in events if e.type == "fit.slot"]
     assert slot["outcome"] == "interrupted" and "No space left" in slot["detail"]
     assert not store.fits(store.get_intent("Coder").id)
+
+
+def test_a_percentage_is_shown_to_the_places_that_tell_it_from_its_bound():
+    # Qwen4 on half: 40.21% slower, 40% allowed -- "40%, 40% allowed" read as no reason.
+    assert fit.pct(0.4021, 0.40) == "40.2%"
+    assert fit.pct(0.4002, 0.40) == "40.02%"
+    assert fit.pct(0.5639, 0.40) == "56%"
+    assert fit.pct(0.40, 0.40) == "40%"
