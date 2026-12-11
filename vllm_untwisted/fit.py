@@ -1014,6 +1014,17 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                                         floor=req.context, max_context=max_context,
                                         prefer_context="context" in req.prefer) + \
                     [p for p in points if p.quant in offloaded]
+            elif held and chosen.outcome != FITS:
+                # Predicted from an expert cache's start, whose KV trades with its slots, the
+                # predictions are not rescaled -- but what vLLM said this quant and KV type
+                # hold caps them: the next start is within it, not a step down that is short
+                # too, spending the confirms (4.0bpw predicted from an offloading 6.0bpw).
+                cap = f"{held:,} tokens of KV held at {top.context:,}"
+                points = [replace(p, feasible=False, why=cap)
+                          if (p.quant, p.kv_cache_dtype) == (top.quant, top.kv_cache_dtype)
+                          and p.feasible and not p.measured
+                          and math.ceil(p.context * req.kv_reserve) > held else p
+                          for p in points]
             started[top.key] = (chosen, cand.config.name, config, ccid, need)
             top = C.best(points, req.prefer)
             _publish_attempt(publish, intent, slot, chosen, of)
@@ -1073,6 +1084,34 @@ def refusals(attempts: list[Attempt]) -> dict[str, str]:
             out.setdefault(a.kv_cache_dtype, f"{a.kv_cache_dtype} KV did not start on "
                                               f"{a.quant or 'this model'}: {a.detail[:200]}")
     return out
+
+
+def evidence_of(result: SlotResult) -> str | None:
+    """The quant a slot's fit rests on, with a quant chosen by a rule: the one kept, or --
+    nothing holding -- the last measured, the smallest the walk reached. What a refit
+    with nothing changed measures first, so it downloads nothing: Laguna on dual measured
+    3.00bpw first, kept 3.5bpw, and with 3.00bpw pruned as unused, fetched it again for the
+    refit; on half, nothing fits at 2.0bpw, which nothing else uses (2026-12-11)."""
+    if result.quant:
+        return f"{result.quant['quant']}@{result.quant['revision']}"
+    measured = [a for a in result.attempts if a.n > 0 and a.quant and a.run_id
+                and a.outcome != HINDERED]
+    return measured[-1].quant if measured else None
+
+
+def evidence_in(doc: dict | None) -> str | None:
+    """`evidence_of`, as a fit recorded it -- or, recorded before it was, as its kept quant
+    or last measured start say."""
+    if doc is None:
+        return None
+    if "evidence" in doc:
+        return doc["evidence"]
+    q = (doc.get("kept") or {}).get("quant") or {}
+    if q.get("quant"):
+        return f"{q['quant']}@{q['revision']}"
+    measured = [a for a in doc.get("attempts") or [] if a.get("n", 0) > 0 and a.get("quant")
+                and a.get("run_id") and a.get("outcome") != HINDERED]
+    return measured[-1]["quant"] if measured else None
 
 
 def anchor_of(doc: dict | None) -> dict | None:
@@ -1466,6 +1505,9 @@ def keep(store: Store, intent: Intent, result: SlotResult, *,
         **({"hindered": result.hindered} if result.hindered else {}),
         "downloaded": result.downloaded,
         "seconds": result.seconds,
+        # The quant what was found rests on: a refit measures it first, and the Storage
+        # page keeps it as this fit's evidence (`evidence_of`).
+        "evidence": evidence_of(result),
     })
 
 

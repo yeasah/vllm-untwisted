@@ -427,9 +427,14 @@ checked by refitting by hand. The suite (`regress.py`, `untwisted regress`, the 
 "regression suite") does it instead: a chosen set of intents and slots, refitted through the
 ordinary queue, each new fit judged against the one it replaced.
 
-**The bar** is that a refit with nothing changed downloads nothing (the user's, 2026-12-11):
-a fit records what it downloaded, and a download for a refit whose bounds are as they were is
-a regression. Also regressions, with the bounds unchanged: another quant or KV type than
+**The bar** is that a refit with nothing changed downloads nothing (the user's, 2026-12-11)
+-- nothing changed including the cache: what the Storage page lists as used was kept. A fit
+records what it downloaded, and a download for a refit whose bounds are as they were is a
+regression. To make the bar reachable, a fit records the quant it rests on (`evidence_of`):
+the one it kept, or where nothing fits, the last it measured -- which no configuration names,
+and which a refit has to measure again to find the same. A refit measures it first, and the
+Storage page lists it as used, so it is not pruned as litter (Laguna on half: nothing fits,
+found at 2.0bpw, which nothing else uses). Also regressions, with the bounds unchanged: another quant or KV type than
 before, context lost, nothing fitting where something did, a fit hindered or stale straight
 after fitting, a slot not fitted again at all. Worth a look but not regressions: more starts,
 a longer fit, the anchor moving, a confirming start measured far from its prediction (each

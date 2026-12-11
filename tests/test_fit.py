@@ -2032,3 +2032,46 @@ async def test_deleting_an_intent_takes_the_configuration_it_was_linked_to_unles
     store.add_intent("Borrower", "borrower", found)
     assert (await c.delete("/api/intents/Borrower")).status_code == 204
     assert store.get(found) is not None
+
+
+async def test_a_refit_measures_first_what_the_last_fit_rests_on(choosing):
+    """Laguna on dual: measured 3.00bpw first, kept 3.5bpw; refitted, it measured 3.00bpw
+    first again -- pruned as unused, so fetched again. What the last fit rests on is
+    measured first instead: here 4.0bpw, where 6.0bpw would otherwise be."""
+    c, store, app = choosing
+    by_bits(store, context=160_000, prefer=("quality", "kv_precision"))
+    intent = store.get_intent("Coder")
+    card0 = next(s for s in app.state.manager.slots() if s.name == "card0")
+    store.put_fit(intent.id, card0.id, None, fit.TIER, {"evidence": "EXL3@4.0bpw"})
+    events = await run_fit(c, app, slot="card0")
+    said = [e.data["detail"] for e in events if e.type == "fit.planning"]
+    assert any("measuring EXL3@4.0bpw first: what the last fit of card0 rests on" in s
+               for s in said), said
+    first = next(e.data for e in events if e.type == "fit.attempt")
+    assert first["quant"] == "EXL3@4.0bpw"
+    # And what it rests on now is recorded.
+    [kept] = store.fits(intent.id)
+    assert kept.doc["evidence"] == f"EXL3@{store.get(kept.config_id).config.option('revision')}"
+
+
+def test_what_a_fit_rests_on_is_its_kept_quant_or_its_last_measured():
+    assert fit.evidence_in({"kept": {"quant": {"quant": "EXL3", "revision": "3.5bpw"}}}) == \
+        "EXL3@3.5bpw"
+    nothing = {"kept": None, "attempts": [
+        {"n": 1, "quant": "EXL3@3.0bpw", "run_id": "a", "outcome": "short"},
+        {"n": 2, "quant": "EXL3@2.0bpw", "run_id": "b", "outcome": "short"},
+        {"n": 3, "quant": "EXL3@1.5bpw", "run_id": None, "outcome": "hindered"}]}
+    assert fit.evidence_in(nothing) == "EXL3@2.0bpw"
+    assert fit.evidence_in({"evidence": "x"}) == "x" and fit.evidence_in(None) is None
+
+
+async def test_what_nothing_fits_on_is_kept_as_used_on_the_storage_page(box):
+    """Half: nothing fits at 2.0bpw, which no configuration names -- pruned as unused, the
+    refit would fetch it to find that again."""
+    c, store, app = box
+    intent = store.get_intent("Coder")
+    card1 = next(s for s in app.state.manager.slots() if s.name == "card1")
+    store.put_fit(intent.id, card1.id, None, fit.TIER, {"evidence": "EXL3@3.0bpw"})
+    repo = (await c.get("/api/storage")).json()["repos"][0]
+    by = {r["names"][0]: r for r in repo["revisions"]}
+    assert by["3.0bpw"]["used_by"] == ["coder @ card1 (nothing fits: measured on it)"]

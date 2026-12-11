@@ -2467,6 +2467,14 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                 say(f"measuring {first[0].key} first: predicted ~{slowdown(first):.0%} slower "
                     f"than resident, from {prior.source}"
                     + (f" (the best downloaded, ~{was:.0%})" if was else ""))
+            # Fitted before: what that fit rests on, measured, beats any prediction -- and
+            # is downloaded, where the person kept what Storage lists as used.
+            before = store.get_fit(intent.id, slot.id)
+            rests = fit.evidence_in(before.doc if before is not None else None)
+            again = next((r for r in rendered if r[0].key == rests and cached(r[0])), None)
+            if again is not None and again is not first:
+                first = again
+                say(f"measuring {first[0].key} first: what the last fit of {slot.name} rests on")
             rendered.remove(first)
             rendered.insert(0, first)
 
@@ -2707,8 +2715,35 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         naming = [e for e in store.list() if names_it(e.config)]
         engines = [e.id for e in app.state.manager.live()
                    if names_it(e.launched or e.entry.config)]
-        return ([e.name for e in naming if e.id in run], engines,
-                [e.name for e in naming if e.id not in run])
+        used = [e.name for e in naming if e.id in run]
+        # What a fit rests on and no configuration names -- nothing fits there, measured on
+        # it: a refit with nothing changed measures it again, so it is kept, not litter.
+        for where, revision, label in _evidence():
+            if where == repo and revision in names and label not in used:
+                used.append(label)
+        return used, engines, [e.name for e in naming if e.id not in run]
+
+    def _evidence() -> list[tuple[str, str, str]]:
+        """(repo, revision, what to call it) of each fit's evidence that no configuration
+        it keeps names (`fit.evidence_of`)."""
+        store = app.state.store
+        out = []
+        slots = {s.id: s.name for s in app.state.manager.slots()}
+        for intent in store.intents():
+            for f in store.fits(intent.id):
+                key = fit.evidence_in(f.doc)
+                if not key or "@" not in key:
+                    continue
+                name, _, revision = key.partition("@")
+                entry = store.find_entry("quant", name, intent.model_id or "")
+                kept = store.get(f.config_id) if f.config_id else None
+                if entry is None or (kept is not None
+                                     and kept.config.option("revision") == revision):
+                    continue
+                where = slots.get(f.slot_id, (f.doc.get("slot") or {}).get("name", "?"))
+                out.append((entry.doc["repo"], revision,
+                            f"{intent.handle} @ {where} ({'nothing fits: measured on it' if not f.config_id else 'its fit rests on it'})"))
+        return out
 
     async def _shared(cache: Path, sweep=None) -> dict | None:
         """The shared blob store, by the library in the engine's environment: None where
