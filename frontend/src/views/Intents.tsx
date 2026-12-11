@@ -221,6 +221,10 @@ export function FitSummary({ intent }: { intent: string }) {
   const load = useCallback(() => { api.fits(intent).then(setFits).catch(() => setFits([])); }, [intent]);
   useEffect(load, [load]);
   useEvents("fit.done", ({ data }) => data.intent === intent && load());
+  // How a fit is judged moves with its slot and its intent: a slot resized, a bound
+  // changed, makes one stale -- said now, not at the next reload.
+  useEvents("slots.changed", load);
+  useEvents("intent.changed", load);
   if (!fits) return null;
   return (
     <p className="fitsummary">
@@ -368,6 +372,10 @@ export function Fits({ intent }: { intent: string }) {
   }, [intent]);
   useEffect(load, [load]);
   useEvents("fit.done", ({ data }) => data.intent === intent && load());
+  // How a fit is judged moves with its slot and its intent: a slot resized, a bound
+  // changed, makes one stale -- said now, not at the next reload.
+  useEvents("slots.changed", load);
+  useEvents("intent.changed", load);
 
   if (!fits) return <p className="quiet">Loading fits…</p>;
   if (!fits.length) return <p className="quiet">Never fitted.</p>;

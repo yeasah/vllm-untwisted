@@ -802,3 +802,16 @@ describe("the regression suite", () => {
     vi.stubGlobal("fetch", previous);
   });
 });
+
+describe("a fit made stale elsewhere", () => {
+  it("is shown stale as soon as its slot changes, without a reload", async () => {
+    const { FitSummary } = await import("./Intents");
+    const fit = { slot: "half", slot_id: "slot_h", config: "c", stale: [] as string[], degraded: [], improvable: [] };
+    serve("/api/intents/int_1/fits", [fit]);
+    render(<FitSummary intent="int_1" />);
+    expect(await screen.findByText(/half: fitted/)).toBeTruthy();
+    serve("/api/intents/int_1/fits", [{ ...fit, stale: ["the slot's budget shrank from 7.8 to 7.0 GiB a card"] }]);
+    act(() => FakeSource.last!.emit("slots.changed", {}));
+    expect(await screen.findByText(/half: stale/)).toBeTruthy();
+  });
+});
