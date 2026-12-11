@@ -230,6 +230,8 @@ class RequirementsIn(BaseModel):
     select: dict | None = None
     #: How much a slot may shrink, as a share of its budget, and its fit run degraded.
     degraded: float = 0.0
+    #: The VRAM a slot must offer in all for the intent to be fitted or run there; 0 any.
+    min_slot_gib: float = 0.0
 
 
 class IntentIn(BaseModel):

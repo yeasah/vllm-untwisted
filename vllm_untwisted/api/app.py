@@ -1106,8 +1106,10 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                 continue                          # being fitted now
             fits = store.fits(intent.id)
             rank = manager.lora_rank(intent)
+            mine = [s for s in slots if fit.too_small(intent.requirements, s) is None]
+            fits = [f for f in fits if f.slot_id in {s.id for s in mine}]
             if not fits:
-                want, why = [s for s in slots], "never fitted"
+                want, why = list(mine), "never fitted"
             else:
                 by_slot = {f.slot_id: f for f in fits}
                 stale = [s for s in slots if s.id in by_slot
@@ -1116,7 +1118,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                 # Kept despite what kept starts from being measured: worth another go.
                 hindered = [s for s in slots if s.id in by_slot and s not in stale
                             and by_slot[s.id].doc.get("hindered")]
-                want = stale + hindered
+                want = [s for s in stale + hindered if s in mine]
                 why = "stale" if stale else "hindered"
             if intent.id in queued:
                 q = queued[intent.id]
@@ -1225,6 +1227,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
             for slot in manager.slots():
                 if entry["slots"] is not None and slot.name not in entry["slots"]:
                     continue
+                if fit.too_small(intent.requirements, slot) is not None:
+                    continue      # not fitted there, by the intent's own minimum
                 items.append({"intent": intent.id, "name": intent.name, "handle": intent.handle,
                               "slot": slot.name, "slot_id": slot.id,
                               "before": regress.summary(store.get_fit(intent.id, slot.id))})
@@ -1332,6 +1336,13 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
             bus.publish("fit.planned", intent=intent.id, name=intent.name,
                         slots=[s.name for s, _, _ in plan])
             for slot, cands, why in plan:
+                if (small := fit.too_small(intent.requirements, slot)) is not None:
+                    # Not this intent's: and what was fitted there before is set aside, with
+                    # what it kept -- nothing runs it there, nothing keeps its weights.
+                    store.drop_fit(intent.id, slot.id)
+                    bus.publish("fit.slot", intent=intent.id, name=intent.name,
+                                slot=slot.name, outcome="skipped", detail=small)
+                    continue
                 if why is not None:
                     bus.publish("fit.slot", intent=intent.id, name=intent.name,
                                 slot=slot.name, outcome="unrenderable", detail=why)
@@ -2730,7 +2741,10 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         out = []
         slots = {s.id: s.name for s in app.state.manager.slots()}
         for intent in store.intents():
+            here = {s.id: s for s in app.state.manager.slots()}
             for f in store.fits(intent.id):
+                if fit.too_small(intent.requirements, here.get(f.slot_id)) is not None:
+                    continue      # set aside: the intent no longer wants that slot
                 key = fit.evidence_in(f.doc)
                 if not key or "@" not in key:
                     continue

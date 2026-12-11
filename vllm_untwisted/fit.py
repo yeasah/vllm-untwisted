@@ -1086,6 +1086,24 @@ def refusals(attempts: list[Attempt]) -> dict[str, str]:
     return out
 
 
+def offers_gib(slot: Slot) -> float:
+    """The VRAM a slot offers an engine in all: its budget on each card it spans -- one,
+    for any one of several."""
+    return slot.vram_gib * (1 if slot.any_of else max(len(slot.gpus), 1))
+
+
+def too_small(req: Requirements | None, slot: Slot | None) -> str | None:
+    """Why an intent is not fitted to a slot, nor run there: it offers less than the
+    intent's minimum (`Requirements.min_slot_gib`). None if it offers enough."""
+    if req is None or slot is None or not req.min_slot_gib:
+        return None
+    has = offers_gib(slot)
+    if has + 1e-6 >= req.min_slot_gib:
+        return None
+    return (f"{slot.name} offers {has:.1f} GiB; the intent asks for slots of at least "
+            f"{req.min_slot_gib:g}")
+
+
 def evidence_of(result: SlotResult) -> str | None:
     """The quant a slot's fit rests on, with a quant chosen by a rule: the one kept, or --
     nothing holding -- the last measured, the smallest the walk reached. What a refit

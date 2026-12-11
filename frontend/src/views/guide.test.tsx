@@ -731,18 +731,21 @@ describe("guide, without a survey", () => {
 });
 
 describe("guide, a degraded band", () => {
-  it("is kept with the intent as a share of the budget", async () => {
+  it("is kept with the intent as a share of the budget, with the least a slot must offer", async () => {
     const { created } = setup();
     render(<Guide />);
     await chooseModel();
     fireEvent.click(screen.getByText(/· Advanced$/));
     const band = (await screen.findByText(/Run degraded if a slot shrinks/)).closest("label")!.querySelector("input")!;
     fireEvent.change(band, { target: { value: "15" } });
+    const least = screen.getByText(/Only slots offering at least/).closest("label")!.querySelector("input")!;
+    fireEvent.change(least, { target: { value: "12" } });
     fireEvent.click(screen.getByText(/· Priorities$/));
     fireEvent.change(screen.getByPlaceholderText("e.g. coder"), { target: { value: "coder" } });
     fireEvent.click(screen.getByText("Create it"));
     await waitFor(() => expect(created.length).toBe(1));
     expect((created[0].requirements as { degraded: number }).degraded).toBeCloseTo(0.15);
+    expect((created[0].requirements as { min_slot_gib: number }).min_slot_gib).toBe(12);
   });
 });
 

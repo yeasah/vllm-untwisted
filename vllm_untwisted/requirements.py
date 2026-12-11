@@ -93,6 +93,12 @@ class Requirements:
     #: on -- before the fit is stale rather than degraded: still run, and said to be short
     #: (`fit.assess`). 0, the default, takes any shrink as stale.
     degraded: float = 0.0
+    #: The VRAM a slot must offer, GiB, for the intent to be fitted to it or run there --
+    #: its budget on every card it spans, one card's for any one of several. 0 takes any.
+    #: For slots known too small, or whose compromises are of no interest: not fitted, a
+    #: fit made there set aside, its weights no longer kept as its evidence -- Laguna on
+    #: half, where nothing fits, could be refit-stable without keeping 2.0bpw (2026-12-11).
+    min_slot_gib: float = 0.0
 
     def to_doc(self) -> dict:
         """As stored and as the API states it: bounds, exclusions, priorities."""
@@ -108,6 +114,7 @@ class Requirements:
             "offload": {"gib": self.offload_gib, "families": list(self.offload)},
             "select": self.select,
             "degraded": self.degraded,
+            "min_slot_gib": self.min_slot_gib,
         }
 
     @classmethod
@@ -133,7 +140,8 @@ class Requirements:
             tools=features.get("tools", False), reasoning=features.get("reasoning", False),
             vision=features.get("vision", False), max_pixels=features.get("max_pixels"),
             offload_gib=offload.get("gib", 0.0), offload=tuple(offload.get("families", ())),
-            select=doc.get("select"), degraded=float(doc.get("degraded") or 0.0))
+            select=doc.get("select"), degraded=float(doc.get("degraded") or 0.0),
+            min_slot_gib=float(doc.get("min_slot_gib") or 0.0))
 
     def allows(self, what: str, value: str) -> bool:
         return value not in self.exclude.get(what, ())
@@ -146,6 +154,7 @@ class Requirements:
         doc["at_most"].pop("slowdown")
         doc.pop("select")   # judged against the scores a fit kept (`fit.assess`)
         doc.pop("degraded")  # how a fit is judged, not what it measures
+        doc.pop("min_slot_gib")  # where it is fitted, not what a fit measures
         return doc
 
 
@@ -170,6 +179,8 @@ def check(req: Requirements, store, model_id: str | None) -> Requirements:
     if not 0 <= req.degraded <= MAX_DEGRADED:
         raise ValueError(f"a degraded band is a share of the budget from 0 to "
                          f"{MAX_DEGRADED:g}, not {req.degraded:g}")
+    if req.min_slot_gib < 0:
+        raise ValueError(f"a slot's minimum is GiB, 0 or more, not {req.min_slot_gib:g}")
     if req.select is not None:
         _check_select(req)
     elif pattern is not None and not re.fullmatch(pattern, req.revision):

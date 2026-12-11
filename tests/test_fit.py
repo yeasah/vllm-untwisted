@@ -2075,3 +2075,50 @@ async def test_what_nothing_fits_on_is_kept_as_used_on_the_storage_page(box):
     repo = (await c.get("/api/storage")).json()["repos"][0]
     by = {r["names"][0]: r for r in repo["revisions"]}
     assert by["3.0bpw"]["used_by"] == ["coder @ card1 (nothing fits: measured on it)"]
+
+
+async def test_slots_smaller_than_an_intent_asks_are_not_fitted_and_their_fits_set_aside(box):
+    """Laguna on half: nothing fits, and nothing of interest would. With a minimum slot it
+    is not fitted there, the fit made there goes, and its evidence is no longer kept."""
+    c, store, app = box
+    store.add_slot("small", [1], 6.0)
+    intent = store.get_intent("Coder")
+    small = next(s for s in app.state.manager.slots() if s.name == "small")
+    store.put_fit(intent.id, small.id, None, fit.TIER, {"evidence": "EXL3@3.0bpw"})
+    listed = lambda d: {r["names"][0]: r["used_by"] for r in d["repos"][0]["revisions"]}  # noqa: E731
+    assert listed((await c.get("/api/storage")).json())["3.0bpw"]
+    store.update_intent("Coder", requirements=dataclasses.replace(
+        intent.requirements, min_slot_gib=10.0))
+    # Set aside at once: not wanted, nothing kept for it.
+    assert listed((await c.get("/api/storage")).json())["3.0bpw"] == []
+    needed = (await c.get("/api/fits/needed")).json()
+    assert all("small" not in n["slots"] for n in needed)
+    events = await run_fit(c, app)
+    [skipped] = [e.data for e in events if e.type == "fit.slot" and e.data["slot"] == "small"]
+    assert skipped["outcome"] == "skipped" and "small offers 6.0 GiB" in skipped["detail"]
+    assert not [e for e in events if e.type == "fit.attempt" and e.data.get("slot") == "small"]
+    assert store.get_fit(intent.id, small.id) is None
+    assert {f.slot_id for f in store.fits(intent.id)} == {
+        s.id for s in app.state.manager.slots() if s.name in ("card0", "card1")}
+
+
+def test_a_minimum_slot_is_kept_with_the_requirements_and_judged():
+    from vllm_untwisted.store import Slot
+    r = Requirements(quant="q", context=1000, min_slot_gib=12.0)
+    assert Requirements.from_doc(r.to_doc()).min_slot_gib == 12.0
+    assert "min_slot_gib" not in r.sizing()                  # where, not what is measured
+    half = Slot(id="h", name="half", gpus=(0, 1), vram_gib=7.75, any_of=True)
+    dual = Slot(id="d", name="dual", gpus=(0, 1), vram_gib=7.75)
+    assert "half offers 7.8 GiB" in fit.too_small(r, half)
+    assert fit.too_small(r, dual) is None                     # 15.5 across two cards
+    assert fit.too_small(Requirements(quant="q", context=1000), half) is None
+
+
+async def test_a_minimum_slot_is_taken_over_the_api_and_a_negative_one_refused(box):
+    c, store, app = box
+    got = (await c.get("/api/intents/Coder")).json()["requirements"]
+    req = {k: got[k] for k in ("quant", "revision", "at_least", "features")}
+    r = await c.patch("/api/intents/Coder", json={"requirements": {**req, "min_slot_gib": 12}})
+    assert r.status_code == 200 and r.json()["requirements"]["min_slot_gib"] == 12
+    r = await c.patch("/api/intents/Coder", json={"requirements": {**req, "min_slot_gib": -1}})
+    assert r.status_code == 422

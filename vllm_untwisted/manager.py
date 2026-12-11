@@ -351,7 +351,8 @@ class Manager:
         for f in fits:
             slot = slots.get(f.slot_id)
             if f.config_id is None or slot is None or fit.stale(
-                    f, intent, slot, lora_rank=rank, budget_capped=self.hard_budget):
+                    f, intent, slot, lora_rank=rank, budget_capped=self.hard_budget) \
+                    or fit.too_small(intent.requirements, slot) is not None:
                 continue
             entry = self.store.get(f.config_id)
             if entry is not None:

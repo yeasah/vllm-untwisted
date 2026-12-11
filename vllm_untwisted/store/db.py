@@ -715,6 +715,13 @@ class Store:
         return gone
 
     @_locked
+    def drop_fit(self, intent_id: str, slot_id: str) -> int:
+        """One intent's fit of one slot, and what it kept, unless something else runs it."""
+        n = self._drop_fits_where("intent_id = ? AND slot_id = ?", (intent_id, slot_id))
+        self.db.commit()
+        return n
+
+    @_locked
     def drop_orphan_fits(self, whole_box: str) -> int:
         """Fits for slots that no longer exist -- left by a store from before slots took
         theirs with them. The whole box is not a stored slot, and is not an orphan."""
