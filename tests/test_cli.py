@@ -151,3 +151,19 @@ def test_fit_follows_its_own_progress_from_the_first_trial(tmp_path, capsys, mon
     assert "#1/4 KV auto: short" in out and "kept Long @ card0" in out
     assert run(tmp_path, "fit", "Long", "--show") == 0
     assert "fp8: 344,064 tokens of KV cache" in capsys.readouterr().out
+
+
+def test_the_regression_suite_is_listed_and_a_report_printed(tmp_path, capsys):
+    from vllm_untwisted.cli import _print_run
+    assert run(tmp_path, "regress", "suite") == 0
+    assert "the suite is empty" in capsys.readouterr().out
+    assert run(tmp_path, "regress", "report") == 0
+    assert "no runs yet" in capsys.readouterr().out
+    report = {"id": "reg_1", "started_at": 0, "state": "done",
+              "counts": {"held": 1, "changed": 0, "regressed": 1}, "items": [
+                  {"verdict": "held", "handle": "lfm", "slot": "half", "findings": []},
+                  {"verdict": "regressed", "handle": "qwen4", "slot": "dual", "findings": [
+                      {"level": "bad", "what": "downloaded org/m@6.0bpw"}]}]}
+    assert _print_run(report) == 1                       # something regressed: non-zero
+    out = capsys.readouterr().out
+    assert "1 held, 0 changed, 1 regressed" in out and "! downloaded org/m@6.0bpw" in out

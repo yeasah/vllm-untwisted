@@ -301,3 +301,10 @@ table.keys tr.off td { opacity: 0.5; }
 /* A section within a pane: under the pane's own heading, not over it. */
 .pane h3.section { font-size: 14px; margin: 14px 0 4px; }
 .pane h2 + h3.section { margin-top: 4px; }
+.regress { display: grid; gap: 14px; }
+table.suite, table.report { width: 100%; font-size: 13px; }
+table.suite tr.off td { opacity: 0.6; }
+label.check.inline { display: inline-flex; margin-right: 10px; }
+table.report td { vertical-align: top; }
+table.report td.verdict { font-weight: 600; white-space: nowrap; }
+td.verdict.fitted { color: var(--ok); } td.verdict.degraded { color: var(--warn); } td.verdict.stale { color: var(--bad); }

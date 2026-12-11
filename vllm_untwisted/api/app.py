@@ -35,7 +35,7 @@ from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from vllm_untwisted.api import access
 from vllm_untwisted.api.events import CLOSED, EventBus
 from vllm_untwisted import (adapters, choose, decode_cost, devices, engine_env, evals, facts, fit,
-                            hub_index, placement, render, selection, storage, templates)
+                            hub_index, placement, regress, render, selection, storage, templates)
 from vllm_untwisted.store import Intent, ids
 from vllm_untwisted.store.db import ModeLink
 from vllm_untwisted.adapters import hub_cache, snapshot
@@ -54,6 +54,7 @@ from vllm_untwisted.api.models import (
     IntentOut,
     IntentPatch,
     SlotIn,
+    SuiteIn,
     SlotOut,
     RenameIn,
     DownloadIn,
@@ -395,6 +396,8 @@ async def begin_shutdown(app: FastAPI) -> None:
     app.state.shutting_down = True
     # A fit first: it would otherwise start its next candidate as the last one stops.
     await cancel_fit(app)
+    if app.state.regress is not None and not app.state.regress.done():
+        app.state.regress.cancel()
     for job in app.state.downloads.values():
         if job.get("task") is not None and not job["task"].done():
             job["task"].cancel()
@@ -584,6 +587,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
     #: The slot a fit is measuring now, and what tells it to keep the best so far.
     app.state.fit_accept = None
     app.state.fitting_intent = None
+    #: A run of the regression suite, waiting on its refits to judge them.
+    app.state.regress = None
     #: The default model's keeper (`keep_default`): why it is not running, if it is not;
     #: the engine it last started, and when it may try again after a failed one.
     app.state.keeper = {"intent": None, "why": None}
@@ -1142,6 +1147,148 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                     _start_fit(intent, body)
                 queued.append({"name": need["name"], "slots": need["slots"]})
         return {"fits": queued}
+
+    # -- the regression suite: refits of a chosen set, judged against what they replace ----
+
+    def _suite() -> list[dict]:
+        """The suite: [{intent, slots}], slots names or None for every slot -- less any
+        intent since deleted."""
+        items = (app.state.store.observation(REGRESS_SUITE) or {}).get("items", [])
+        return [i for i in items if app.state.store.get_intent(i["intent"]) is not None]
+
+    def _regress_out(run: dict, full: bool = False) -> dict:
+        items = run["items"]
+        out = {k: v for k, v in run.items() if k != "items"}
+        # Left under way by a manager that stopped: nothing is waiting on it now.
+        if run["state"] in ("running", "cancelling") and (
+                app.state.regress is None or app.state.regress.done()):
+            out["state"] = "interrupted"
+        out["counts"] = {v: sum(1 for i in items if i.get("verdict") == v)
+                         for v in ("held", "changed", "regressed")}
+        if full:
+            out["items"] = items
+        return out
+
+    def _runs() -> list[dict]:
+        ids_ = (app.state.store.observation(REGRESS_RUNS) or {}).get("ids", [])
+        return [r for i in ids_ if (r := app.state.store.observation(f"regress:run:{i}"))]
+
+    @api.get("/regress")
+    def regress_state() -> dict:
+        """The suite, and its runs, latest first."""
+        store = app.state.store
+        return {"suite": [{**i, "name": store.get_intent(i["intent"]).name,
+                           "handle": store.get_intent(i["intent"]).handle} for i in _suite()],
+                "runs": [_regress_out(r) for r in reversed(_runs())]}
+
+    @api.put("/regress/suite")
+    def put_suite(body: SuiteIn) -> dict:
+        store = app.state.store
+        slots = {s.name for s in app.state.manager.slots()}
+        items = []
+        for item in body.items:
+            intent = store.get_intent(item.intent) or getattr(store.resolve(item.intent), "intent", None)
+            if intent is None:
+                raise HTTPException(404, f"no intent {item.intent!r}")
+            if intent.requirements is None:
+                raise HTTPException(422, f"{intent.name} runs a configuration of its own: "
+                                    "nothing to fit")
+            unknown = [s for s in item.slots or () if s not in slots]
+            if unknown:
+                raise HTTPException(404, f"no slot {unknown[0]!r}")
+            items.append({"intent": intent.id, "slots": item.slots})
+        store.observe(REGRESS_SUITE, {"items": items})
+        return regress_state()
+
+    @api.get("/regress/runs/{rid}")
+    def regress_run(rid: str) -> dict:
+        run = app.state.store.observation(f"regress:run:{rid}")
+        if run is None:
+            raise HTTPException(404, f"no run {rid!r}")
+        return _regress_out(run, full=True)
+
+    @api.post("/regress/runs", status_code=202)
+    async def start_regress() -> dict:
+        """Refit the suite: each slot's fit recorded as it stands, every intent's refit
+        queued, and -- once none of them is queued or fitting -- each new fit judged
+        against the one it replaced (`regress.compare`)."""
+        store, manager = app.state.store, app.state.manager
+        if app.state.regress is not None and not app.state.regress.done():
+            raise HTTPException(409, "a run of the suite is under way")
+        suite = _suite()
+        if not suite:
+            raise HTTPException(422, "the suite is empty: put intents in it first")
+        rid = ids.mint("reg")
+        items = []
+        for entry in suite:
+            intent = store.get_intent(entry["intent"])
+            for slot in manager.slots():
+                if entry["slots"] is not None and slot.name not in entry["slots"]:
+                    continue
+                items.append({"intent": intent.id, "name": intent.name, "handle": intent.handle,
+                              "slot": slot.name, "slot_id": slot.id,
+                              "before": regress.summary(store.get_fit(intent.id, slot.id))})
+        run = {"id": rid, "started_at": time.time(), "ended_at": None, "state": "running",
+               "items": items}
+        store.observe(f"regress:run:{rid}", run)
+        ids_ = (store.observation(REGRESS_RUNS) or {}).get("ids", [])
+        store.observe(REGRESS_RUNS, {"ids": [*ids_, rid][-REGRESS_KEPT:]})
+        async with app.state.fit_lock:
+            for entry in suite:
+                intent = store.get_intent(entry["intent"])
+                body = FitIn(slots=entry["slots"])
+                if _busy():
+                    _enqueue(intent, body)
+                else:
+                    _start_fit(intent, body)
+        app.state.regress = asyncio.create_task(_finish_regress(rid), name=f"regress {rid}")
+        app.state.events.publish("regress.started", id=rid)
+        return _regress_out(run)
+
+    @api.post("/regress/runs/{rid}/cancel")
+    async def cancel_regress(rid: str) -> dict:
+        """Stop a run: its refits taken out of the queue, the one fitting cancelled if it is
+        the run's, and what was fitted by then judged."""
+        run = app.state.store.observation(f"regress:run:{rid}")
+        if run is None or run["state"] != "running":
+            raise HTTPException(404, f"no run {rid!r} under way")
+        mine = {i["intent"] for i in run["items"]}
+        app.state.fit_queue[:] = [j for j in app.state.fit_queue if j["intent"] not in mine]
+        _queue_changed()
+        if _busy() and app.state.fitting_intent in mine:
+            app.state.fitting.cancel()
+        run["state"] = "cancelling"
+        app.state.store.observe(f"regress:run:{rid}", run)
+        return _regress_out(run)
+
+    async def _finish_regress(rid: str) -> None:
+        store = app.state.store
+        run = store.observation(f"regress:run:{rid}")
+        mine = {i["intent"] for i in run["items"]}
+        while any(j["intent"] in mine for j in app.state.fit_queue) or (
+                _busy() and app.state.fitting_intent in mine):
+            await asyncio.sleep(REGRESS_POLL_S)
+        run = store.observation(f"regress:run:{rid}")
+        manager = app.state.manager
+        slots = {s.id: s for s in manager.slots()}
+        for item in run["items"]:
+            intent = store.get_intent(item["intent"])
+            fit_now = store.get_fit(item["intent"], item["slot_id"])
+            after = regress.summary(fit_now)
+            stale = degraded = None
+            if fit_now is not None and intent is not None and after["fitted_at"] != \
+                    (item["before"] or {}).get("fitted_at"):
+                assessed = fit.assess(fit_now, intent, slots.get(item["slot_id"]),
+                                      lora_rank=manager.lora_rank(intent),
+                                      budget_capped=manager.hard_budget)
+                stale, degraded = assessed.stale, assessed.degraded
+            found = regress.compare(item["before"], after, stale=stale, degraded=degraded)
+            item.update(after=after, findings=[f.to_doc() for f in found],
+                        verdict=regress.verdict(found))
+        run.update(state="cancelled" if run["state"] == "cancelling" else "done",
+                   ended_at=time.time())
+        store.observe(f"regress:run:{rid}", run)
+        app.state.events.publish("regress.done", **_regress_out(run))
 
     def _slots_for(slot_ref: str | None):
         """The slots a fit or survey of `slot_ref` covers -- all, for None -- or a 404."""
@@ -2808,6 +2955,12 @@ def _download_out(job: dict) -> dict:
 #: Of a base model's refusals of a KV type, the scopes -- software and card -- kept: an
 #: upgrade or another card adds one, and the oldest go.
 REFUSAL_SCOPES = 4
+#: Where the regression suite and its runs are kept, how many runs, and how often a run
+#: looks whether its refits have ended.
+REGRESS_SUITE = "regress:suite"
+REGRESS_RUNS = "regress:runs"
+REGRESS_KEPT = 20
+REGRESS_POLL_S = 5.0
 DISK_MARGIN = 2 * 2**30
 
 

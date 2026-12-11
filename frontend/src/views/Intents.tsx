@@ -69,6 +69,7 @@ export function Intents() {
     <div className="cards">
       <div className="row">
         <a className="button primary" href="#/new">Add new model</a>
+        <a className="quietlink" href="#/regress">regression suite</a>
         {needs.length > 0 && (
           <Act run={() => api.fitAll().then(loadFits).catch((e) => setError(e.message))}
                title={needs.map((n) => `${n.handle}: ${needLabel(n)}`).join("\n")}>

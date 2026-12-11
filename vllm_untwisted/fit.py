@@ -170,6 +170,9 @@ class Attempt:
     config_id: str | None = None
     #: Over the slowdown allowed by less than `SLOWDOWN_SLACK`, and let pass: why.
     lenient: str | None = None
+    #: Started to confirm a prediction: what was predicted of it -- KV tokens, slowdown --
+    #: to be judged against what it measured (`regress.py`).
+    predicted: dict | None = None
     #: The last lines its engine wrote, kept as it was stopped: a trial's log goes with it,
     #: and why a start came up short is often only there.
     log: list[str] = field(default_factory=list)
@@ -289,6 +292,11 @@ class SlotResult:
     #: What passing conditions kept starts from being measured (`HINDERED`): what is kept
     #: anyway is the best the fit could measure, and a refit may do better.
     hindered: list[str] = field(default_factory=list)
+    #: Weights downloaded for its starts, repo@revision: a refit with nothing changed
+    #: should download nothing (the user's bar, 2026-12-11).
+    downloaded: list[str] = field(default_factory=list)
+    #: How long it took, start to end.
+    seconds: float | None = None
 
     @property
     def measured(self) -> bool:
@@ -460,6 +468,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
     happens."""
     req = intent.requirements
     result = SlotResult(slot)
+    began = time.monotonic()
     # The headers' KV bytes are the whole model's; an engine split across cards measures
     # one rank's share of them, which is what they are compared with.
     # Not where every rank holds all of it -- an MLA latent (`facts.kv_replicated`).
@@ -529,11 +538,17 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
             where = f"{config.option('model')}@{config.option('revision') or 'main'}"
             problem = unfetchable.get(where)
             if problem is None:
+                announced = False
+
                 def announce() -> None:
+                    nonlocal announced
+                    announced = True
                     attempt.outcome, attempt.detail = DOWNLOADING, f"downloading {where} first"
                     _publish_attempt(publish, intent, slot, attempt, of)
                 problem = await fetch(config.option("model"),
                                       config.option("revision") or "main", announce)
+                if announced and problem is None and where not in result.downloaded:
+                    result.downloaded.append(where)
             if problem is not None:
                 # Once is enough: every other start on these weights would fail the same.
                 unfetchable[where] = problem
@@ -959,7 +974,8 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
             config = cand.config.with_options(max_model_len=top.context)
             chosen = Attempt(len(result.attempts) + 1, top.kv_cache_dtype,
                              round(cand.estimate.offloaded / GiB, 2), choice=True,
-                             context=top.context, quant=top.quant)
+                             context=top.context, quant=top.quant,
+                             predicted={"kv_tokens": top.kv_tokens, "slowdown": top.slowdown})
             failing = len(unfetchable)
             ccid = await trial(chosen, cand.config.name, config, need)
             if ccid is None:
@@ -1033,6 +1049,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         result.config_id = None
         raise
     finally:
+        result.seconds = round(time.monotonic() - began, 1)
         if learn_refusal is not None:
             for dtype, why in refusals(result.attempts).items():
                 learn_refusal(dtype, why)
@@ -1447,6 +1464,8 @@ def keep(store: Store, intent: Intent, result: SlotResult, *,
         **({"degraded": result.degraded} if result.degraded else {}),
         # Kept despite starts it could not measure (`HINDERED`): degraded until refitted.
         **({"hindered": result.hindered} if result.hindered else {}),
+        "downloaded": result.downloaded,
+        "seconds": result.seconds,
     })
 
 

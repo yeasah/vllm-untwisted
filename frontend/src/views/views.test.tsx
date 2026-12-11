@@ -769,3 +769,36 @@ describe("a start, as it was started", () => {
     window.location.hash = "";
   });
 });
+
+describe("the regression suite", () => {
+  it("shows the suite, takes a model into it, and reads a run's findings", async () => {
+    const { Regress } = await import("./Regress");
+    const summary = { fitted_at: "t", kept: true, quant: "EXL3@4.0bpw", kv_cache_dtype: "fp8", context: 262144,
+                      offload_gib: 7, slowdown: 0.27, tokens: 264000, starts: 3, downloaded: [], hindered: [], seconds: 600 };
+    serve("/api/regress", { suite: [{ intent: "int_1", name: "Qwen4", handle: "qwen4", slots: null }],
+                            runs: [{ id: "reg_1", started_at: 0, ended_at: 1, state: "done", counts: { held: 0, changed: 0, regressed: 1 } }] });
+    serve("/api/regress/runs/reg_1", { id: "reg_1", started_at: 0, ended_at: 1, state: "done",
+      counts: { held: 0, changed: 0, regressed: 1 }, items: [
+        { intent: "int_1", name: "Qwen4", handle: "qwen4", slot: "dual", before: summary,
+          after: { ...summary, downloaded: ["org/m@6.0bpw"] }, verdict: "regressed",
+          findings: [{ level: "bad", what: "downloaded org/m@6.0bpw" }] }] });
+    serve("/api/intents", [
+      { id: "int_1", name: "Qwen4", handle: "qwen4", model: "m", modes: [], runs: [], former_handles: [], requirements: { quant: "q" } },
+      { id: "int_2", name: "LFM", handle: "lfm", model: "m", modes: [], runs: [], former_handles: [], requirements: { quant: "q" } }]);
+    serve("/api/box", { gpus: [], slots: [{ name: "dual" }, { name: "half" }], memory: null, observations: {} });
+    const put: unknown[] = [];
+    const previous = globalThis.fetch;
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (init?.method === "PUT") { put.push(JSON.parse(String(init.body))); return previous("/api/regress"); }
+      return previous(path, init);
+    });
+    render(<Regress />);
+    expect(await screen.findByText("downloaded org/m@6.0bpw")).toBeTruthy();
+    expect(screen.getByText("regressed")).toBeTruthy();
+    const lfm = screen.getByText("lfm").closest("tr")!.querySelector("input")!;
+    fireEvent.click(lfm);
+    await vi.waitFor(() => expect(put.length).toBe(1));
+    expect(put[0]).toEqual({ items: [{ intent: "int_1", slots: null }, { intent: "int_2", slots: null }] });
+    vi.stubGlobal("fetch", previous);
+  });
+});

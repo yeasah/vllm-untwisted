@@ -366,3 +366,14 @@ class RenderSaveIn(BaseModel):
     #: Keep it even if the estimate says it does not fit -- the estimate ranks, it does not
     #: decide, and starting it is how to find out.
     force: bool = False
+
+
+class SuiteItemIn(BaseModel):
+    #: An intent, by id, name or handle.
+    intent: str
+    #: Slots by name; every slot if left out.
+    slots: list[str] | None = None
+
+
+class SuiteIn(BaseModel):
+    items: list[SuiteItemIn]

@@ -13,6 +13,7 @@ import { FitView } from "./views/FitView";
 import { EditIntent, Guide } from "./views/Guide";
 import { Intents } from "./views/Intents";
 import { Slots } from "./views/Slots";
+import { Regress } from "./views/Regress";
 import { Storage } from "./views/Storage";
 
 const VIEWS = {
@@ -31,6 +32,8 @@ const VIEWS = {
   // An intent opened to change it: the guide's own draft is left as it was.
   edit: { title: "Edit", view: EditIntent, hidden: true, under: "models" },
   engine: { title: "Engine", view: EngineView, hidden: true, under: "dashboard" },
+  // Refits of a chosen set, judged: reached from the Models page.
+  regress: { title: "Regression suite", view: Regress, hidden: true, under: "models" },
 } as const;
 type ViewName = keyof typeof VIEWS;
 

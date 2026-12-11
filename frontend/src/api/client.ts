@@ -93,6 +93,24 @@ export interface Startable { intent: string; handle: string; name: string; slots
 export interface QueuedFit { id: string; intent: string; name: string; slots: string[] | null; queued_at: number }
 
 /** An intent wanting fits: never fitted (every slot), or stale on some slots. */
+/** A slot's fit, as a run of the regression suite compares it (`regress.summary`). */
+export interface RegressSummary {
+  fitted_at: string; kept: boolean; quant: string | null; kv_cache_dtype: string | null;
+  context: number | null; offload_gib: number | null; slowdown: number | null; tokens: number | null;
+  starts: number; downloaded: string[] | null; hindered: string[]; seconds: number | null;
+}
+export interface RegressRun {
+  id: string; started_at: number; ended_at: number | null;
+  state: "running" | "cancelling" | "done" | "cancelled" | "interrupted";
+  counts: { held: number; changed: number; regressed: number };
+  items: { intent: string; name: string; handle: string; slot: string; before: RegressSummary | null;
+           after?: RegressSummary | null; findings?: { level: "bad" | "note"; what: string }[];
+           verdict?: "held" | "changed" | "regressed" }[];
+}
+export interface RegressState {
+  suite: { intent: string; name: string; handle: string; slots: string[] | null }[];
+  runs: Omit<RegressRun, "items">[];
+}
 export interface FitNeed { intent: string; name: string; handle: string; why: "never fitted" | "stale" | "hindered"; slots: string[] }
 
 export interface User { id: string; name: string; created_at: string; last_login_at: string | null }
@@ -479,6 +497,12 @@ export const api = {
   fitQueue: () => call<QueuedFit[]>("GET", "/api/fit/queue"),
   unqueueFit: (id: string) => call<void>("DELETE", `/api/fit/queue/${encodeURIComponent(id)}`),
   fitsNeeded: () => call<FitNeed[]>("GET", "/api/fits/needed"),
+  regress: () => call<RegressState>("GET", "/api/regress"),
+  putSuite: (items: { intent: string; slots: string[] | null }[]) =>
+    call<RegressState>("PUT", "/api/regress/suite", { items }),
+  regressRun: (id: string) => call<RegressRun>("GET", `/api/regress/runs/${encodeURIComponent(id)}`),
+  startRegress: () => call<RegressRun>("POST", "/api/regress/runs"),
+  cancelRegress: (id: string) => call<RegressRun>("POST", `/api/regress/runs/${encodeURIComponent(id)}/cancel`),
   fitAll: () => call<{ fits: { name: string; slots: string[] }[] }>("POST", "/api/fits/all"),
   cleanStorage: () => call<unknown>("POST", "/api/storage/clean"),
   cancelDownload: (repo: string, revision: string) =>

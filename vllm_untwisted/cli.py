@@ -482,6 +482,77 @@ async def _show_fits(client: httpx.AsyncClient, intent: str) -> int:
     return 0
 
 
+async def cmd_regress(client: httpx.AsyncClient, args) -> int:
+    """The regression suite (`regress.py`): which intents it refits, a run of it, and what
+    a run found. A run waits for its refits and prints the report -- hours, for a suite of
+    any size; interrupting it cancels the refits still to come. With --detach, against a
+    manager given by --url, it is left running there."""
+    if args.action == "suite":
+        if args.set is not None:
+            items = []
+            for ref in args.set:
+                intent, _, slots = ref.partition(":")
+                items.append({"intent": intent, "slots": slots.split(",") if slots else None})
+            r = await client.put("/api/regress/suite", json={"items": items})
+        else:
+            r = await client.get("/api/regress")
+        if r.status_code >= 400:
+            return _fail(r)
+        suite = r.json()["suite"]
+        for item in suite:
+            print(f"{item['handle']:24} {', '.join(item['slots']) if item['slots'] else 'every slot'}")
+        if not suite:
+            print("the suite is empty: untwisted regress suite --set HANDLE[:SLOT,SLOT] ...")
+        return 0
+    if args.action == "run":
+        r = await client.post("/api/regress/runs")
+        if r.status_code >= 400:
+            return _fail(r)
+        rid = r.json()["id"]
+        print(f"run {rid}: refitting the suite")
+        if args.detach:
+            return 0
+        try:
+            while True:
+                await asyncio.sleep(10)
+                run = (await client.get(f"/api/regress/runs/{rid}")).json()
+                if run["state"] not in ("running", "cancelling"):
+                    break
+        except (KeyboardInterrupt, asyncio.CancelledError):
+            await client.post(f"/api/regress/runs/{rid}/cancel")
+            print("cancelled")
+            return 1
+        return _print_run(run)
+    # report: the latest run, or the one named
+    if args.id:
+        r = await client.get(f"/api/regress/runs/{args.id}")
+    else:
+        r = await client.get("/api/regress")
+        if r.status_code < 400:
+            runs = r.json()["runs"]
+            if not runs:
+                print("no runs yet: untwisted regress run")
+                return 0
+            r = await client.get(f"/api/regress/runs/{runs[0]['id']}")
+    if r.status_code >= 400:
+        return _fail(r)
+    return _print_run(r.json())
+
+
+def _print_run(run: dict) -> int:
+    """A run's report: a line a slot, its findings under it. Non-zero if any regressed."""
+    import datetime as _dt
+    when = _dt.datetime.fromtimestamp(run["started_at"]).strftime("%Y-%m-%d %H:%M")
+    c = run["counts"]
+    print(f"run {run['id']} ({when}, {run['state']}): {c['held']} held, {c['changed']} changed, "
+          f"{c['regressed']} regressed")
+    for item in run["items"]:
+        print(f"  {item['verdict'] if 'verdict' in item else '...':10} {item['handle']} @ {item['slot']}")
+        for f in item.get("findings") or []:
+            print(f"      {'!' if f['level'] == 'bad' else '-'} {f['what']}")
+    return 1 if c["regressed"] else 0
+
+
 async def cmd_revisions(client: httpx.AsyncClient, args) -> int:
     r = await client.get("/api/revisions", params={"model": args.model, "quant": args.quant},
                          timeout=90.0)
@@ -1012,6 +1083,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--survey", action="store_true",
                    help="measure one point a slot, predict the rest, keep nothing")
     p.set_defaults(func=cmd_fit)
+
+    p = sub.add_parser("regress", help="the regression suite: refits judged against the last")
+    p.add_argument("action", choices=("suite", "run", "report"))
+    p.add_argument("id", nargs="?", help="report: a run, rather than the latest")
+    p.add_argument("--set", nargs="*", metavar="HANDLE[:SLOT,SLOT]",
+                   help="suite: what it refits -- each intent, and its slots or every one")
+    p.add_argument("--detach", action="store_true",
+                   help="run: leave it running on the manager given by --url")
+    p.set_defaults(func=cmd_regress)
 
     p = sub.add_parser("revisions", help="the revisions of a catalogue quant, from the hub")
     p.add_argument("model", help="the base model, by repository id")

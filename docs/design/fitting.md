@@ -419,3 +419,35 @@ Kept apart, for after: tier 3's depth walk; the interactive configurator; and th
 tiers (VRAM, host RAM, disk) moves performance a long way, it reports its exact allocations
 at startup, and predicting the effect needs host bus and disk
 timings that `host_survey` is the natural place to measure.
+
+## The regression suite
+
+Fitting is the appliance's most expensive and least predictable work, and changes to it were
+checked by refitting by hand. The suite (`regress.py`, `untwisted regress`, the Models page's
+"regression suite") does it instead: a chosen set of intents and slots, refitted through the
+ordinary queue, each new fit judged against the one it replaced.
+
+**The bar** is that a refit with nothing changed downloads nothing (the user's, 2026-12-11):
+a fit records what it downloaded, and a download for a refit whose bounds are as they were is
+a regression. Also regressions, with the bounds unchanged: another quant or KV type than
+before, context lost, nothing fitting where something did, a fit hindered or stale straight
+after fitting, a slot not fitted again at all. Worth a look but not regressions: more starts,
+a longer fit, the anchor moving, a confirming start measured far from its prediction (each
+records what was predicted of it).
+
+**The set is chosen for what each exercises**, not for coverage of the catalogue: a run takes
+as long as its fits, and should stay short enough to schedule. As first proposed:
+
+| intent | slots | exercises |
+|---|---|---|
+| Qwen4-35B-A3B | all | MoE offload, quant by bits, quality first, learned KV refusals, decode priors |
+| Qwen3.6-35B-A3B | all | MoE and vision offload: the trim's dense weights; context first |
+| gemma-4-26B-A4B-it | single, half | sliding-window KV with MoE offload and vision |
+| Qwen3.8-27B | all | dense, quant by evals, seven modes (LoRA sizing); a stable "nothing fits" |
+| LFM3-1.7B | all | the plain path: small, resident everywhere, quick |
+| Laguna-S-2.1 | dual, single | large MoE at 256K, heavy offload (the slowest; optional) |
+| Hy4-flash | -- | MLA, once it is an intent |
+
+Between them: two-card splits (dual) and any-one-of slots (half). A replay tier -- the fitter
+run against recorded starts, without GPUs, in the ordinary tests -- is kept for if the suite
+proves too slow to schedule.
