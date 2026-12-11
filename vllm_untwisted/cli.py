@@ -270,6 +270,30 @@ async def cmd_catalogue(client: httpx.AsyncClient, args) -> int:
     return 0
 
 
+async def cmd_practical(client: httpx.AsyncClient, args) -> int:
+    """The smallest card each catalogue model is practical on, worked out (`practical.py`),
+    beside what the catalogue says: a draft to judge the catalogue's `min_vram` by."""
+    r = await client.get("/api/catalogue/practical", params={
+        "bits_small": args.bits_small, "bits": args.bits, "bits_large": args.bits_large,
+        "max_slowdown": args.max_slowdown, "context": args.context, "derate": args.derate})
+    if r.status_code >= 400:
+        return _fail(r)
+    doc = r.json()
+    p = doc["params"]
+    print(f"text only, {p['context'] // 1024}K context, the smallest KV; {p['bits_small']:g} bpw "
+          f"under {p['small_b'] / 1e9:g}B parameters, {p['bits']:g} between, {p['bits_large']:g} "
+          f"from {p['large_b'] / 1e9:g}B; experts offloaded at most {p['max_slowdown']:.0%} "
+          f"slower" + (f"; the link derated {p['derate']:.0%}" if p["derate"] else ""))
+    print(f"{'model':32} {'now':>4} {'card':>4} {'needs':>6}  {'size':12} {'from':22} basis")
+    for m in doc["models"]:
+        size = f"{m['size']} {m['params_b']:g}B" if m["size"] else ""
+        need = f"{m['needs_gib']:.1f}" if m["needs_gib"] is not None else "--"
+        flag = " <<" if m["card"] and m["current"] and m["card"] != m["current"] else ""
+        print(f"{m['model']:32} {m['current'] or '--':>4} {m['card'] or '--':>4} {need:>6}  "
+              f"{size:12} {(m['revision'] or '')[:22]:22} {m['basis']}{flag}")
+    return 0
+
+
 async def cmd_render(client: httpx.AsyncClient, args) -> int:
     if args.save:
         r = await client.post(f"/api/intents/{args.intent}/render", json={
@@ -1064,6 +1088,20 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("catalogue", help="what is known about base models")
     p.add_argument("model", nargs="?", help="only models whose repo id contains this")
     p.set_defaults(func=cmd_catalogue)
+
+    p = sub.add_parser("practical", help="the smallest card each catalogue model is practical "
+                                         "on, worked out, beside the catalogue's own")
+    p.add_argument("--bits-small", type=float, default=4.0,
+                   help="bit rate under 5B parameters (4)")
+    p.add_argument("--bits", type=float, default=3.0, help="bit rate between (3)")
+    p.add_argument("--bits-large", type=float, default=2.0,
+                   help="bit rate from 100B parameters (2)")
+    p.add_argument("--max-slowdown", type=float, default=0.30,
+                   help="experts offloaded: the most decode may be slower than resident (0.30)")
+    p.add_argument("--context", type=int, default=32768, help="tokens of context (32768)")
+    p.add_argument("--derate", type=float, default=0.0,
+                   help="a share off the measured link rate, for slower buses (0)")
+    p.set_defaults(func=cmd_practical)
 
     p = sub.add_parser("render", help="an intent's candidate configurations (tier 1)")
     p.add_argument("intent")

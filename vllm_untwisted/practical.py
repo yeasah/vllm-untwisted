@@ -1,0 +1,217 @@
+"""The smallest card each catalogue model is practical on, worked out rather than recalled:
+the catalogue's `min_vram` values were picked long ago, on an earlier plugin, with an idea of
+"practical" nobody wrote down (the user, 2026-12-11). This writes one down and applies it.
+
+Practical, by default: text only, at a bit rate set by the model's size -- 4 bpw under 5B
+parameters, where low rates cost most, 3 in between, 2 from 100B, where they cost least --
+at 32K of context in the smallest KV type, and, with experts offloaded, decoding at most 30%
+slower than resident. Each is a parameter (`Params`).
+
+From what the box knows: each model's EXL3 facts nearest the rate, scaled to it; the
+render's overhead; and for an MoE, the least VRAM whose predicted slowdown is within the cap
+(`decode_cost`), costed from the box's link and from a resident time measured by a fit of
+the model on one card, or an assumed one. The link can be derated, to stand for boxes with
+slower buses. A draft for a person to judge, not a rule.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import asdict, dataclass
+
+from vllm_untwisted import decode_cost as D
+from vllm_untwisted import facts as F
+from vllm_untwisted import render
+
+GiB = 2**30
+
+#: Card sizes a model can be said to need, GB.
+RUNGS = (4, 6, 8, 10, 12, 16, 20, 24, 32, 48, 64, 80, 96, 128)
+#: What a card of N GB leaves an engine, about: the driver and the desktop take the rest.
+CARD_KEEPS_GIB = 0.5
+#: KV types, smallest first: the smallest a model's facts price is taken.
+SMALLEST_KV = ("turboquant_4bit_nc", "nvfp4", "fp8")
+#: Host rows the expert cache keeps spare, a rank, at most (`fit.EXPERT_SPARE_GIB`).
+SPARE_GIB = 0.6
+
+
+@dataclass(frozen=True)
+class Params:
+    #: Bit rate by size: under `small_b` parameters, from `large_b`, and between.
+    bits_small: float = 4.0
+    bits: float = 3.0
+    bits_large: float = 2.0
+    small_b: float = 5e9
+    large_b: float = 100e9
+    #: With experts offloaded, the most decode may be slower than resident.
+    max_slowdown: float = 0.30
+    context: int = 32768
+    #: A share taken off the link's measured rate: misses cost more by as much.
+    derate: float = 0.0
+    #: Resident time where no fit measured one, ms; and what an expert cache's start holds
+    #: besides weights, KV and experts in VRAM, GiB (`fit.Prior.unplaced_gib`, Qwen4 on half).
+    t0_assumed_ms: float = 18.0
+    unplaced_gib: float = 2.9
+
+
+@dataclass
+class Row:
+    model: str
+    current: int | None
+    params_b: float | None = None
+    size: str | None = None
+    bits: float | None = None
+    #: The facts it is worked from, and what it needs: resident, and as judged.
+    revision: str | None = None
+    resident_gib: float | None = None
+    needs_gib: float | None = None
+    card: int | None = None
+    basis: str = ""
+
+    def to_doc(self) -> dict:
+        return asdict(self)
+
+
+def bits_of(revision: str) -> float | None:
+    m = re.search(r"(\d+(?:\.\d+)?)bpw", revision)
+    return float(m[1]) if m else None
+
+
+def card_for(gib: float) -> int | None:
+    return next((r for r in RUNGS if r - CARD_KEEPS_GIB >= gib), None)
+
+
+#: What a checkpoint holds that is not the language model a bit rate is chosen for: lookup
+#: tables, draft heads, a vision tower, the embedding. Qwen4-35B-A3B's headers say 77B with
+#: its engram tables; Qwen3.8-Flash-Next's 231B.
+ASIDE = ("vision", "engram", "mtp", "embedding")
+
+
+def parameters(base: dict | None, exl3: dict | None, bits: float | None) -> float | None:
+    """A model's language-model parameter count: from its own checkpoint's headers -- two
+    bytes a weight, one where it is FP8 -- else from a quant's at its rate; less what is
+    set aside (`ASIDE`)."""
+    if base is not None:
+        method = (base["config"].get("quantization_config") or {}).get("quant_method", "")
+        per = 1.0 if "fp8" in str(method).lower() else 2.0
+        b = base["bytes"]
+        return (b["total"] - sum(b.get(k, 0) for k in ASIDE)) / per
+    if exl3 is not None and bits:
+        b = exl3["bytes"]
+        return (b["total"] - sum(b.get(k, 0) for k in ASIDE)) * 8 / bits
+    return None
+
+
+def work_out(name: str, current: int | None, quants: list[tuple[str, dict]],
+             base: dict | None, measured: tuple[float, float] | None, link: D.Link | None,
+             p: Params) -> Row:
+    """One model's row. `quants` are (revision, facts) of its EXL3 quants; `measured` a
+    resident time and hit calibration from a fit on one card."""
+    row = Row(name, current)
+    rated = [(rev, f, bits_of(rev)) for rev, f in quants if bits_of(rev)]
+    if not rated and base is not None:
+        # No quant's headers read: the model's own, at the rate they are stored at.
+        method = (base["config"].get("quantization_config") or {}).get("quant_method", "")
+        rated = [("main (the model's own)", base, 8.0 if "fp8" in str(method).lower() else 16.0)]
+    if not rated:
+        row.basis = "no facts on the box"
+        return row
+    near = min(rated, key=lambda r: r[2])
+    count = parameters(base, near[1], near[2])
+    want = p.bits
+    if count is not None:
+        row.params_b = round(count / 1e9, 1)
+        row.size, want = (("small", p.bits_small) if count < p.small_b
+                          else ("large", p.bits_large) if count >= p.large_b
+                          else ("mid", p.bits))
+    row.bits = want
+    rev, f, b = min(rated, key=lambda r: (abs(r[2] - want), r[2]))
+    row.revision = rev
+    scale = want / b
+    # The embedding in host RAM, as the plugin keeps an EXL3 checkpoint's (`render`).
+    weights = F.weight_bytes(f, vision=False, embedding=False) * scale / GiB
+    experts = f["bytes"].get("experts", 0) * scale / GiB
+    kv = min(F.kv_bytes(f, p.context, d) for d in SMALLEST_KV) / GiB
+    resident = weights + kv + render.OVERHEAD_PER_GPU / GiB
+    row.resident_gib = round(resident, 1)
+    row.needs_gib, row.basis = row.resident_gib, "resident"
+    top_k, routed = F.top_k(f), F.routed_experts(f)
+    if top_k and routed and experts and link is not None:
+        t0, calibration = measured or (p.t0_assumed_ms, 1.0)
+        slow_link = D.Link(link.host_gbps * (1 - p.derate), None)
+        dense = weights - experts
+        floor = dense + kv + p.unplaced_gib
+        shape = D.Shape(1, top_k, experts * GiB / routed)
+
+        def slowdown(vram_gib: float) -> float:
+            vram = min(max(vram_gib - floor, 0.0), experts)
+            outside = experts - vram
+            spare = min(vram, SPARE_GIB, outside)
+            placement = D.Placement(vram, outside - spare, spare)
+            return D.predict(D.Estimate(t0, 0, t0), shape, placement, slow_link,
+                             calibration).slowdown
+        lo, hi = floor, floor + experts
+        if slowdown(hi) <= p.max_slowdown:
+            if slowdown(lo) <= p.max_slowdown:
+                hi = lo
+            for _ in range(40):
+                mid = (lo + hi) / 2
+                (hi := mid) if slowdown(mid) <= p.max_slowdown else (lo := mid)
+            row.needs_gib = round(min(hi, resident), 1)
+            row.basis = (f"experts offloaded, {p.max_slowdown:.0%} slower at most; resident "
+                         + (f"{t0:.0f} ms, measured" if measured else f"{t0:.0f} ms, assumed"))
+        else:
+            row.basis = "experts offloaded: over the slowdown cap however much is resident"
+    row.card = card_for(row.needs_gib)
+    return row
+
+
+def table(store, p: Params) -> list[Row]:
+    """Every catalogue model's row, from what the store knows."""
+    facts = {}
+    for repo, revision, doc in store.db.execute(
+            "SELECT repo, revision, facts FROM model_facts"):
+        f = json.loads(doc)
+        # As `facts._still_good`: one read from a cached snapshot before completeness was
+        # recorded may be of part of a download.
+        if not (f.get("source") == "cache" and not f.get("complete")):
+            facts[(repo, revision)] = f
+    link_doc = store.observation("link:gpu0")
+    link = D.Link(float(link_doc["uva_gbps"]), None) if link_doc else None
+    measured = _resident_times(store)
+    rows = []
+    models = [e for e in store.catalogue("model") if not e.withdrawn]
+    for model in sorted(models, key=lambda e: e.name.lower()):
+        repos = {e.doc.get("repo") for e in store.catalogue("quant", model.id)
+                 if not e.withdrawn}
+        quants = [(rev, f) for (repo, rev), f in facts.items() if repo in repos and F.exl3(f)]
+        base = facts.get((model.name, "main"))
+        rows.append(work_out(model.name, model.doc.get("min_vram"), quants, base,
+                             measured.get(model.id), link, p))
+    return rows
+
+
+def _resident_times(store) -> dict[str, tuple[float, float]]:
+    """Per base model: the least resident time a fit measured on one card, and the hit
+    calibration of that start -- the least, since a resident time too high predicts too
+    little slowdown."""
+    out: dict[str, tuple[float, float]] = {}
+    models = {i.id: i.model_id for i in store.intents()}
+    for f in store.fits():
+        slot = f.doc.get("slot") or {}
+        if (1 if slot.get("any_of") else len(slot.get("gpus") or ())) != 1:
+            continue
+        for a in f.doc.get("attempts") or []:
+            if not (a.get("resident_ms") and a.get("experts") and a.get("decode")):
+                continue
+            placement = D.Placement.of(a["experts"])
+            if placement is None:
+                continue
+            hit = a["decode"].get("hit_pct")
+            here = (float(a["resident_ms"]),
+                    D.calibrate(placement, None if hit is None else hit / 100))
+            mid = models.get(f.intent_id)
+            if mid and (mid not in out or here[0] < out[mid][0]):
+                out[mid] = here
+    return out

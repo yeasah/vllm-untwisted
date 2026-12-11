@@ -1,0 +1,78 @@
+"""The smallest card each catalogue model is practical on, worked out."""
+
+import pytest
+
+from vllm_untwisted import decode_cost as D
+from vllm_untwisted import practical as P
+from test_render import facts
+
+LINK = D.Link(23.78, None)
+
+
+def moe(weights, experts, **kw):
+    f = facts(weights=weights, experts=experts, layers=40, **kw)
+    f["config"].update(num_experts_per_tok=8, num_experts=256)
+    return f
+
+
+def test_a_dense_model_needs_its_weights_kv_and_overhead_resident():
+    row = P.work_out("org/dense", 16, [("4.0bpw", facts(weights=12.0))], None, None, LINK,
+                     P.Params())
+    # 12 GiB at 4 bpw is 9 at 3; the KV at 32K and the overhead on top.
+    assert row.bits == 3.0 and row.basis == "resident"
+    assert 10.2 < row.needs_gib < 12 and row.card == 12
+
+
+def test_the_rate_is_chosen_by_the_model_s_size():
+    def size(total_gib):
+        base = facts(weights=total_gib, exl3=False)
+        base["config"]["quantization_config"] = None
+        return P.work_out("m", None, [("4.0bpw", facts(weights=total_gib / 4))], base, None,
+                          LINK, P.Params())
+    assert (size(6.0).size, size(6.0).bits) == ("small", 4.0)          # ~3B parameters
+    assert (size(60.0).size, size(60.0).bits) == ("mid", 3.0)
+    assert (size(300.0).size, size(300.0).bits) == ("large", 2.0)
+
+
+def test_an_moe_needs_less_the_more_slowdown_it_may_take_and_more_on_a_slower_bus():
+    quants = [("3.0bpw", moe(14.0, 12.0))]
+    strict = P.work_out("m", 12, quants, None, (16.0, 1.0), LINK, P.Params(max_slowdown=0.2))
+    loose = P.work_out("m", 12, quants, None, (16.0, 1.0), LINK, P.Params(max_slowdown=0.5))
+    slow_bus = P.work_out("m", 12, quants, None, (16.0, 1.0), LINK,
+                          P.Params(max_slowdown=0.2, derate=0.5))
+    assert loose.needs_gib < strict.needs_gib < slow_bus.needs_gib <= strict.resident_gib
+    assert "measured" in strict.basis
+    assumed = P.work_out("m", 12, quants, None, None, LINK, P.Params())
+    assert "18 ms, assumed" in assumed.basis
+
+
+def test_without_a_quant_s_headers_the_model_s_own_are_scaled():
+    base = facts(weights=18.0, exl3=False)
+    base["config"]["quantization_config"] = None
+    row = P.work_out("m", 8, [], base, None, LINK, P.Params())
+    assert row.revision.startswith("main") and row.bits == 3.0
+    assert P.work_out("m", 8, [], None, None, LINK, P.Params()).basis == "no facts on the box"
+
+
+async def test_the_table_is_served_with_its_parameters(tmp_path):
+    import httpx
+    from vllm_untwisted.api import create_app
+    from vllm_untwisted.catalogue import load_shipped
+    from vllm_untwisted.manager import Manager
+    from vllm_untwisted.store import Store
+    store = Store(tmp_path / "s.db")
+    path = tmp_path / "models.yaml"
+    path.write_text("models:\n- model: 'Org/M'\n  min_vram: 24\n  quants:\n"
+                    "  - {name: 'EXL3', repo: 'org/m-exl3', revisions: '.*bpw'}\n")
+    load_shipped(store, path)
+    store.put_model_facts("org/m-exl3", "4.0bpw", {**facts(weights=12.0), "complete": True}, None)
+    app = create_app(store, Manager(store, fingerprint={}, reap_orphans=False, gpus=[]),
+                     require_login=False)
+    load_shipped(store, path)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
+        r = await c.get("/api/catalogue/practical", params={"bits": 2.0})
+        assert r.status_code == 200, r.text
+        [m] = [m for m in r.json()["models"] if m["model"] == "Org/M"]
+        assert (m["current"], m["bits"], m["card"]) == (24, 2.0, 10)
+        assert (await c.get("/api/catalogue/practical", params={"derate": 1.5})).status_code == 422
+    store.close()

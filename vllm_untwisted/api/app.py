@@ -35,7 +35,8 @@ from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from vllm_untwisted.api import access
 from vllm_untwisted.api.events import CLOSED, EventBus
 from vllm_untwisted import (adapters, choose, decode_cost, devices, engine_env, evals, facts, fit,
-                            hub_index, placement, regress, render, selection, storage, templates)
+                            hub_index, placement, practical, regress, render, selection, storage,
+                            templates)
 from vllm_untwisted.store import Intent, ids
 from vllm_untwisted.store.db import ModeLink
 from vllm_untwisted.adapters import hub_cache, snapshot
@@ -896,6 +897,20 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
     def forget_handle(handle: str) -> None:
         """Drop a retired handle or an alias."""
         app.state.store.forget_handle(handle)
+
+    @api.get("/catalogue/practical")
+    def catalogue_practical(bits_small: float = 4.0, bits: float = 3.0, bits_large: float = 2.0,
+                            max_slowdown: float = 0.30, context: int = 32768,
+                            derate: float = 0.0) -> dict:
+        """The smallest card each catalogue model is practical on, worked out from what the
+        box knows (`practical.py`) -- beside the catalogue's own `min_vram`, to judge it by."""
+        if not 0 <= derate < 1 or not 0 < max_slowdown < 1 or context < 1:
+            raise HTTPException(422, "derate is a share from 0 to under 1, the slowdown cap "
+                                "a share over 0 and under 1, the context a number of tokens")
+        params = practical.Params(bits_small=bits_small, bits=bits, bits_large=bits_large,
+                                  max_slowdown=max_slowdown, context=context, derate=derate)
+        return {"params": dataclasses.asdict(params),
+                "models": [r.to_doc() for r in practical.table(app.state.store, params)]}
 
     @api.get("/catalogue")
     def catalogue() -> list[dict]:
