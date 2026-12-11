@@ -304,7 +304,7 @@ def test_two_cards_hold_more_than_half_each_and_a_near_fit_uses_the_expert_cache
     whole = R.render("n", req(context=8192), MODEL, QUANT, near, dual, TWO)[0]
     assert whole.fits and whole.estimate.headroom < R.EXPERT_CACHE_MARGIN * whole.estimate.budget
     c = R.render("n", cached, MODEL, QUANT, near, dual, TWO)[0]
-    assert c.config.option("cpu_offload_gb") == 18
+    assert c.config.option("cpu_offload_gb") == 9           # 18 GiB of experts, 9 a rank
     # With room to spare, the experts stay where they are.
     roomy = R.render("n", cached, MODEL, QUANT, facts(weights=16.0, experts=12.0), dual, TWO)[0]
     assert roomy.config.option("cpu_offload_gb") is None
@@ -318,3 +318,13 @@ def test_an_mla_models_kv_is_counted_on_every_card_it_spans():
     one = R.render("n", req(context=65536), MODEL, QUANT, f, CARD, TWO)[0].estimate.kv
     two = R.render("n", req(context=65536), MODEL, QUANT, f, dual, TWO)[0].estimate.kv
     assert two == pytest.approx(2 * one)
+
+
+def test_the_host_allowance_is_the_engines_and_divided_among_its_ranks():
+    """vLLM's cpu_offload_gb is a rank's: a 16 GiB allowance on two cards is 8 each, not 16
+    each -- which pinned 17 GiB for a 16 GiB intent (2026-12-11)."""
+    f = facts(weights=40.0, experts=30.0)
+    want = req(context=8192, offload_gib=16.0, offload=("experts",))
+    dual = Slot("slot_d", "dual", (0, 1), 15.5)
+    assert R.render("n", want, MODEL, QUANT, f, CARD, TWO)[0].config.option("cpu_offload_gb") == 16
+    assert R.render("n", want, MODEL, QUANT, f, dual, TWO)[0].config.option("cpu_offload_gb") == 8

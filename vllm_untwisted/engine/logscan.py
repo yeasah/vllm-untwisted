@@ -172,6 +172,11 @@ EXPERTS: tuple[Pattern, ...] = (
     _p("offloaded_gib offloaded_tensors",
        r"cpu-offload: ([\d.]+)\s*GiB of EXL3 weights in (\d+) tensors across \d+ layers "
        r"offloaded"),
+    # Dense weights the allowance hosted first -- a vision tower, say -- which the expert
+    # layers' own lines never count: part of what the allowance is spent on (`fit.trim`).
+    # The plugin's text; in no capture here, whose models offload experts alone.
+    _p("offloaded_dense_gib",
+       r"offloaded to host memory, after ([\d.]+)\s*GiB of non-EXL3 weights", LIKELY),
     _p("staging_window_mib", r"cpu-offload: (?:\d+ x )?(\d+) MiB prefill staging window"),
     _p("embedding_host_gib", r"Token embedding \S+ on host: ([\d.]+)\s*GiB pinned"),
     # Never seen here: what the plugin says when offload turned out unnecessary, and when

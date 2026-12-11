@@ -263,7 +263,9 @@ def _config(name: str, req: Requirements, model: CatalogueEntry, quant: Catalogu
     if vision and req.max_pixels:
         options["mm_processor_kwargs"] = {"max_pixels": req.max_pixels}
     if offloaded > 0:
-        options["cpu_offload_gb"] = round(offloaded / GiB)
+        # Per rank, as vLLM takes it: the allowance is the intent's for the whole engine,
+        # and a TP=2 start given all of it on each rank pinned twice that (2026-12-11).
+        options["cpu_offload_gb"] = max(1, math.floor(offloaded / GiB / max(degree, 1) + 1e-9))
         options["cpu_offload_params"] = [OFFLOAD_PARAMS[f] for f in req.offload
                                          if f != "vision" or vision]
         notes.append(f"offloads {offloaded / GiB:.0f} GiB to host RAM, of the "

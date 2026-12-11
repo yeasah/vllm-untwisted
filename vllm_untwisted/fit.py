@@ -75,7 +75,7 @@ EXPERT_FACTS = ("experts_vram_pct", "experts_host_pct", "experts_disk_pct",
                 "experts_vram_gib", "experts_host_gib", "experts_disk_gib",
                 "experts_pinned_gib", "experts_spare_gib", "experts_idle_gib",
                 "offloaded_gib", "moe_layers", "experts_per_layer",
-                "experts_offloadable_gib", "expert_kv_planned_gib")
+                "experts_offloadable_gib", "expert_kv_planned_gib", "offloaded_dense_gib")
 
 #: Decode tokens a trial with an expert cache generates to be timed: the second half is
 #: what counts, once the cache has had the first to warm.
@@ -273,7 +273,10 @@ def trimmed_allowance(config: EngineConfig, experts: dict[str, str] | None) -> i
     expert cache's VRAM slots take theirs out of the host rows, and the rows they empty stay
     pinned for the engine's life. So what it needs is everything offloaded less what sits
     idle -- held rows, spare rows to swap through, and whatever else was offloaded -- in
-    whole GiB, rounded up."""
+    whole GiB, rounded up. Whatever else includes dense weights the allowance hosts first,
+    which the expert layers' lines never count: Qwen3.6-35B-A3B's 0.83 GiB vision tower,
+    left out, trimmed it from 16 GiB to 3 where it needed 4, and spilled 0.62 GiB of experts
+    to disk (2026-12-11)."""
     allowed = config.option("cpu_offload_gb")
     if not allowed or not experts or "experts_idle_gib" not in experts \
             or "offloaded_gib" not in experts:
@@ -281,7 +284,8 @@ def trimmed_allowance(config: EngineConfig, experts: dict[str, str] | None) -> i
     idle = float(experts["experts_idle_gib"])
     if idle < TRIM_AT_GIB:
         return None
-    need = math.ceil(float(experts["offloaded_gib"]) - idle)
+    dense = float(experts.get("offloaded_dense_gib") or 0.0)
+    need = math.ceil(float(experts["offloaded_gib"]) + dense - idle)
     return need if 0 < need < float(allowed) else None
 
 
@@ -1306,9 +1310,12 @@ def assess(fit, intent: Intent, slot: Slot | None, *, lora_rank=UNKNOWN,
         better.append(f"{', '.join(freed)} KV is no longer excluded")
 
     allowed = {OFFLOAD_FAMILY.get(f, f) for f in req.offload}
-    if kept.get("offload_gib") and (kept["offload_gib"] > req.offload_gib
+    # `cpu_offload_gb` is a rank's; the intent's allowance the whole engine's.
+    where = fit.doc.get("slot") or {}
+    ranks = 1 if where.get("any_of") else max(len(where.get("gpus") or ()), 1)
+    if kept.get("offload_gib") and (kept["offload_gib"] * ranks > req.offload_gib + 1e-9
                                     or not set(kept["offload_params"]) <= allowed):
-        stale_.append(f"it offloads {kept['offload_gib']:g} GiB of "
+        stale_.append(f"it offloads {kept['offload_gib'] * ranks:g} GiB of "
                       f"{', '.join(kept['offload_params'])}; the intent allows "
                       f"{req.offload_gib:g} GiB of {', '.join(req.offload) or 'nothing'}")
     elif req.offload_gib > then.offload_gib or set(req.offload) > set(then.offload):

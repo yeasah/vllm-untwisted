@@ -1571,3 +1571,19 @@ async def test_cancelling_everything_empties_the_queue_first(box, monkeypatch):
     assert r == {"cancelled": True, "unqueued": 1}
     await asyncio.sleep(0.2)
     assert app.state.fit_queue == [] and (app.state.fitting is None or app.state.fitting.done())
+
+
+def test_a_trim_counts_the_dense_weights_the_allowance_hosts_first():
+    """Qwen3.6-35B-A3B on two cards: 8.48 GiB of experts offloaded a rank, 5.71 idle, after
+    0.83 GiB of its vision tower -- 4 GiB needed, where leaving the tower out said 3 and
+    spilled experts to disk."""
+    from vllm_untwisted.engine import EngineConfig
+    cfg = EngineConfig(name="c", options={"model": "m", "cpu_offload_gb": 16})
+    experts = {"experts_idle_gib": "5.71", "offloaded_gib": "8.48"}
+    assert fit.trimmed_allowance(cfg, experts) == 3
+    assert fit.trimmed_allowance(cfg, {**experts, "offloaded_dense_gib": "0.83"}) == 4
+    from vllm_untwisted.engine.logscan import LogScanner
+    s = LogScanner()
+    s.feed("(Worker_TP0 pid=1) INFO [cpu_offload.py:1662] cpu-offload: 8.48 GiB of EXL3 weights in 23160 "
+           "tensors across 40 layers offloaded to host memory, after 0.83 GiB of non-EXL3 weights")
+    assert (s.facts["offloaded_gib"], s.facts["offloaded_dense_gib"]) == ("8.48", "0.83")
