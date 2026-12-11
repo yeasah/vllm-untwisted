@@ -303,7 +303,7 @@ function Delete({ intent, onDeleted }: { intent: Intent; onDeleted: () => void }
   return (
     <span className="confirm">
       {error ? <span className="error">{error} </span>
-             : <span>delete {intent.handle} and its fits? </span>}
+             : <span>delete {intent.handle}{intent.configuration ? ", its fits and the configuration it runs" : " and its fits"}? </span>}
       {!error && (
         <Act run={() => api.deleteIntent(intent.id).then(onDeleted)
                                  .catch((e) => setError(e.message))}>delete</Act>

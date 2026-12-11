@@ -980,14 +980,21 @@ class Store:
     @_locked
     def delete_intent(self, ref: str) -> None:
         """An intent, its fits, and the configurations they found -- which were its own --
-        unless another intent was linked to one by hand."""
+        unless another intent was linked to one by hand. And the configuration it was
+        linked to by hand, unless another intent or a fit runs it: pasted for it on the
+        Models page, nothing else showed or ran it after (a "test" one, found still naming
+        its revision on the Storage page, 2026-12-11)."""
         intent = self._require_intent(ref)
         found = [r["config_id"] for r in self.db.execute(
             "SELECT config_id FROM fits WHERE intent_id = ? AND config_id IS NOT NULL",
             (intent.id,)).fetchall()]
+        own = intent.configuration_id
         self.db.execute("DELETE FROM intents WHERE id = ?", (intent.id,))
         linked = {i.configuration_id for i in self.intents()}
-        for cid in found:
+        fitted = {r["config_id"] for r in self.db.execute(
+            "SELECT config_id FROM fits WHERE intent_id != ? AND config_id IS NOT NULL",
+            (intent.id,)).fetchall()}
+        for cid in found + ([own] if own and own not in found and own not in fitted else []):
             if cid not in linked:
                 self.db.execute("DELETE FROM configs WHERE id = ?", (cid,))
         if self.settings()["default_intent"] == intent.id:

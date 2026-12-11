@@ -2008,3 +2008,27 @@ def test_what_a_start_held_besides_its_weights_kv_and_experts_is_learned_and_use
     # Less of the card for experts than the render's overhead alone leaves: slower.
     assert fit.predicted_slowdown(c, 9.0 * G, (8, 256), told) > \
         fit.predicted_slowdown(c, 9.0 * G, (8, 256), guessed)
+
+
+async def test_deleting_an_intent_takes_the_configuration_it_was_linked_to_unless_shared(box):
+    """Pasted on the Models page for one intent, a configuration nothing shows or runs
+    once that intent is gone -- it went on naming its weights on the Storage page."""
+    from vllm_untwisted.engine import EngineConfig
+    c, store, app = box
+    pasted = store.add(EngineConfig(name="test", options={"model": "org/m-exl3"}),
+                       origin="imported")
+    store.add_intent("Test", "test", pasted)
+    assert (await c.delete("/api/intents/Test")).status_code == 204
+    assert store.get(pasted) is None
+    # Linked to two: the one left keeps it.
+    shared = store.add(EngineConfig(name="shared", options={"model": "org/m-exl3"}))
+    store.add_intent("One", "one", shared)
+    store.add_intent("Two", "two", shared)
+    assert (await c.delete("/api/intents/One")).status_code == 204
+    assert store.get(shared) is not None
+    # What another intent's fit found, linked to by hand: that intent still runs it.
+    await run_fit(c, app, slot="card0")
+    found = store.get("Coder @ card0").id
+    store.add_intent("Borrower", "borrower", found)
+    assert (await c.delete("/api/intents/Borrower")).status_code == 204
+    assert store.get(found) is not None

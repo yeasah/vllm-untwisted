@@ -10,6 +10,8 @@ import { Act } from "../components/Act";
 interface Rev {
   commit: string; commits: string[]; names: string[]; files: number; bytes: number;
   own_bytes: number; downloaded_at: number; used_by: string[]; running: string[];
+  /** Configurations that name it but nothing runs. */
+  unlinked?: string[];
 }
 interface CachedRepo { kind: string; repo: string; bytes: number; incomplete_bytes: number; revisions: Rev[] }
 interface Download {
@@ -171,7 +173,9 @@ function RevRow({ repo, rev, onRemoved }: { repo: CachedRepo; rev: Rev; onRemove
       <td>{size(rev.bytes)}</td>
       <td>{size(rev.own_bytes)}</td>
       <td>{ago(rev.downloaded_at)}</td>
-      <td>{rev.running.length ? <b>running</b> : rev.used_by.join(", ") || <span className="quiet">nothing</span>}</td>
+      <td>{rev.running.length ? <b>running</b> : rev.used_by.join(", ") || <span className="quiet">nothing</span>}
+        {rev.unlinked?.length ? <span className="quiet" title="saved configurations that name it, which no model runs">
+          {" "}(named by {rev.unlinked.join(", ")}, unlinked)</span> : null}</td>
       <td>
         {error && <span className="error">{error} </span>}
         {!asking ? (

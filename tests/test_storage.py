@@ -160,8 +160,16 @@ async def test_the_cache_is_listed_with_what_names_each_revision_and_taken_from(
     d = (await api.get("/api/storage")).json()
     [repo] = d["repos"]
     by = {r["names"][0]: r for r in repo["revisions"]}
-    assert by["6.0bpw"]["used_by"] == ["six"] and by["4.0bpw"]["used_by"] == []
+    # Named by a configuration nothing runs: no use of the weights, but said.
+    assert (by["6.0bpw"]["used_by"], by["6.0bpw"]["unlinked"]) == ([], ["six"])
+    assert by["4.0bpw"]["used_by"] == [] and by["4.0bpw"]["unlinked"] == []
     assert d["disk"]["free"] > 0
+    # Run by an intent: a use.
+    six = (await api.get("/api/configs/six")).json()["id"]
+    assert (await api.post("/api/intents", json={"name": "Six", "handle": "six",
+                                                 "configuration": six})).status_code == 201
+    by = {r["names"][0]: r for r in (await api.get("/api/storage")).json()["repos"][0]["revisions"]}
+    assert (by["6.0bpw"]["used_by"], by["6.0bpw"]["unlinked"]) == (["six"], [])
     r = await api.delete("/api/storage", params={"kind": "model", "repo": "org/m-exl3",
                                                  "commit": "a" * 40})
     assert r.json()["freed"] == 4000

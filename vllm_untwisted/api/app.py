@@ -2543,19 +2543,25 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
 
     # -- storage: what the hub cache holds ----------------------------------------------------
 
-    def _uses(repo: str, rev) -> tuple[list[str], list[str]]:
-        """The configurations that name a revision, and the live engines running one."""
+    def _uses(repo: str, rev) -> tuple[list[str], list[str], list[str]]:
+        """The configurations that would run a revision -- an intent's, linked by hand or
+        kept by a fit -- the live engines running one, and configurations that name it but
+        that nothing runs: kept, but no reason to keep the weights."""
         names = set(rev.names) | {rev.commit}
+        store = app.state.store
 
         def names_it(config) -> bool:
             if config.option("model") != repo:
                 return False
             asked = config.option("revision")
             return (asked or "main") in names
-        configs = [e.name for e in app.state.store.list() if names_it(e.config)]
+        run = {i.configuration_id for i in store.intents()} | \
+            {f.config_id for f in store.fits() if f.config_id}
+        naming = [e for e in store.list() if names_it(e.config)]
         engines = [e.id for e in app.state.manager.live()
                    if names_it(e.launched or e.entry.config)]
-        return configs, engines
+        return ([e.name for e in naming if e.id in run], engines,
+                [e.name for e in naming if e.id not in run])
 
     async def _shared(cache: Path, sweep=None) -> dict | None:
         """The shared blob store, by the library in the engine's environment: None where
@@ -2583,7 +2589,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         for r in storage.scan(cache):
             doc = r.to_doc()
             for rev, out in zip(r.revisions, doc["revisions"]):
-                out["used_by"], out["running"] = _uses(r.repo, rev)
+                out["used_by"], out["running"], out["unlinked"] = _uses(r.repo, rev)
             repos.append(doc)
         try:
             disk = shutil.disk_usage(cache)
@@ -2613,7 +2619,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                       for rev in r.revisions if rev.commit == commit), None)
         if found is None:
             raise HTTPException(404, f"no revision {commit[:12]} of {repo} in the cache")
-        _, running = _uses(repo, found)
+        _, running, _ = _uses(repo, found)
         if running:
             raise HTTPException(409, f"{repo} at {', '.join(found.names) or commit[:12]} is "
                                 f"running ({running[0]}); stop it first")
