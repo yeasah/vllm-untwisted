@@ -189,6 +189,73 @@ class QuantOption:
     variant: C.Variant
     candidates: Sequence[Candidate]
     choice: dict
+    #: Its routed experts, bytes, the whole model's: where it has any.
+    experts_bytes: float | None = None
+
+
+#: Host rows the expert cache keeps spare to swap through, a rank, at most: carved from
+#: the pinned share, so as many experts' worth go to disk however large the allowance.
+#: 0.10-0.94 GiB on Qwen4's starts, never more than its experts in VRAM (2026-12-11).
+EXPERT_SPARE_GIB = 0.6
+
+
+@dataclass(frozen=True)
+class Prior:
+    """A decode measured before, of this model on cards like the slot's: what predicts
+    another placement's speed before anything is started here (`predicted_slowdown`).
+    The resident time (T0) held within a slot across quants -- 14-16 ms on Qwen4's half,
+    18-19 on single -- but not across slots (26-28 on dual, split over two cards), so the
+    slot's own is taken first, and otherwise the least of like slots': a T0 too high
+    predicts too little slowdown (2026-12-11)."""
+    resident_ms: float
+    scale: float
+    link: D.Link
+    #: Where it was measured, to say so.
+    source: str
+    #: GiB a rank its start held besides the weights, the KV the headers predict and its
+    #: experts in VRAM: what the expert cache's own estimate leaves out -- vLLM's KV over
+    #: the headers', activations, graphs, the plugin's staging -- 1.2-1.6 GiB more than
+    #: the render's overhead on Qwen4's half (2026-12-11). None where it cannot be told.
+    unplaced_gib: float | None = None
+
+
+def unplaced(vram_gib: float, ranks: int, facts: dict, context: int, dtype: str,
+             reserve: float, experts_vram_gib: float) -> float:
+    """`Prior.unplaced_gib`, from a start's slot (`vram_gib` a card, `ranks` of them), its
+    checkpoint's facts, the context, KV type and reserve it started with, and the experts
+    its expert cache placed in VRAM, a rank."""
+    weights = F.weight_bytes(facts, vision=False, embedding=not F.exl3(facts))
+    dense = weights - facts["bytes"].get("experts", 0)
+    kv = F.kv_bytes(facts, context, dtype) * reserve
+    return vram_gib - (dense + kv) / ranks / GiB - experts_vram_gib
+
+
+def predicted_slowdown(cand: Candidate, experts_bytes: float | None,
+                       moe: tuple[int, int] | None, prior: Prior | None) -> float | None:
+    """How much slower than resident a candidate decodes, before it is started: its
+    experts placed as the expert cache places them -- VRAM what the budget leaves after
+    the rest of the weights, the KV at its reserve and the overhead; the host allowance,
+    less its spare rows, what it can; the disk the rest -- and costed from a decode
+    measured before (`Prior`). 0 for a candidate with nothing offloaded; None without a
+    prior or what to place."""
+    e = cand.estimate
+    if not e.offloaded:
+        return 0.0
+    if prior is None or not experts_bytes or moe is None or not moe[1]:
+        return None
+    ranks = max(len(cand.slot.gpus), 1) if not cand.slot.any_of else 1
+    dense = e.weights - experts_bytes
+    rest = prior.unplaced_gib * GiB * ranks if prior.unplaced_gib is not None else e.overhead
+    vram = min(max(e.budget - rest - e.kv - dense, 0.0), experts_bytes)
+    outside = experts_bytes - vram
+    spare = min(vram, EXPERT_SPARE_GIB * GiB * ranks)
+    host = max(min(outside, e.offloaded) - spare, 0.0)
+    placement = D.Placement(vram / ranks / GiB, host / ranks / GiB,
+                            (outside - host) / ranks / GiB)
+    top_k, per_layer = moe
+    shape = D.Shape(1, top_k, experts_bytes / ranks / per_layer)
+    base = D.Estimate(prior.resident_ms, 0.0, prior.resident_ms)
+    return D.predict(base, shape, placement, prior.link, prior.scale).slowdown
 
 
 @dataclass
@@ -354,7 +421,8 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                    accept: asyncio.Event | None = None,
                    refused_before: dict[str, str] | None = None,
                    learn_refusal: Callable[[str, str], None] | None = None,
-                   occupied: Callable[[], Awaitable[str | None]] | None = None
+                   occupied: Callable[[], Awaitable[str | None]] | None = None,
+                   prior: Prior | None = None
                    ) -> SlotResult:
     """Fit an intent to one slot (`docs/design/intents.md`, "Bounds and priorities").
 
@@ -570,7 +638,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
     # What the slot's last fit kept: a start of the same, a hair over the bound, is let pass
     # -- a refit should not change its mind on a decode's noise.
     before = store.get_fit(intent.id, slot.id)
-    kept_before = (before.doc.get("kept") or {}) if before is not None else {}
+    held = anchor_of(before.doc if before is not None else None)
 
     def lenient(attempt: Attempt, slowdown: float, points: list[C.Point],
                 key: tuple) -> str | None:
@@ -579,10 +647,8 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         have to be downloaded. None if neither, or if it is over by more."""
         if not 0 < slowdown - req.max_slowdown <= SLOWDOWN_SLACK:
             return None
-        q = kept_before.get("quant") or {}
-        was = f"{q['quant']}@{q['revision']}" if q.get("quant") else None
-        if kept_before and kept_before.get("kv_cache_dtype") == attempt.kv_cache_dtype \
-                and was == attempt.quant:
+        if held is not None and (held["quant"], held["kv_cache_dtype"]) == \
+                (attempt.quant, attempt.kv_cache_dtype):
             return "it is what the last fit kept"
         instead = C.best([p for p in points if p.key != key], req.prefer)
         if instead is not None and not instead.measured and not instead.cached:
@@ -760,11 +826,22 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                 # download has failed, of those already here.
                 pool = options if not unfetchable else {
                     k: o for k, o in options.items() if o.variant.cached or k == rep_key}
-                nxt = smaller_quant(pool, rep_key, mine, req, kv_bytes)
+                def likely(o: QuantOption) -> bool:
+                    c = next(iter(o.candidates), None)
+                    slow = None if c is None else predicted_slowdown(c, o.experts_bytes, moe,
+                                                                     prior)
+                    return slow is not None and slow <= req.max_slowdown
+                nxt = smaller_quant(pool, rep_key, mine, req, kv_bytes, likely)
                 if nxt is None:
                     break
                 cascades += 1
-                mine[-1].detail += f"; {nxt.variant.key} is small enough to try instead"
+                c0 = next(iter(nxt.candidates), None)
+                slow = None if c0 is None else predicted_slowdown(c0, nxt.experts_bytes, moe,
+                                                                  prior)
+                mine[-1].detail += (f"; {nxt.variant.key} is small enough to try instead"
+                                    + (f", predicted ~{pct(slow, req.max_slowdown)} slower "
+                                       f"(from {prior.source})"
+                                       if slow and prior is not None else ""))
             _publish_attempt(publish, intent, slot, mine[-1], of)
             options = rebased(options, nxt.variant)
             rep_key = nxt.variant.key
@@ -981,6 +1058,24 @@ def refusals(attempts: list[Attempt]) -> dict[str, str]:
     return out
 
 
+def anchor_of(doc: dict | None) -> dict | None:
+    """What a slot's fit chose within the bounds as they stand -- its quant and KV type --
+    and what a refit a hair over them keeps to (`SLOWDOWN_SLACK`). Not what was kept by
+    being let pass: that carries the anchor before it, so a refit's leniency never moves
+    the anchor and refits cannot creep up or down the ladder by it. A fit from before
+    anchors was recorded: what it kept, unless that was let pass."""
+    if doc is None:
+        return None
+    if "anchor" in doc:
+        return doc["anchor"]
+    kept = doc.get("kept") or {}
+    if not kept or kept.get("lenient"):
+        return None
+    q = kept.get("quant") or {}
+    return {"quant": f"{q['quant']}@{q['revision']}" if q.get("quant") else None,
+            "kv_cache_dtype": kept.get("kv_cache_dtype", "auto")}
+
+
 def launched_as(engine) -> tuple[str, str]:
     """An engine's configuration file as it was written, and the command that started it --
     the port its own, the file wherever it is saved, and the environment it was given in
@@ -1006,7 +1101,8 @@ def runs_as(config: EngineConfig, port: int = 8000) -> tuple[str, str]:
 
 
 def smaller_quant(options: dict[str, QuantOption], measured: str, attempts: list[Attempt],
-                  req: Requirements, kv_bytes) -> QuantOption | None:
+                  req: Requirements, kv_bytes,
+                  likely: Callable[[QuantOption], bool] | None = None) -> QuantOption | None:
     """The quant to measure next, when `measured` held nothing at the floor: the best the
     rule allows whose weights are smaller by what the refusals said was missing -- the
     context short of what vLLM said it could hold, in the KV type that held the most, at
@@ -1020,10 +1116,13 @@ def smaller_quant(options: dict[str, QuantOption], measured: str, attempts: list
         best = max(held, key=lambda a: a.could_hold)
         gap = max(need - best.could_hold, 0) * kv_bytes(best.kv_cache_dtype) / GiB
     here = options[measured].variant.weights_gib
-    for key, o in options.items():              # best first, as the rule ranks them
-        if key != measured and o.variant.weights_gib < here - max(gap, 0.01):
-            return o
-    return None
+    small = [o for key, o in options.items()    # best first, as the rule ranks them
+             if key != measured and o.variant.weights_gib < here - max(gap, 0.01)]
+    # Of those, the best predicted to decode within the slowdown allowed, where that can be
+    # predicted: the one likeliest kept, rather than each step down measured -- and perhaps
+    # downloaded -- on the way to it.
+    return next((o for o in small if likely is not None and likely(o)),
+                small[0] if small else None)
 
 
 def rebased(options: dict[str, QuantOption], new: C.Variant) -> dict[str, QuantOption]:
@@ -1316,6 +1415,14 @@ def keep(store: Store, intent: Intent, result: SlotResult, *,
     # The last that held: a trimmed allowance, when one was kept.
     winning = result.accepted or next((a for a in reversed(result.attempts)
                                         if a.outcome == FITS), None)
+    provides = _provides(store, result.config_id, winning, result.quant)
+    if provides is not None and winning is not None and not winning.lenient \
+            and not result.degraded:
+        q = result.quant or {}
+        anchor = {"quant": f"{q['quant']}@{q['revision']}" if q.get("quant") else None,
+                  "kv_cache_dtype": provides["kv_cache_dtype"]}
+    else:
+        anchor = anchor_of(old.doc if old is not None else None)
     store.put_fit(intent.id, slot.id, result.config_id, TIER, {
         "requirements": intent.requirements.to_doc(),
         "need_tokens": need_tokens(intent.requirements),
@@ -1323,7 +1430,9 @@ def keep(store: Store, intent: Intent, result: SlotResult, *,
                  "devices": list(slot.devices), "any_of": slot.any_of},
         "measured": winning.to_doc() if winning else None,
         # What the configuration kept provides, which later bounds are judged against.
-        "kept": _provides(store, result.config_id, winning, result.quant),
+        "kept": provides,
+        # What the bounds chose, strictly: what a refit a hair over keeps to.
+        "anchor": anchor,
         # What a change of modes is judged against (`lora_outgrown`): without a winner,
         # what its starts ran with.
         "lora_rank": winning.lora_rank if winning else max(

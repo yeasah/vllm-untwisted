@@ -1891,3 +1891,120 @@ async def test_a_start_a_hair_over_is_let_pass_rather_than_download_the_next(out
     assert "let pass: EXL3@4.0bpw would have to be downloaded instead" in first[1]["detail"]
     assert store.get("Coder @ card0").config.option("revision") == "6.0bpw"
     assert not (tmp_path / "hub" / "models--org--m-exl3" / "snapshots" / "c-4.0bpw").exists()
+
+
+async def test_a_fit_let_pass_moves_no_anchor_and_a_refit_without_the_reason_moves_on(
+        outgrowing, tmp_path):
+    """Let pass because 4.0bpw would have to be downloaded: what is kept anchors nothing.
+    With 4.0bpw here, the refit judges 6.0bpw by the bound itself -- it does not keep
+    6.0bpw as what the last fit kept, and the ladder does not creep by leniency."""
+    import shutil
+    c, store, app = outgrowing
+    downloaded(tmp_path / "hub", "org/m-exl3", "6.0bpw")
+    for gone in ("3.0bpw", "4.0bpw"):
+        shutil.rmtree(tmp_path / "hub" / "models--org--m-exl3" / "snapshots" / f"c-{gone}")
+    slowdown_allowed(store, 0.09)
+    await run_fit(c, app, slot="card0")
+    intent = store.get_intent("Coder")
+    [first] = store.fits(intent.id)
+    assert first.doc["kept"]["lenient"] and first.doc["anchor"] is None
+    downloaded(tmp_path / "hub", "org/m-exl3", "4.0bpw")
+    again = done(await run_fit(c, app, slot="card0"))
+    assert not any("what the last fit kept" in a["detail"] for a in again.values())
+    assert store.get("Coder @ card0").config.option("revision") == "4.0bpw"
+    [second] = store.fits(intent.id)
+    assert second.doc["anchor"] == {"quant": "EXL3@4.0bpw",
+                                   "kv_cache_dtype": second.doc["kept"]["kv_cache_dtype"]}
+
+
+def test_an_anchor_is_what_was_kept_within_the_bounds():
+    kept = {"quant": {"quant": "EXL3", "revision": "4.0bpw"}, "kv_cache_dtype": "fp8"}
+    assert fit.anchor_of({"kept": kept}) == {"quant": "EXL3@4.0bpw", "kv_cache_dtype": "fp8"}
+    assert fit.anchor_of({"kept": {**kept, "lenient": "x"}}) is None
+    assert fit.anchor_of({"kept": {**kept, "lenient": "x"}, "anchor": {"quant": "q"}}) == \
+        {"quant": "q"}
+    assert fit.anchor_of(None) is None
+
+
+def test_a_slowdown_is_predicted_from_where_the_experts_would_be_placed():
+    from vllm_untwisted.render import Candidate, Estimate
+    from vllm_untwisted.engine import EngineConfig
+    from vllm_untwisted.store import Slot
+    slot = Slot(id="s", name="card0", gpus=(0,), vram_gib=15.5)
+    prior = fit.Prior(10.0, 1.0, D.Link(20.0, 2.0), "a start on card0")
+    G = 2**30
+
+    def cand(experts_room_gib, offloaded=16):
+        # 15.5 GiB budget, 1 GiB overhead, 2 GiB KV, 3 GiB dense: 9.5 GiB for experts,
+        # less what `experts_room_gib` takes away.
+        e = Estimate(weights=(3 + 16) * G, kv=(2 + 9.5 - experts_room_gib) * G, overhead=1 * G,
+                     offloaded=offloaded * G, budget=15.5 * G)
+        return Candidate(slot, EngineConfig(name="c", options={"model": "m"}), e)
+    moe = (8, 256)
+    assert fit.predicted_slowdown(cand(9.5, offloaded=0), 16 * G, moe, prior) == 0.0
+    assert fit.predicted_slowdown(cand(9.5), 16 * G, moe, None) is None
+    more, less = (fit.predicted_slowdown(cand(r), 16 * G, moe, prior) for r in (9.5, 4.0))
+    assert 0 < more < less < 1
+
+
+async def test_with_a_decode_measured_before_the_likeliest_kept_is_measured_first(
+        outgrowing, tmp_path):
+    """6.0bpw is the best downloaded and fits by the estimate, but a decode measured on
+    the slot before says it would be far over the slowdown allowed: 4.0bpw, predicted
+    resident, is measured first -- not 6.0bpw only to step down from it."""
+    c, store, app = outgrowing
+    downloaded(tmp_path / "hub", "org/m-exl3", "6.0bpw")
+    slowdown_allowed(store, 0.05)
+    intent = store.get_intent("Coder")
+    card0 = next(s for s in app.state.manager.slots() if s.name == "card0")
+    store.put_fit(intent.id, card0.id, None, fit.TIER, {
+        "slot": {"name": "card0", "gpus": [0]},
+        "attempts": [{"quant": "EXL3@6.0bpw", "resident_ms": 10.0,
+                      "experts": {"experts_vram_gib": "5", "experts_host_gib": "11",
+                                  "experts_disk_gib": "0"},
+                      "decode": {"hit_pct": 70.0, "warm_ms": 14.0}}]})
+    events = await run_fit(c, app, slot="card0")
+    said = [e.data["detail"] for e in events if e.type == "fit.planning"]
+    assert any("measuring EXL3@4.0bpw first" in s and "from EXL3@6.0bpw on card0" in s
+               for s in said), said
+    assert done(events)[1]["quant"] == "EXL3@4.0bpw"
+
+
+def test_a_step_down_skips_what_is_predicted_too_slow():
+    """Short of KV at 4.17bpw: 3.65bpw frees enough, but is predicted far over the slowdown
+    allowed; 2.65bpw is predicted within it -- the step is to 2.65bpw (Qwen4 on half)."""
+    from vllm_untwisted import choose as C
+    opts = {k: fit.QuantOption(C.Variant(k, q, weights_gib=w), [], {})
+            for k, q, w in (("4.17", 4.17, 0.0), ("3.65", 3.65, -1.0), ("2.65", 2.65, -2.5))}
+    short = [fit.Attempt(1, "fp8", 0.0, outcome=fit.SHORT, could_hold=249_216, quant="4.17")]
+    req = Requirements(quant="q", context=262_144)
+    assert fit.smaller_quant(opts, "4.17", short, req, None).variant.key == "3.65"
+    assert fit.smaller_quant(opts, "4.17", short, req, None,
+                             lambda o: o.variant.key == "2.65").variant.key == "2.65"
+    # Nothing predicted within: the first small enough, as before.
+    assert fit.smaller_quant(opts, "4.17", short, req, None,
+                             lambda o: False).variant.key == "3.65"
+
+
+def test_what_a_start_held_besides_its_weights_kv_and_experts_is_learned_and_used():
+    """Qwen4 on half held ~2.9 GiB a rank the render's overhead does not count: learned
+    from one start, it places the next quant's experts where the expert cache did."""
+    from vllm_untwisted.render import Candidate, Estimate
+    from vllm_untwisted.engine import EngineConfig
+    from vllm_untwisted.store import Slot
+    G = 2**30
+    f = facts(weights=12.0, experts=9.0, layers=4, max_pos=262144)
+    dense = (F.weight_bytes(f, vision=False, embedding=not F.exl3(f)) - 9.0 * G) / G
+    kv = F.kv_bytes(f, 32_000, "fp8") / G
+    assert fit.unplaced(7.75, 1, f, 32_000, "fp8", 1.0, 0.5) == pytest.approx(
+        7.75 - dense - kv - 0.5)
+    slot = Slot(id="s", name="half", gpus=(0,), vram_gib=7.75)
+    e = Estimate(weights=(dense + 9.0) * G, kv=kv * G, overhead=1.0 * G, offloaded=16 * G,
+                 budget=7.75 * G)
+    c = Candidate(slot, EngineConfig(name="c", options={"model": "m"}), e)
+    link = D.Link(20.0, 2.0)
+    told = fit.Prior(10.0, 1.0, link, "x", unplaced_gib=3.0)
+    guessed = fit.Prior(10.0, 1.0, link, "x")
+    # Less of the card for experts than the render's overhead alone leaves: slower.
+    assert fit.predicted_slowdown(c, 9.0 * G, (8, 256), told) > \
+        fit.predicted_slowdown(c, 9.0 * G, (8, 256), guessed)

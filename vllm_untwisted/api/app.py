@@ -21,6 +21,7 @@ import contextlib
 import json
 import logging
 import math
+import os
 import re
 import shutil
 import time
@@ -33,8 +34,8 @@ from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 
 from vllm_untwisted.api import access
 from vllm_untwisted.api.events import CLOSED, EventBus
-from vllm_untwisted import (adapters, choose, devices, engine_env, evals, facts, fit, hub_index,
-                            placement, render, selection, storage, templates)
+from vllm_untwisted import (adapters, choose, decode_cost, devices, engine_env, evals, facts, fit,
+                            hub_index, placement, render, selection, storage, templates)
 from vllm_untwisted.store import Intent, ids
 from vllm_untwisted.store.db import ModeLink
 from vllm_untwisted.adapters import hub_cache, snapshot
@@ -1203,6 +1204,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                 result = await fit.fit_slot(
                     accept=accept, refused_before=refused_before, learn_refusal=learn_refusal,
                     occupied=lambda slot=slot: _occupied(slot),
+                    prior=_decode_prior(intent.model_id, slot),
                     store=app.state.store, manager=app.state.manager, intent=intent,
                     slot=slot, candidates=[] if quants else cands,
                     launcher=app.state.launcher,
@@ -1260,6 +1262,71 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                 bus.publish("fit.done", intent=intent.id, name=intent.name, fitted=found,
                             cancelled=True)
         bus.publish("fit.done", intent=intent.id, name=intent.name, fitted=found)
+
+    def _decode_prior(model_id: str | None, slot) -> "fit.Prior | None":
+        """A decode of this base model measured before (`fit.Prior`): on this slot, the
+        latest; else on slots of the same number of like cards, the least resident time.
+        With the link's rate as measured (`fit.box_link`), not measured here: none known,
+        no prior."""
+        if model_id is None:
+            return None
+        store, manager = app.state.store, app.state.manager
+        arch = {g.index: g.arch or g.name for g in manager.gpus}
+
+        def kind(gpus, any_of) -> tuple:
+            return (1 if any_of else len(gpus), tuple(sorted({arch.get(i, "") for i in gpus})))
+        mine = kind(slot.gpus, slot.any_of)
+        same, like = [], []
+        for intent in store.intents():
+            if intent.model_id != model_id:
+                continue
+            for f in store.fits(intent.id):
+                where = f.doc.get("slot") or {}
+                for a in f.doc.get("attempts") or []:
+                    if not (a.get("resident_ms") and a.get("experts") and a.get("decode")):
+                        continue
+                    hit = a["decode"].get("hit_pct")
+                    placement = decode_cost.Placement.of(a["experts"])
+                    if placement is None:
+                        continue
+                    scale = decode_cost.calibrate(placement, None if hit is None else hit / 100)
+                    row = (f.fitted_at, float(a["resident_ms"]), scale,
+                           f"{a.get('quant') or 'a start'} on {where.get('name', 'a slot')}",
+                           (a, where, (f.doc.get("requirements") or {}).get("at_least", {})))
+                    if f.slot_id == slot.id:
+                        same.append(row)
+                    elif kind(where.get("gpus") or (), where.get("any_of")) == mine:
+                        like.append(row)
+        if same:
+            _, t0, scale, source, (a, where, bounds) = max(same, key=lambda r: r[0])
+        elif like:
+            _, t0, scale, source, (a, where, bounds) = min(like, key=lambda r: r[1])
+        else:
+            return None
+        # What the start held besides weights, KV and experts in VRAM, where the facts of
+        # what it started are known.
+        rest = None
+        name, _, rev = (a.get("quant") or "").partition("@")
+        entry = store.find_entry("quant", name, model_id) if rev else None
+        known = store.model_facts(entry.doc["repo"], rev) if entry else None
+        if known and where.get("vram_gib") and a.get("context"):
+            with contextlib.suppress(KeyError, TypeError, ValueError):
+                rest = fit.unplaced(
+                    float(where["vram_gib"]),
+                    1 if where.get("any_of") else max(len(where.get("gpus") or ()), 1),
+                    known["facts"], int(a["context"]), a["kv_cache_dtype"],
+                    float(bounds.get("kv_reserve", 1.0)),
+                    float(a["experts"]["experts_vram_gib"]))
+        link = store.observation(f"link:gpu{(slot.gpus or (0,))[0]}")
+        if link is None:
+            return None
+        try:
+            disk = store.observation(f"disk:dev{os.stat(hub_cache()).st_dev}")
+        except OSError:
+            disk = None
+        return fit.Prior(t0, scale, decode_cost.Link(float(link["uva_gbps"]),
+                                                     float(disk["gbps"]) if disk else None),
+                         source, rest)
 
     async def _occupied(slot) -> str | None:
         try:
@@ -1425,6 +1492,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
             result = await fit.fit_slot(
                 refused_before=refused_before, learn_refusal=learn_refusal,
                 occupied=lambda: _occupied(slot),
+                prior=_decode_prior(stand_in.model_id, slot),
                 store=store, manager=app.state.manager, intent=stand_in, slot=slot,
                 candidates=[] if quants else cands, launcher=app.state.launcher,
                 launch=lambda engine: launch(app, engine),
@@ -2223,10 +2291,6 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                 return _cached(store.get_entry(c.quant_id).doc["repo"], c.revision)
             smallest = sorted(rendered, key=lambda r: (not cached(r[0]),
                                                        r[1][0].estimate.weights))
-            first = next((r for r in rendered if r[1][0].fits and cached(r[0])),
-                         next((r for r in rendered if r[1][0].fits), smallest[0]))
-            rendered.remove(first)
-            rendered.insert(0, first)
 
             def sizes(c):
                 f = found[c.key]
@@ -2234,6 +2298,31 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                                              embedding=not facts.exl3(f))
                 experts = f["bytes"].get("experts", 0)
                 return weights - experts, experts
+            first = next((r for r in rendered if r[1][0].fits and cached(r[0])),
+                         next((r for r in rendered if r[1][0].fits), smallest[0]))
+            # With a decode of this model measured before on cards like these: the best
+            # predicted to decode within the slowdown allowed -- the likeliest kept --
+            # downloaded or not: one measured only to be too slow costs a start, and the
+            # download of whatever is tried after it anyway (Qwen4 on half started at
+            # 4.17bpw, ~60% slower, and walked down to 2.17bpw, 2026-12-11).
+            prior = _decode_prior(intent.model_id, slot)
+            some = next(iter(found.values()), None)
+            moe = (facts.top_k(some), facts.routed_experts(some)) if some and \
+                facts.top_k(some) and facts.routed_experts(some) else None
+
+            def slowdown(r):
+                return fit.predicted_slowdown(r[1][0], sizes(r[0])[1] or None, moe, prior)
+            likely = [r for r in rendered if r[1][0].fits
+                      and (x := slowdown(r)) is not None and x <= req.max_slowdown]
+            if prior is not None and likely and likely[0] is not first:
+                was = slowdown(first)
+                first = likely[0]
+                say(f"measuring {first[0].key} first: predicted ~{slowdown(first):.0%} slower "
+                    f"than resident, from {prior.source}"
+                    + (f" (the best downloaded, ~{was:.0%})" if was else ""))
+            rendered.remove(first)
+            rendered.insert(0, first)
+
             dense0, experts0 = sizes(first[0])
             options = []
             for c, cands in rendered:
@@ -2245,7 +2334,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                                    expert_ratio=experts / experts0 if experts0 else 1.0,
                                    # The one measured first is fetched to be measured.
                                    cached=c is first[0] or cached(c)),
-                    cands, _choice_out(c)))
+                    cands, _choice_out(c), experts_bytes=experts or None))
             out.append((slot, options, None))
         return out
 
