@@ -588,6 +588,44 @@ describe("storage", () => {
   });
 });
 
+describe("storage, while revisions are taken out", () => {
+  it("keeps each repo where it was, open, and the latest reading over an older one", async () => {
+    const { Storage } = await import("./Storage");
+    const rev = (c: string, name: string, gib: number) => ({ commit: c.repeat(40), commits: [c.repeat(40)],
+      names: [name], files: 3, bytes: gib * 2 ** 30, own_bytes: gib * 2 ** 30, downloaded_at: 0, used_by: [], running: [] });
+    const repo = (name: string, revisions: ReturnType<typeof rev>[]) => ({ kind: "model", repo: name,
+      incomplete_bytes: 0, bytes: revisions.reduce((a, r) => a + r.bytes, 0), revisions });
+    const listing = (repos: unknown[]) => ({ cache: "/hub", disk: null, downloads: [], repos });
+    const before = listing([repo("org/big", [rev("a", "2.0bpw", 10), rev("b", "3.0bpw", 10)]),
+                            repo("org/small", [rev("c", "4.0bpw", 8)])]);
+    // Taken out: org/big is now the smaller, and the hub lists it second.
+    const after = listing([repo("org/small", [rev("c", "4.0bpw", 8)]), repo("org/big", [rev("b", "3.0bpw", 10)])]);
+    serve("/api/storage", before);
+    render(<Storage />);
+    fireEvent.click(await screen.findByText("org/big"));
+    expect(screen.getByText("2.0bpw")).toBeTruthy();
+    // Two readings cross: the first asked is answered last, with the cache as it was.
+    let answerStale: (() => void) | null = null;
+    const previous = globalThis.fetch;
+    let n = 0;
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (path !== "/api/storage") return previous(path, init);
+      const body = ++n === 1 ? before : after;
+      if (n === 1) await new Promise<void>((r) => { answerStale = r; });
+      return new Response(JSON.stringify(body));
+    });
+    act(() => FakeSource.last!.emit("storage.changed", {}));
+    act(() => FakeSource.last!.emit("storage.changed", {}));
+    await vi.waitFor(() => expect(screen.queryByText("2.0bpw")).toBeNull());
+    await act(async () => { answerStale!(); await new Promise((r) => setTimeout(r, 0)); });
+    vi.stubGlobal("fetch", previous);
+    expect(screen.queryByText("2.0bpw")).toBeNull();                       // not brought back
+    const repos = [...document.querySelectorAll("section.card h2 .mono")].map((e) => e.textContent);
+    expect(repos).toEqual(["org/big", "org/small"]);                       // where it was
+    expect(screen.getByText("3.0bpw")).toBeTruthy();                       // and still open
+  });
+});
+
 describe("engines, at a glance", () => {
   it("draws each card and host RAM with every engine's share, and says what each card is doing", async () => {
     serve("/api/engines", [{ ...engine, state: "ready", port: 5000, resources: {} }]);

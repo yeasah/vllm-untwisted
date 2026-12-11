@@ -110,6 +110,22 @@ def test_a_shared_payload_is_freed_only_when_nothing_links_it_and_only_by_the_sw
     assert not payload.exists() and not payload.with_name(XET + ".refs").exists()
 
 
+def test_a_cache_behind_a_symlink_is_swept_all_the_same(tmp_path):
+    """~/.cache/huggingface a link to another disk, as on the user's box: the payloads a
+    removal reads by their resolved paths, the library takes only under the cache as named
+    -- and quietly kept 100 GiB of them (2026-12-11)."""
+    from vllm_untwisted import hub_fetch
+    (tmp_path / "elsewhere" / "hub").mkdir(parents=True)
+    (tmp_path / "huggingface").symlink_to(tmp_path / "elsewhere")
+    cache = tmp_path / "huggingface" / "hub"
+    payload = shared_cache(cache)
+    S.remove(cache, "model", "org/one", "1" * 40)
+    gone = S.remove(cache, "model", "org/two", "1" * 40)
+    assert gone.shared == [os.path.realpath(payload)] != [str(payload)]
+    swept = hub_fetch.shared({"cache": str(cache), "sweep": gone.shared})
+    assert swept["freed"] == 9000 and not payload.exists()
+
+
 def test_links_to_payloads_gone_are_lost_files_or_litter(cache):
     """What removing payloads by hand left: a repo's link to a payload no longer there --
     a lost file where a snapshot still names it, litter to take out where none does."""

@@ -241,7 +241,11 @@ def shared(request: dict) -> dict:
     wanted = request.get("sweep")
     targets = list(left) if wanted == "all" else list(wanted or [])
     for path in targets:
-        freed = sweep_one(Path(path), cache_dir=cache)
+        # Under the cache as given: the library takes nothing outside it, and a payload
+        # named by its resolved path -- the cache behind a symlink, as `storage` reads it --
+        # is outside it, and quietly kept (the user's ~/.cache/huggingface, 2026-12-11).
+        p = Path(path)
+        freed = sweep_one(cache / "blobs" / p.parent.name / p.name, cache_dir=cache)
         out["freed"] += freed
         out["swept"] += 1 if freed else 0
     if targets:

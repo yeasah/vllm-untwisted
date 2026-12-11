@@ -2535,6 +2535,10 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
             swept = await _shared(cache, sweep=removed.shared)
             if swept and swept.get("available"):
                 freed += swept.get("freed", 0)
+                left = removed.shared_bytes - swept.get("freed", 0)
+                if left > 2**20:
+                    note = (f"{left / 2**30:.1f} GiB of shared payloads it used were not "
+                            f"collected: \"clean up\" on this page tries again")
             else:
                 note = (f"{removed.shared_bytes / 2**30:.1f} GiB of shared payloads were left "
                         f"in place: the engine's huggingface_hub cannot collect them")

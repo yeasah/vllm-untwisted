@@ -2,7 +2,7 @@
 // revisions -- how large, what taking one out would free, how long ago it came, and what
 // names or runs it -- removable one at a time; and the downloads under way. Snapshots of a
 // few small files -- a checkpoint's facts, a card, an adapter's config -- are not listed.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import { useEvents } from "../api/events";
 import { Act } from "../components/Act";
@@ -40,8 +40,23 @@ export function Storage() {
   const [listing, setListing] = useState<Listing | null>(null);
   const [open, setOpen] = useState<Set<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
+  // Repos in the order first shown, largest first: a removal that shrinks one does not move
+  // it out from under the pointer; one new since goes after, by size.
+  const order = useRef<string[]>([]);
+  // Each reading numbered: one asked for earlier and answered later -- a removal's event
+  // and its own reload cross on a large cache, each reading the shared store -- is dropped.
+  const asked = useRef(0);
   const load = useCallback(() => {
-    api.storage().then((l) => setListing(l as Listing)).catch((e) => setError(e.message));
+    const n = ++asked.current;
+    api.storage().then((l) => {
+      if (n !== asked.current) return;
+      const listing = l as Listing;
+      const keys = listing.repos.map((r) => `${r.kind}:${r.repo}`);
+      order.current = [...order.current, ...keys.filter((k) => !order.current.includes(k))];
+      const at = (r: CachedRepo) => order.current.indexOf(`${r.kind}:${r.repo}`);
+      setListing({ ...listing, repos: [...listing.repos].sort((a, b) => at(a) - at(b)) });
+      setError(null);
+    }).catch((e) => { if (n === asked.current) setError(e.message); });
   }, []);
   useEffect(load, [load]);
   useEvents("storage.changed", load);
