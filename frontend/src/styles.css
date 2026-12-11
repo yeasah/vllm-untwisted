@@ -281,3 +281,7 @@ table.keys tr.off td { opacity: 0.5; }
 .addconfig summary { cursor: pointer; font-weight: 600; }
 .addconfig textarea { width: 100%; box-sizing: border-box; font-size: 12px; background: var(--bg); color: var(--fg);
   border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; }
+/* Starting a model by hand: one line, read as a sentence. */
+.card.startone { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 16px; }
+.card.startone select { min-width: 0; }
+.card.startone .primary { margin-left: auto; }

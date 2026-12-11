@@ -165,22 +165,19 @@ function StartOne({ onError }: { onError: (e: string) => void }) {
   if (!options.length) return null;
   return (
     <section className="card startone">
-      <div className="row">
-        <label>Start
-          <select value={chosen?.intent ?? ""} onChange={(e) => { setIntent(e.target.value); setSlot(""); }}>
-            {options.map((o) => <option key={o.intent} value={o.intent}>{o.handle}{o.name !== o.handle ? ` (${o.name})` : ""}</option>)}
-          </select>
-        </label>
-        <label>in
-          <select value={where?.slot_id ?? ""} onChange={(e) => setSlot(e.target.value)}>
-            {chosen?.slots.map((x) => <option key={x.slot_id ?? x.slot} value={x.slot_id ?? ""}>{x.slot}</option>)}
-          </select>
-          <span className="hint">{where ? `runs ${where.config}` : ""}</span>
-        </label>
-        <Act className="primary" disabled={!chosen || !where}
-             run={() => api.startIntent(chosen!.intent, where!.slot_id).then(load).catch((e) => onError(e.message))}>
-          Start</Act>
-      </div>
+      <span>Start</span>
+      <select aria-label="model to start" value={chosen?.intent ?? ""}
+              onChange={(e) => { setIntent(e.target.value); setSlot(""); }}>
+        {options.map((o) => <option key={o.intent} value={o.intent}>{o.handle}{o.name !== o.handle ? ` (${o.name})` : ""}</option>)}
+      </select>
+      <span>in</span>
+      <select aria-label="slot to start it in" value={where?.slot_id ?? ""} onChange={(e) => setSlot(e.target.value)}>
+        {chosen?.slots.map((x) => <option key={x.slot_id ?? x.slot} value={x.slot_id ?? ""}>{x.slot}</option>)}
+      </select>
+      {where && <span className="quiet">runs {where.config}</span>}
+      <Act className="primary" disabled={!chosen || !where}
+           run={() => api.startIntent(chosen!.intent, where!.slot_id).then(load).catch((e) => onError(e.message))}>
+        Start</Act>
     </section>
   );
 }

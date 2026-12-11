@@ -133,7 +133,7 @@ describe("starting and adding by hand", () => {
       return previous(path, init);
     });
     render(<Engines />);
-    const where = (await screen.findByText(/^in/, { selector: "label" })).querySelector("select")!;
+    const where = await screen.findByLabelText("slot to start it in");
     fireEvent.change(where, { target: { value: "slot_s" } });
     expect(screen.getByText("runs Coder @ single")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Start" }));
