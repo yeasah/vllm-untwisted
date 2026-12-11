@@ -378,8 +378,10 @@ describe("guide, modes", () => {
       { ...lora, repo: "org/M-Chosen", name: "Chosen", category: "work", mode: "mode_chosen" },
     ] });
     await opened();
-    // One list at a time: the hub's behind a tab of its own.
+    // One list at a time: the hub's behind a tab of its own -- and the detail beside goes
+    // with the tab, not left showing the other's.
     fireEvent.click(await screen.findByText("From the hub (3)"));
+    expect(document.querySelector(".modes .modeldetail h3")).toBeNull();
     // What cannot be served here is left out unless asked for, and then cannot be chosen.
     expect(screen.queryByText("Head", { selector: ".modeitem b" })).toBeNull();
     fireEvent.click(screen.getByText("only what can be served here"));

@@ -87,7 +87,9 @@ export function Modes({ modes, entries, loras, hub, chosen, onChange, family, mo
   const top = ranks.length ? Math.max(...ranks) : null;
   const cost = top != null && loras ? loraBytes(loras, top, batch, family) : null;
   const focusHub = focus?.startsWith(HUB) ? browsed.find((l) => HUB + l.repo === focus) : undefined;
-  const shown = focusHub ? undefined
+  // On the hub's tab, only what was looked at there: not a mode left from the other.
+  const onHub = !!hub && (source ?? (listed.length || !hub ? "modes" : "hub")) === "hub";
+  const shown = focusHub || onHub ? undefined
     : listed.find((m) => m.id === focus) ?? listed.find((m) => chosen.includes(m.id)) ?? listed[0];
   // Browsed LoRAs chosen but not yet modes here, shown with the chosen ones above the list.
   const picked = browsed.filter((l) => isChosen(l) && !listed.some((m) => m.id === l.mode));
@@ -111,9 +113,10 @@ export function Modes({ modes, entries, loras, hub, chosen, onChange, family, mo
         <div className="modecolumn">
         {hub && (
           <div className="tabs row sourcetabs">
-            <button className={tab === "modes" ? "on" : ""} onClick={() => setSource("modes")}>
+            {/* The detail beside is the tab's: what was looked at in the other is let go. */}
+            <button className={tab === "modes" ? "on" : ""} onClick={() => { setSource("modes"); setFocus(null); }}>
               Modes ({listed.length + picked.length})</button>
-            <button className={tab === "hub" ? "on" : ""} onClick={() => setSource("hub")}>
+            <button className={tab === "hub" ? "on" : ""} onClick={() => { setSource("hub"); setFocus(null); }}>
               From the hub ({browsed.length})</button>
           </div>
         )}

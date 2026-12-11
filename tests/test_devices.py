@@ -389,3 +389,24 @@ def test_under_a_hard_cap_a_share_is_not_shrunk_by_what_a_start_costs(tmp_path):
     m.hard_budget = True
     capped, _ = m._headroom(cfg, quarter)
     assert capped * 15.52 == pytest.approx(3.98, abs=0.02)
+
+
+def test_a_reset_with_ours_on_the_card_keeps_what_it_holds_always():
+    """Reset while an engine ran, the floor it reads -- used less its budget -- became what
+    the card holds always: 0.1 GiB of a card that holds 0.4 (2026-12-11)."""
+    w = V.Watch()
+    w.record([s(0.41, 15.5)], {})                        # idle: the driver and desktop
+    w.record([s(5.6, 10.3)], {CARD: 15.5})               # ours, holding 5.6 of its 15.5
+    assert w.cards[CARD].to_doc()["unexpected_gib"] == 0.41   # at least what it holds always
+    w.reset()
+    doc = w.cards[CARD].to_doc()
+    assert doc["min_unexpected_gib"] == 0.41 and doc["unexpected_gib"] == 0.41
+    # Ours a little over its budget: the floor reads above what is held always, and the
+    # reset still keeps that.
+    w.record([s(16.0, 0.0)], {CARD: 15.3})
+    w.reset()
+    assert w.cards[CARD].to_doc()["min_unexpected_gib"] == 0.41
+    # Reset idle, what it holds now is what it holds always.
+    w.record([s(0.6, 15.3)], {})
+    w.reset()
+    assert w.cards[CARD].to_doc()["min_unexpected_gib"] == 0.6

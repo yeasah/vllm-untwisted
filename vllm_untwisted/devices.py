@@ -184,6 +184,8 @@ class Seen:
     #: loading weights, profiling, an out-of-memory start -- kept apart from what something
     #: else uses, which is what the bands are for, but kept: on a shared card it matters.
     max_settling_over_gib: float = 0.0
+    #: Whether `unexpected_gib` was read with ours on the card: a floor, not a measure.
+    floor: bool = False
 
     def percentile(self, p: float) -> float | None:
         """The unexpected use at or under which `p` of the samples fell, to a bin."""
@@ -240,7 +242,13 @@ class Watch:
                 else min(seen.min_free_gib, s.free_gib)
             seen.max_free_gib = s.free_gib if seen.max_free_gib is None \
                 else max(seen.max_free_gib, s.free_gib)
-            seen.unexpected_gib = max(s.used_gib - ours.get(s.uuid, 0.0), 0.0)
+            # With ours on the card, used less their budgets is a floor -- often near nothing,
+            # an engine seldom filling its budget -- and what the card holds besides is at
+            # least what it holds always, as last measured with none of ours there.
+            seen.floor = bool(ours.get(s.uuid))
+            seen.unexpected_gib = max(s.used_gib - ours.get(s.uuid, 0.0),
+                                      (seen.min_unexpected_gib or 0.0) if seen.floor else 0.0,
+                                      0.0)
             seen.max_unexpected_gib = max(seen.max_unexpected_gib, seen.unexpected_gib)
             if not ours.get(s.uuid):
                 seen.min_unexpected_gib = seen.unexpected_gib if seen.min_unexpected_gib is None \
@@ -250,15 +258,20 @@ class Watch:
             seen.samples += 1
 
     def reset(self, uuid: str | None = None) -> None:
-        """Start over -- one card, or all -- keeping only what each holds now."""
+        """Start over -- one card, or all -- keeping only what each holds now: and what it
+        holds always as it was, if one of ours is on it now, whose budget hides what else
+        the card holds. Taken from such a floor, it read 0.1 GiB of a card that holds 0.4
+        always -- and kept it, through a survey's starts and stops (2026-12-11)."""
         for key in [uuid] if uuid else list(self.cards):
             seen = self.cards.get(key)
             if seen is not None:
+                always = seen.min_unexpected_gib if seen.floor else seen.unexpected_gib
                 self.cards[key] = Seen(seen.total_gib, seen.used_gib, seen.free_gib,
                                        seen.free_gib, seen.free_gib, seen.unexpected_gib,
                                        seen.unexpected_gib, samples=1,
-                                       min_unexpected_gib=seen.unexpected_gib,
-                                       hist={str(int(seen.unexpected_gib / BIN_GIB)): 1})
+                                       min_unexpected_gib=always,
+                                       hist={str(int(seen.unexpected_gib / BIN_GIB)): 1},
+                                       floor=seen.floor)
 
     def restore(self, uuid: str, doc: dict) -> None:
         """Carry what was seen across a restart of the manager: more history is better."""
