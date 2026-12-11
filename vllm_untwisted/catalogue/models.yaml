@@ -193,7 +193,7 @@ models:
     repetition_penalty: 1.0
   quants:
   - name: 'EXL3-turboderp'
-    repo: 'turboderp/Qwen3.5-2B-exl3'
+    repo: 'turboderp/Qwen3.5-9B-exl3'
     revisions: '[0-9.]*bpw'
 
 - model: 'Qwen/Qwen3.5-2B'
