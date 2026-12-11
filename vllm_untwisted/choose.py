@@ -226,6 +226,11 @@ def tagged(points: list[Point], v: Variant | None) -> list[Point]:
                     quality_higher=v.higher_is_better, cached=v.cached) for p in points]
 
 
+#: Why a quant is predicted not to start at all: what a base measured resident -- no expert
+#: cache to place the rest apart -- says of a quant larger by more than its KV.
+NO_ROOM = "its weights leave no room"
+
+
 def across(base: Base, variants: Sequence[Variant] | None, fn) -> list[Point]:
     """`fn(base)`'s points for each variant, its base rebased; a variant whose weights
     leave no room is one infeasible point at the floor's place -- `fn` of nothing."""
@@ -237,7 +242,7 @@ def across(base: Base, variants: Sequence[Variant] | None, fn) -> list[Point]:
         if b is None:
             why = ("cannot be predicted: the start measured no KV bytes a token"
                    if base.experts is None and not base.token_bytes
-                   else "its weights leave no room")
+                   else NO_ROOM)
             out.append(Point("auto", 0, False, why,
                              quant=v.key, quality=v.quality, quality_band=v.band,
                              quality_higher=v.higher_is_better))

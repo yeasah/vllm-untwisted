@@ -595,6 +595,77 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
             trimmed.detail = f"{detail}; kept {allowed} GiB allowed: with {less}, {worse}"
         _publish_attempt(publish, intent, slot, trimmed, of)
 
+    async def offloading_base(points: list[C.Point]) -> tuple[list[C.Point], set[str]]:
+        """A base measured resident predicts nothing of a quant that needs the rest of its
+        experts off the card: "its weights leave no room". Where the priorities would choose
+        one of those if it did start -- better quality, with speed behind it -- the best of
+        them is measured offloading, and what needs offload is predicted from that instead.
+        Qwen4 on dual: 4.17bpw measured resident, and 6.08bpw, which single ran offloading,
+        never tried with twice the VRAM (2026-12-11)."""
+        no_room = {p.quant for p in points if not p.feasible and p.why == C.NO_ROOM}
+        if not no_room or not options:
+            return points, set()
+        # Speed before quality: offloading is slower than resident, whatever it predicts.
+        order = list(req.prefer)
+        if "quality" not in order or ("performance" in order
+                                      and order.index("performance") < order.index("quality")):
+            return points, set()
+        hoped = C.best([replace(p, feasible=True, why=None, context=req.context)
+                        if p.quant in no_room else p for p in points], req.prefer)
+        if hoped is None or hoped.quant not in no_room:
+            return points, set()
+        key = hoped.quant
+        dtype = attempt0.kv_cache_dtype
+        cand = by_quant.get(key, {}).get(dtype)
+        if cand is None or not cand.estimate.offloaded:
+            return points, set()
+        attempt0.detail += (f"; {key} would be better, and starts only offloading: "
+                            f"measuring it")
+        _publish_attempt(publish, intent, slot, attempt0, of)
+        two = Attempt(len(result.attempts) + 1, dtype, round(cand.estimate.offloaded / GiB, 2),
+                      context=req.context, quant=key)
+        cid = await trial(two, cand.config.name, cand.config, req)
+        if cid is None:
+            result.interrupted = None       # what held is still a finding
+            return points, set()
+        mine = rebased(options, options[key].variant)
+        tag2 = lambda p: C.tagged([p], mine[key].variant)[0]   # noqa: E731
+        if two.outcome != FITS:
+            _publish_attempt(publish, intent, slot, two, of)
+            if two.outcome == HINDERED:
+                return points, set()
+            return _replace(points, tag2(C.Point(dtype, req.context, False, two.detail,
+                                                 measured=True))), set()
+        est2 = await estimate(two)
+        missed = within(two, est2)
+        if est2 is not None:
+            two.detail += (f"; decode ~{pct(est2.slowdown, req.max_slowdown)} slower than "
+                           f"resident, estimated"
+                           + (f" -- over the {req.max_slowdown:.0%} allowed" if missed else ""))
+        _publish_attempt(publish, intent, slot, two, of)
+        grid2 = _base(two, est2, moe, link, req, quant=key,
+                      floor=kv_bytes(dtype) if kv_bytes else None,
+                      sliding_shape=kv_shape(dtype) if kv_shape else None, batched=batched)
+        if grid2.experts is None:
+            return _replace(points, C.measured(tag2(C.Point(dtype, req.context, missed is None,
+                                                            missed)),
+                                               feasible=missed is None, why=missed,
+                                               estimate=est2)), set()
+        dtypes = [d for d in by_quant.get(key, {}) if d not in failed_types]
+        fresh = C.predict(grid2, floor=req.context, max_context=max_context,
+                          max_slowdown=req.max_slowdown, dtypes=dtypes,
+                          prefer_context="context" in req.prefer,
+                          variants=[mine[k].variant for k in sorted(no_room) if k in mine])
+        fresh = [p if p.kv_cache_dtype in by_quant.get(p.quant, {}) or not p.feasible
+                 else replace(p, feasible=False,
+                              why=f"{p.quant} renders no {p.kv_cache_dtype} configuration here")
+                 for p in fresh]
+        here2 = tag2(C.Point(dtype, req.context, missed is None, missed))
+        fresh = _replace(fresh, C.measured(here2, feasible=missed is None, why=missed,
+                                           estimate=est2))
+        started[here2.key] = (two, cand.config.name, cand.config, cid, req)
+        return [p for p in points if p.quant not in no_room] + fresh, no_room
+
     try:
         # 1. A base: the first candidate that holds at the floor. One short of memory
         # rules out every later one that needs at least as much -- a KV dtype as wide or
@@ -667,6 +738,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                 floor=req.context, reserve=req.kv_reserve)
             return _settled(store, result)
         attempt, cand, cid, est = base
+        attempt0 = attempt
         missed = within(attempt, est)
         if est is not None:
             attempt.detail += (f"; decode ~{pct(est.slowdown, req.max_slowdown)} slower than "
@@ -698,6 +770,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         # Short at the floor is short for the quant measured; another's weights may leave
         # room. Refused is refused for every quant.
         refused = [d for d, a in failed.items() if a.outcome == FAILED]
+        failed_types = refused
         others = [d for d in by_dtype if d not in refused]
         points = []
         for group, dtypes in (([own] if own else None, [d for d in by_dtype
@@ -729,6 +802,10 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         points = _replace(points, C.measured(here, feasible=missed is None, why=missed,
                                              estimate=est))
         started = {here.key: (attempt, cand.config.name, cand.config, cid, req)}
+        # Quants predicted from a second base, one measured offloading (`offloading_base`).
+        offloaded: set[str] = set()
+        if not survey and grid.experts is None:
+            points, offloaded = await offloading_base(points)
         top = C.best(points, req.prefer)
         if top is not None and not top.measured:
             attempt.detail += (f"; the priorities choose "
@@ -793,10 +870,13 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
             # What it held -- started, or as vLLM said when it refused -- corrects every
             # prediction of its KV type, so the next start is not the next step down.
             held = chosen.tokens if chosen.outcome == FITS else chosen.could_hold
-            if grid.experts is None and held:
-                points = C.recalibrated(points, top, held, reserve=req.kv_reserve,
+            if grid.experts is None and top.quant not in offloaded and held:
+                # What the resident base predicted; the offloading one's stand apart.
+                points = C.recalibrated([p for p in points if p.quant not in offloaded],
+                                        top, held, reserve=req.kv_reserve,
                                         floor=req.context, max_context=max_context,
-                                        prefer_context="context" in req.prefer)
+                                        prefer_context="context" in req.prefer) + \
+                    [p for p in points if p.quant in offloaded]
             started[top.key] = (chosen, cand.config.name, config, ccid, need)
             top = C.best(points, req.prefer)
             _publish_attempt(publish, intent, slot, chosen, of)

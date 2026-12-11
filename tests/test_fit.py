@@ -1785,3 +1785,60 @@ def test_a_percentage_is_shown_to_the_places_that_tell_it_from_its_bound():
     assert fit.pct(0.4002, 0.40) == "40.02%"
     assert fit.pct(0.5639, 0.40) == "56%"
     assert fit.pct(0.40, 0.40) == "40%"
+
+
+@pytest.fixture
+def outgrowing(undownloaded, monkeypatch):
+    """A MoE where 4.0bpw is resident on a card and 6.0bpw is not: its experts need the
+    host -- and it is not downloaded, so 4.0bpw is measured first. Quality first, then
+    context, speed last -- Qwen4 on dual (2026-12-11)."""
+    from vllm_untwisted import fit as fit_module
+    c, store, app, asked, hub = undownloaded
+    sizes = {"3.0bpw": (7.0, 5.0), "4.0bpw": (9.0, 7.0), "6.0bpw": (19.0, 16.0)}
+
+    async def moe(store_, repo, revision, launcher, degrees=(), plugin=None, refresh=False):
+        weights, experts = sizes[revision]
+        f = facts(weights=weights, experts=experts, layers=4, max_pos=262144)
+        f["config"]["num_experts_per_tok"] = 8
+        f["config"]["num_experts"] = 256
+        return f
+    monkeypatch.setattr(F, "gather", moe)
+    monkeypatch.setattr(fit_module, "DECODE_TOKENS", 64)
+    monkeypatch.setenv("FAKE_EXPERTS_GIB", "16")
+    monkeypatch.setenv("FAKE_EXPERTS_VRAM_GIB", "11")
+    monkeypatch.setenv("FAKE_T0_MS", "10")
+    monkeypatch.setenv("FAKE_LINK_GBPS", "20")
+    store.observe("link:gpu0", {"uva_gbps": 20.0})
+    hub = Path(os.environ["HF_HUB_CACHE"])
+    store.observe(f"disk:dev{os.stat(hub).st_dev}", {"gbps": 2.0, "direct": True})
+    req = store.get_intent("Coder").requirements
+    store.update_intent("Coder", requirements=dataclasses.replace(
+        req, context=32_000, offload_gib=16.0, offload=("experts",), max_slowdown=0.5,
+        prefer=("quality", "context", "performance"),
+        select={"by": "bits", "family": "exl3", "min_bits": 3.0}))
+    return c, store, app
+
+
+async def test_a_better_quant_that_starts_only_offloading_is_measured_offloading(outgrowing):
+    c, store, app = outgrowing
+    """Measured resident, 4.0bpw predicts nothing of 6.0bpw but "no room". Quality comes
+    first: 6.0bpw is measured offloading, and kept."""
+    events = await run_fit(c, app, slot="card0")
+    done = {e.data["n"]: e.data for e in events if e.type == "fit.attempt"
+            and e.data["outcome"] not in ("starting", fit.DOWNLOADING)}
+    assert (done[1]["quant"], done[1]["offload_gib"]) == ("EXL3@4.0bpw", 0.0)
+    assert "6.0bpw would be better, and starts only offloading" in done[1]["detail"]
+    assert done[2]["quant"] == "EXL3@6.0bpw" and done[2]["offload_gib"] > 0
+    assert done[2]["outcome"] == fit.FITS and done[2]["slowdown"] is not None
+    assert store.get("Coder @ card0").config.option("revision") == "6.0bpw"
+
+
+async def test_with_speed_before_quality_a_quant_that_must_offload_is_not_measured(outgrowing):
+    c, store, app = outgrowing
+    req = store.get_intent("Coder").requirements
+    store.update_intent("Coder", requirements=dataclasses.replace(
+        req, prefer=("performance", "quality", "context")))
+    events = await run_fit(c, app, slot="card0")
+    assert not [e for e in events if e.type == "fit.attempt" and e.data["quant"] == "EXL3@6.0bpw"
+                and e.data["outcome"] not in ("starting", fit.DOWNLOADING)]
+    assert store.get("Coder @ card0").config.option("revision") == "4.0bpw"

@@ -8,7 +8,7 @@ import { RunsAs } from "../components/RunsAs";
 import { PointGrid } from "../components/PointGrid";
 import { handleIssue } from "./Guide";
 import { bucket } from "./Modes";
-import { kvLabel } from "../names";
+import { kvLabel, needed, priorities } from "../names";
 
 interface Requirements {
   quant: string;
@@ -121,11 +121,10 @@ export function Intents() {
             </div>
             {req && (
               <p>
-                {quantOf(req)} · at least {req.at_least.context.toLocaleString()} context
-                ×{req.at_least.sequences} (KV {req.at_least.kv_reserve}×)
+                {quantOf(req)} · {needed(req.at_least.context, req.at_least.kv_reserve)}
                 {/* A decode ceiling means something only with experts offloaded. */}
                 {req.offload?.families?.includes("experts") && ` · at most ${pct(req.at_most.slowdown)} slower`}
-                {" "}· prefer {req.prefer.join(" › ") || "nothing"}
+                {" "}· priorities {priorities(req.prefer)}
                 {Object.values(req.exclude).flat().length > 0 &&
                   ` · never ${Object.values(req.exclude).flat().map(kvLabel).join(", ")}`}
               </p>

@@ -16,14 +16,11 @@ import { Act } from "../components/Act";
 import { ModelCard } from "../components/ModelCard";
 import { PointGrid } from "../components/PointGrid";
 import { formatMetric, type Metric } from "../components/QualityChart";
-import { k, KV_DTYPES, kvLabel } from "../names";
+import { k, KV_DTYPES, kvLabel, PRIORITY_LABELS } from "../names";
 import { Modes } from "./Modes";
 import { type QuantMode, QuantRule, type Rule } from "./QuantRule";
 
 const PRIORITIES = ["quality", "performance", "kv_precision", "context"] as const;
-const PRIORITY_LABELS: Record<string, string> = {
-  quality: "quality", performance: "speed", kv_precision: "KV precision", context: "more context",
-};
 const CONTEXTS = [8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576];
 const DRAFT = "untwisted.guide";
 /** An intent the fit page is to start fitting as it opens: "create and fit". */

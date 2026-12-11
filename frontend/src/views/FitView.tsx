@@ -4,13 +4,13 @@
 // as it happens -- read back whole for a page opened part way through (`GET /api/fit`) --
 // and what each slot's fit found.
 import { useCallback, useEffect, useState } from "react";
-import { api, type Intent, type Point, type SlotInfo, type QueuedFit } from "../api/client";
+import { api, type Bounds, type Intent, type Point, type SlotInfo, type QueuedFit } from "../api/client";
 import { useEvents } from "../api/events";
 import { CancelFit } from "../components/CancelFit";
 import { RunsAs } from "../components/RunsAs";
 import { Act } from "../components/Act";
 import { PointGrid } from "../components/PointGrid";
-import { k, kvLabel } from "../names";
+import { k, kvLabel, needed, priorities } from "../names";
 import { FIT_NOW } from "./Guide";
 import { Fits, editInGuide, quantOf } from "./Intents";
 
@@ -98,8 +98,8 @@ export function FitView() {
 
   if (!id) return <p className="quiet">Nothing to fit: choose a model on the Models page.</p>;
   if (!intent) return error ? <p className="error">{error}</p> : <p className="quiet">Loading…</p>;
-  const req = intent.requirements as Parameters<typeof quantOf>[0] & {
-    at_least: { context: number; sequences: number };
+  const req = intent.requirements as Parameters<typeof quantOf>[0] & Bounds & {
+    offload?: { gib: number; families: string[] };
   } | null;
   const mine = running?.intent === id;
   const other = running && !mine ? running.name : null;
@@ -114,8 +114,11 @@ export function FitView() {
           <a className="quietlink" href="#/models">← all models</a>
         </div>
         {req && (
-          <p>{intent.model} · {quantOf(req)} · at least {req.at_least.context.toLocaleString()} context
-            ×{req.at_least.sequences}{intent.modes?.length ? ` · modes ${intent.modes.map((m) => m.as).join(", ")}` : ""}</p>
+          <p>{intent.model} · {quantOf(req)} · {needed(req.at_least.context, req.at_least.kv_reserve ?? 1)}
+            {req.offload?.families?.includes("experts") && req.at_most
+              && ` · at most ${Math.round(req.at_most.slowdown * 100)}% slower`}
+            {" "}· priorities {priorities(req.prefer ?? [])}
+            {intent.modes?.length ? ` · modes ${intent.modes.map((m) => m.as).join(", ")}` : ""}</p>
         )}
         <div className="row">
           {mine ? (

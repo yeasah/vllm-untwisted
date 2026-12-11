@@ -13,3 +13,16 @@ export const kvLabel = (dtype: string) => LABELS[dtype] ?? dtype;
 
 export const k = (n: number) =>
   n >= 1024 * 1024 ? `${+(n / 1024 / 1024).toFixed(1)}M` : `${Math.round(n / 1024)}K`;
+
+/** The priorities, as the guide names them. */
+export const PRIORITY_LABELS: Record<string, string> = {
+  quality: "quality", performance: "speed", kv_precision: "KV precision", context: "more context",
+};
+
+export const priorities = (prefer: string[]) =>
+  prefer.map((p) => PRIORITY_LABELS[p] ?? p).join(" › ") || "none";
+
+/** What a fit must hold, done the arithmetic of: the context, and with a reserve over one,
+ * the KV that makes -- "at least 256K context ×1.5, 384K of KV". */
+export const needed = (context: number, reserve: number) =>
+  `at least ${k(context)} context` + (reserve > 1 ? ` ×${+reserve.toFixed(2)}, ${k(Math.ceil(context * reserve))} of KV` : "");
