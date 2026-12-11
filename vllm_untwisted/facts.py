@@ -53,6 +53,8 @@ def _still_good(cached: dict, repo: str, revision: str, plugin: str | None) -> b
         return False  # read by an older probe, missing what this one reports
     if plugin is not None and cached["plugin"] != plugin:
         return False
+    if cached["facts"].get("source") == "cache" and not cached["facts"].get("complete"):
+        return False  # read from a snapshot that may have been part of a download
     ref = hub_cache() / f"models--{repo.replace('/', '--')}" / "refs" / revision
     # A revision the cache knows has moved on; one it does not know cannot be checked
     # here, and is trusted until refreshed.

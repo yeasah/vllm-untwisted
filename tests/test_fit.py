@@ -1587,3 +1587,50 @@ def test_a_trim_counts_the_dense_weights_the_allowance_hosts_first():
     s.feed("(Worker_TP0 pid=1) INFO [cpu_offload.py:1662] cpu-offload: 8.48 GiB of EXL3 weights in 23160 "
            "tensors across 40 layers offloaded to host memory, after 0.83 GiB of non-EXL3 weights")
     assert (s.facts["offloaded_gib"], s.facts["offloaded_dense_gib"]) == ("8.48", "0.83")
+
+
+async def test_a_kv_type_the_engine_refuses_is_not_tried_again_in_another_slot(box, monkeypatch):
+    """Refused where another KV type loaded on the same quant: the type is what failed. The
+    next slot -- and the next fit -- leaves it out, saying so, until the software changes."""
+    from vllm_untwisted import fingerprint
+    c, store, app = box
+
+    def software(version):
+        async def probe(*a, **k):
+            return {"pkg.vllm": version}
+        return probe
+    monkeypatch.setattr(fingerprint, "software", software("0.35"))
+    monkeypatch.setenv("FAKE_REFUSE_DTYPE", "auto")
+    first = await run_fit(c, app, slot="card0")
+    assert ("auto", "failed") in attempts(first)
+    model = store.get_intent("Coder").model_id
+    assert "auto" in store.observation(f"refused:{model}")["kv"]
+
+    def started(events):
+        return [e.data["kv_cache_dtype"] for e in events
+                if e.type == "fit.attempt" and e.data["outcome"] == "starting"]
+    second = await run_fit(c, app, slot="card1")
+    assert "auto" not in started(second)
+    assert any(e.data["kv_cache_dtype"] == "auto" and "refused before" in e.data["detail"]
+               for e in second if e.type == "fit.attempt")
+    # Another vLLM: tried again.
+    monkeypatch.setattr(fingerprint, "software", software("0.36"))
+    third = await run_fit(c, app, slot="card1")
+    assert "auto" in started(third)
+
+
+async def test_once_a_download_fails_a_fit_chooses_from_what_is_here(choosing, tmp_path):
+    """The priorities choose 6.0bpw, which is not downloaded, and its download fails (a full
+    disk, say): not the next quant to fetch, nor the next context of the same one -- what is
+    kept comes from what is here."""
+    import shutil
+    c, store, app = choosing
+    shutil.rmtree(tmp_path / "hub" / "models--org--m-exl3" / "snapshots" / "c-6.0bpw")
+    (tmp_path / "hub" / "models--org--m-exl3" / "refs" / "6.0bpw").unlink()
+    by_bits(store, context=160_000, prefer=("quality", "kv_precision"))
+    events = await run_fit(c, app, slot="card0")
+    fetched = [e.data for e in events if e.type == "fit.attempt"
+               and e.data["outcome"] == "failed" and "download" in e.data["detail"]]
+    assert len(fetched) == 1 and fetched[0]["quant"].endswith("6.0bpw")
+    kept = store.get("Coder @ card0")
+    assert kept is not None and kept.config.option("revision") == "4.0bpw"

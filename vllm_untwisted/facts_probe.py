@@ -33,15 +33,32 @@ NGRAM_FILE = "ngram_embedding.safetensors"
 NGRAM = "ngram_embedding"
 
 
+def complete(d: str) -> bool:
+    """Whether a snapshot holds all its weights: every shard its index names, or -- with no
+    index -- a weights file. Not merely some: a download stopped part way (a disk filled)
+    left Qwen4-35B-A3B's 3.17bpw with its 19.4 GiB engram table and little else, and the
+    headers read from that said 0.28 GiB of experts where there are some 11 (2026-12-11)."""
+    index = os.path.join(d, "model.safetensors.index.json")
+    if os.path.isfile(index):
+        try:
+            with open(index) as f:
+                files = set(json.load(f)["weight_map"].values())
+        except (ValueError, KeyError, TypeError):
+            return False
+        return bool(files) and all(os.path.isfile(os.path.join(d, n)) for n in files)
+    return any(f.endswith(".safetensors") for f in os.listdir(d))
+
+
 def snapshot(repo: str, revision: str) -> tuple[str | None, str | None]:
-    """The cached snapshot for exactly this revision, and its commit, if it holds weights."""
+    """The cached snapshot for exactly this revision, and its commit, if it holds all its
+    weights -- else None, and the hub is read instead."""
     from huggingface_hub import constants
 
     root = os.path.join(constants.HF_HUB_CACHE, "models--" + repo.replace("/", "--"))
     ref = os.path.join(root, "refs", revision)
     commit = open(ref).read().strip() if os.path.isfile(ref) else revision
     d = os.path.join(root, "snapshots", commit)
-    has_weights = os.path.isdir(d) and any(f.endswith(".safetensors") for f in os.listdir(d))
+    has_weights = os.path.isdir(d) and complete(d)
     return (d if has_weights else None), (commit if os.path.isdir(d) else None)
 
 
@@ -113,6 +130,8 @@ def gather(repo: str, revision: str, degrees: list[int]) -> dict:
     return {
         "schema": SCHEMA,
         "repo": repo, "revision": revision, "commit": commit, "source": source,
+        # Read from a snapshot holding every shard, or from the hub's headers: whole.
+        "complete": True,
         "plugin": metadata.version("vllm-exl3-plugin"),
         "config": config,
         "generation": _json_file(local, repo, revision, "generation_config.json"),

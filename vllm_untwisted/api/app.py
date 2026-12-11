@@ -1164,8 +1164,9 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                 # so far, and the fit goes on to the next.
                 accept = asyncio.Event()
                 app.state.fit_accept = (slot.name, accept)
+                refused_before, learn_refusal = await _refusals(intent.model_id)
                 result = await fit.fit_slot(
-                    accept=accept,
+                    accept=accept, refused_before=refused_before, learn_refusal=learn_refusal,
                     store=app.state.store, manager=app.state.manager, intent=intent,
                     slot=slot, candidates=[] if quants else cands,
                     launcher=app.state.launcher,
@@ -1220,6 +1221,29 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                 bus.publish("fit.done", intent=intent.id, name=intent.name, fitted=found,
                             cancelled=True)
         bus.publish("fit.done", intent=intent.id, name=intent.name, fitted=found)
+
+    async def _refusals(model_id: str | None):
+        """What this base model's engines refused before, by KV type -- with the software
+        they run now, for a change of vLLM or plugin may take what was refused -- and how
+        to record what a fit finds refused (`fit.refusals`)."""
+        if model_id is None:
+            return {}, None
+        try:
+            software = await fp.software(DEFAULT_LAUNCHER)
+        except Exception:
+            software = {}
+        tag = " ".join(filter(None, (software.get("pkg.vllm"),
+                                     software.get("pkg.vllm-exl3-plugin"),
+                                     software.get("pkg.vllm-exl3-plugin.commit"))))
+        key = f"refused:{model_id}"
+        known = (app.state.store.observation(key) or {}).get("kv", {})
+        before = {d: v["why"] for d, v in known.items() if v.get("software") == tag}
+
+        def learn(dtype: str, why: str) -> None:
+            now = (app.state.store.observation(key) or {}).get("kv", {})
+            now[dtype] = {"why": why, "software": tag}
+            app.state.store.observe(key, {"kv": now})
+        return before, learn
 
     async def _plan(intent, slot_ref: str | None, say=lambda detail: None):
         """Each slot's candidates -- or with a quant chosen by a rule, its quants. `say`
@@ -1338,7 +1362,9 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
             quant, revision = _measured_first(stand_in, quants)
             checkpoint = await _facts(quant.doc["repo"], revision)
             max_context, moe = _shape_of(checkpoint)
+            refused_before, learn_refusal = await _refusals(stand_in.model_id)
             result = await fit.fit_slot(
+                refused_before=refused_before, learn_refusal=learn_refusal,
                 store=store, manager=app.state.manager, intent=stand_in, slot=slot,
                 candidates=[] if quants else cands, launcher=app.state.launcher,
                 launch=lambda engine: launch(app, engine),
@@ -1407,6 +1433,18 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
             size = await templates.run({"op": "size", **request}, DEFAULT_LAUNCHER,
                                        timeout=120.0)
             job["total"] = size["bytes"]
+            # Room for it, before a byte is fetched: a download that fills the disk part
+            # way leaves a snapshot of some shards, which reads as the revision until
+            # something looks closely (2026-12-11).
+            there = _snapshot_bytes(job["repo"], job["revision"])
+            on = hub_cache()
+            while not on.exists() and on != on.parent:
+                on = on.parent                  # a cache not made yet is on its parent's disk
+            free = shutil.disk_usage(on).free if on.exists() else None
+            if free is not None and size["bytes"] - there + DISK_MARGIN > free:
+                raise RuntimeError(
+                    f"not enough disk: {(size['bytes'] - there) / 2**30:.1f} GiB to fetch, "
+                    f"{free / 2**30:.1f} GiB free on the cache's disk")
             start = _tree_bytes(blobs)
             fetching = asyncio.ensure_future(templates.run(
                 {"op": "snapshot", **request}, DEFAULT_LAUNCHER, timeout=24 * 3600.0))
@@ -2605,6 +2643,26 @@ def host_memory() -> dict | None:
 def _download_out(job: dict) -> dict:
     return {k: job[k] for k in ("key", "repo", "revision", "state", "bytes", "total", "error",
                                 "waiting")}
+
+
+#: Kept free beyond what a download needs: the disk is the system's as well as the cache's.
+DISK_MARGIN = 2 * 2**30
+
+
+def _snapshot_bytes(repo: str, revision: str) -> int:
+    """What a revision's snapshot already holds, its links followed: what a download of it
+    need not fetch again."""
+    snap = snapshot(repo, revision)
+    if snap is None:
+        return 0
+    total = 0
+    for f in snap.rglob("*"):
+        try:
+            if f.is_file():
+                total += f.stat().st_size
+        except OSError:
+            continue
+    return total
 
 
 def _tree_bytes(root: Path) -> int:

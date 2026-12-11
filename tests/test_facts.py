@@ -86,7 +86,7 @@ def probes(monkeypatch):
 
     async def run(script, request, launcher, timeout=0):
         calls.append(request)
-        return synthetic(LLAMA, commit=PROBED[0])
+        return {**synthetic(LLAMA, commit=PROBED[0]), "complete": True}
     monkeypatch.setattr(engine_env, "run", run)
     return calls
 
@@ -180,3 +180,26 @@ def test_an_mla_model_caches_a_latent_a_layer_whole_on_every_rank():
     assert facts.layer_bytes(hy4, "fp8") == (576 + 128 + 4, 576)
     assert facts.kv_bytes(hy4, 32768, "fp8") / 2**30 == pytest.approx(0.34, abs=0.01)
     assert not facts.kv_replicated(synthetic(LLAMA))
+
+
+
+async def test_facts_read_from_part_of_a_download_are_read_again(store, probes):
+    """A download stopped part way left a snapshot of some shards; what was read from it
+    is not what the revision is, and is read again -- from the hub, by the probe."""
+    await facts.gather(store, "org/m", "r", ("vllm",), plugin="p1")
+    stored = store.model_facts("org/m", "r")
+    store.put_model_facts("org/m", "r", {**stored["facts"], "source": "cache", "complete": False}, "p1")
+    await facts.gather(store, "org/m", "r", ("vllm",), plugin="p1")
+    assert len(probes) == 2
+
+
+def test_a_snapshot_of_some_shards_is_not_a_download(tmp_path):
+    from vllm_untwisted import facts_probe
+    import json as j
+    (tmp_path / "model.safetensors.index.json").write_text(j.dumps(
+        {"weight_map": {"a": "model-1.safetensors", "b": "model-2.safetensors"}}))
+    (tmp_path / "model-1.safetensors").write_bytes(b"")
+    (tmp_path / "ngram_embedding.safetensors").write_bytes(b"")
+    assert not facts_probe.complete(str(tmp_path))
+    (tmp_path / "model-2.safetensors").write_bytes(b"")
+    assert facts_probe.complete(str(tmp_path))

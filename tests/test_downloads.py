@@ -137,3 +137,16 @@ async def test_a_start_downloads_what_it_lacks_first_then_starts_offline(tmp_pat
     assert (hub / "models--org--new" / "snapshots" / ("c" * 40) / "model.safetensors").is_file()
     await app.state.manager.stop()
     store.close()
+
+
+async def test_a_download_that_will_not_fit_on_the_disk_is_refused_before_it_starts(client, monkeypatch):
+    """A disk filled part way leaves some shards, read later as the revision: refused first."""
+    import shutil
+    from collections import namedtuple
+    c, app = client
+    usage = namedtuple("usage", "total used free")
+    monkeypatch.setattr(shutil, "disk_usage", lambda p: usage(10**12, 10**12 - 1000, 1000))
+    r = await c.post("/api/downloads", json={"repo": "org/m", "revision": "5.0bpw"})
+    await app.state.downloads["org/m@5.0bpw"]["task"]
+    job = (await c.get("/api/downloads")).json()[-1]
+    assert job["state"] == "failed" and "not enough disk" in job["error"]

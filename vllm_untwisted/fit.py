@@ -323,7 +323,9 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                    confirms: int = CONFIRMS,
                    fetch: Callable[[str, str, Callable[[], None]], Awaitable[str | None]]
                    | None = None,
-                   accept: asyncio.Event | None = None
+                   accept: asyncio.Event | None = None,
+                   refused_before: dict[str, str] | None = None,
+                   learn_refusal: Callable[[str, str], None] | None = None
                    ) -> SlotResult:
     """Fit an intent to one slot (`docs/design/intents.md`, "Bounds and priorities").
 
@@ -367,6 +369,19 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
     if quants:
         candidates = quants[0].candidates
     options = {o.variant.key: o for o in quants or ()}
+    # KV types this model's engines refused on an earlier start, with this software
+    # (`refusals`): not started again -- every quant's candidates without them -- and said.
+    skipped = dict(refused_before or {})
+    if skipped:
+        def without(cands):
+            return [c for c in cands if (c.config.option("kv_cache_dtype") or "auto") not in skipped]
+        candidates = without(candidates)
+        options = {k: replace(o, candidates=without(o.candidates)) for k, o in options.items()}
+        for n, (dtype, why) in enumerate(skipped.items(), 1):
+            note = Attempt(-n, dtype, 0.0, outcome=FAILED, quant=rep_key,
+                           detail=f"not started: refused before -- {why}")
+            result.attempts.append(note)
+            _publish_attempt(publish, intent, slot, note, len(candidates))
     tried = candidates[:limit] if limit else candidates
     of = len(tried)
 
@@ -572,7 +587,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         # A dtype that failed at the floor is off the grid: short at the floor is short
         # above it, and a backend that refuses it refuses it at any length.
         failed = {a.kv_cache_dtype: a for a in result.attempts
-                  if a.outcome != FITS and a.quant == rep_key}
+                  if a.outcome != FITS and (a.quant == rep_key or a.n < 0)}
         variants = [o.variant for o in options.values()] or None
         own = options[rep_key].variant if options else None
 
@@ -649,10 +664,17 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
             chosen = Attempt(len(result.attempts) + 1, top.kv_cache_dtype,
                              round(cand.estimate.offloaded / GiB, 2), choice=True,
                              context=top.context, quant=top.quant)
+            failing = len(unfetchable)
             ccid = await trial(chosen, cand.config.name, config, need)
             if ccid is None:
                 result.interrupted = None   # what held is still a finding
                 break
+            if len(unfetchable) > failing:
+                # A download failed -- a full disk, as often as not: the rest is chosen from
+                # what is here, not by fetching the next quant only for it to fail too.
+                stop = f"not downloaded, and downloading failed ({chosen.detail[:120]})"
+                points = [replace(p, feasible=False, why=stop)
+                          if not p.measured and not p.cached else p for p in points]
             cest = await estimate(chosen) if chosen.outcome == FITS else None
             why = within(chosen, cest) if chosen.outcome == FITS else chosen.detail
             if cest is not None:
@@ -698,10 +720,29 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         result.config_id = None
         raise
     finally:
+        if learn_refusal is not None:
+            for dtype, why in refusals(result.attempts).items():
+                learn_refusal(dtype, why)
         for cid in trials:
             if cid != result.config_id:
                 with contextlib.suppress(Exception):
                     store.delete(cid)
+
+
+def refusals(attempts: list[Attempt]) -> dict[str, str]:
+    """KV types the engine itself refused, as opposed to holding too little: one that failed
+    to start on a quant where another KV type got as far as loading -- KV of any size, or
+    vLLM's word on what it could have held. Then the type is what failed, not the model or
+    the slot. Qwen4-35B-A3B takes bf16 and fp8 KV only; every slot of every fit tried the
+    rest before (2026-12-11)."""
+    out = {}
+    loaded = {a.quant for a in attempts if a.n > 0 and (a.tokens or a.could_hold)}
+    for a in attempts:
+        if a.n > 0 and a.outcome == FAILED and a.quant in loaded and not a.detail.startswith(
+                ("downloading", "the slot is in use", "not started")):
+            out.setdefault(a.kv_cache_dtype, f"{a.kv_cache_dtype} KV did not start on "
+                                              f"{a.quant or 'this model'}: {a.detail[:200]}")
+    return out
 
 
 def launched_as(engine) -> tuple[str, str]:
