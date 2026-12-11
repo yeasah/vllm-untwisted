@@ -6,6 +6,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, type Intent, type Point, type SlotInfo, type QueuedFit } from "../api/client";
 import { useEvents } from "../api/events";
+import { CancelFit } from "../components/CancelFit";
+import { RunsAs } from "../components/RunsAs";
 import { Act } from "../components/Act";
 import { PointGrid } from "../components/PointGrid";
 import { k, kvLabel } from "../names";
@@ -117,9 +119,8 @@ export function FitView() {
         )}
         <div className="row">
           {mine ? (
-            <Act busy={cancelling} run={() => { setCancelling(true);
-              return api.cancelFit().catch((e) => { setCancelling(false); setError(e.message); }); }}>
-              {cancelling ? "Cancelling…" : "Cancel the fit"}</Act>
+            cancelling ? <button disabled><span className="spinner" aria-hidden />Cancelling…</button>
+              : <CancelFit label="Cancel the fit" onCancel={() => setCancelling(true)} />
           ) : null}
           {mine ? (
             <Act title="stop fitting the slot it is measuring, and keep the best start so far -- short of the bounds, as a degraded fit that still runs; the fit goes on to its next slot"
@@ -256,14 +257,3 @@ function AttemptLine({ a }: { a: Record<string, unknown> }) {
   );
 }
 
-/** The file an engine was started with, as `vllm serve --config` takes it, and the command:
- * enough to start it again by hand, exactly -- the environment rides in the header. */
-export function RunsAs({ config, command }: { config: string; command: string }) {
-  return (
-    <div className="runsas">
-      <p className="quiet">config.yaml</p>
-      <pre className="enginelog">{config}</pre>
-      {command && <><p className="quiet">started with</p><pre className="enginelog">{command}</pre></>}
-    </div>
-  );
-}

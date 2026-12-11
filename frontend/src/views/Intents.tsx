@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, type CatalogueEntry, type Fit, type Intent, type Loras, type FitNeed, type QueuedFit } from "../api/client";
 import { useEvents } from "../api/events";
 import { Act } from "../components/Act";
+import { RunsAs } from "../components/RunsAs";
 import { PointGrid } from "../components/PointGrid";
 import { handleIssue } from "./Guide";
 import { bucket } from "./Modes";
@@ -71,6 +72,7 @@ export function Intents() {
         )}
         {!intents.length && <span className="quiet">No models yet.</span>}
       </div>
+      <AddFromConfig />
       {queue.length > 0 && (
         <p className="quiet queue">
           Queued to fit, in turn:{" "}
@@ -308,6 +310,53 @@ function Delete({ intent, onDeleted }: { intent: Intent; onDeleted: () => void }
   );
 }
 
+/** A model from a configuration file, pasted: hand-made, run as written -- no requirements,
+ * no fitting, no sizing beyond its slot's budget. You are on your own; it is what the CLI's
+ * `untwisted add` and `intent add --configuration` do, in one step here. */
+function AddFromConfig() {
+  const [name, setName] = useState("");
+  const [handle, setHandle] = useState("");
+  const [text, setText] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [made, setMade] = useState<string | null>(null);
+  const problem = handleIssue(handle);
+  const add = async () => {
+    setError(null);
+    let config: { id: string } | null = null;
+    try {
+      config = await api.importConfig(name.trim(), text, "pasted on the Models page");
+      await api.linkedIntent({ name: name.trim(), handle: handle.trim(), configuration: config.id });
+      setMade(handle.trim()); setName(""); setHandle(""); setText("");
+    } catch (e) {
+      // The configuration alone is no use to anyone: taken out again.
+      if (config) await api.deleteConfig(config.id).catch(() => {});
+      setError((e as Error).message);
+    }
+  };
+  return (
+    <details className="card addconfig">
+      <summary>Advanced: add a model from a configuration file</summary>
+      <p className="quiet">
+        A <span className="mono">vllm serve --config</span> file, run as written: nothing is fitted or checked
+        beyond its slot's budget, and its options are yours to get right. Environment variables go in header
+        lines, <span className="mono"># env: NAME=value</span>.
+      </p>
+      <div className="row">
+        <label>Name<input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Coder (hand-made)" /></label>
+        <label>Handle clients send<input value={handle} onChange={(e) => setHandle(e.target.value)} placeholder="e.g. coder-hand" />
+          {handle && problem && <span className="hint warn">{problem}</span>}</label>
+      </div>
+      <textarea className="mono" rows={12} value={text} onChange={(e) => setText(e.target.value)}
+                placeholder={"model: org/some-model\nrevision: 4.0bpw\nmax_model_len: 65536\nkv_cache_dtype: fp8"} />
+      <div className="row">
+        <Act disabled={!name.trim() || !handle.trim() || !!problem || !text.trim()} run={add}>Add model</Act>
+        {made && <span className="note">Added {made}: it runs on demand, in any slot that takes it.</span>}
+        {error && <span className="error">{error}</span>}
+      </div>
+    </details>
+  );
+}
+
 export function Fits({ intent }: { intent: string }) {
   const [fits, setFits] = useState<Fit[] | null>(null);
   const load = useCallback(() => {
@@ -332,9 +381,33 @@ export function Fits({ intent }: { intent: string }) {
           {f.improvable.map((s) => <p key={s} className="note">a refit might do better: {s}</p>)}
           {f.compromises.map((c) => <p key={c.detail} className="note">would fit with {c.detail}</p>)}
           {f.points.length > 0 && <PointGrid points={f.points} />}
+          {f.config && f.slot_id && <Preview intent={intent} slot={f.slot_id} />}
         </div>
       ))}
     </>
+  );
+}
+
+/** What a fit would start with in its slot -- its file and command, sized as if the slot
+ * were free -- read from the cache, starting nothing. */
+function Preview({ intent, slot }: { intent: string; slot: string }) {
+  const [shown, setShown] = useState<{ config_yaml: string; command: string } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  if (!shown) {
+    return (
+      <p>
+        <Act className="add" run={() => api.previewFit(intent, slot).then(setShown).catch((e) => setError(e.message))}>
+          what it would start with</Act>
+        {error && <span className="error"> {error}</span>}
+      </p>
+    );
+  }
+  return (
+    <details open>
+      <summary className="quiet">what it would start with, as if its slot were free
+        <button className="add" onClick={() => setShown(null)}>hide</button></summary>
+      <RunsAs config={shown.config_yaml} command={shown.command} />
+    </details>
   );
 }
 

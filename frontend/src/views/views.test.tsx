@@ -438,6 +438,7 @@ describe("intents, operated on", () => {
     serve("/api/intents", [coder]);
     serve("/api/slots", []);
     serve("/api/intents/int_1/fits", []);
+    serve("/api/fit/queue", []);                       // nothing behind it: cancelled at once
     serve("/api/fit", { intent: "int_1", name: "Coder", state: "running", events: [
       { type: "fit.started", data: { intent: "int_1", slots: ["card0"] } },
       { type: "fit.attempt", data: { intent: "int_1", slot: "card0", n: 1, kv_cache_dtype: "auto",
@@ -456,6 +457,23 @@ describe("intents, operated on", () => {
     fireEvent.click(screen.getByText("Cancel the fit"));
     await vi.waitFor(() => expect(posted).toContain("/api/fit/cancel"));
     window.location.hash = "";
+  });
+
+  it("asks, with fits queued behind, whether they go too", async () => {
+    const { CancelFit } = await import("../components/CancelFit");
+    serve("/api/fit/queue", [{ id: "fitq_1", intent: "int_2", name: "Other", slots: null, queued_at: 0 }]);
+    const posted: string[] = [];
+    const previous = globalThis.fetch;
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (init?.method === "POST") { posted.push(path); return new Response("{}"); }
+      return previous(path, init);
+    });
+    render(<CancelFit />);
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    fireEvent.click(screen.getByText("cancel"));
+    expect(posted).toEqual([]);                                     // asked first
+    fireEvent.click(await screen.findByText("this and the 1 queued"));
+    await vi.waitFor(() => expect(posted).toEqual(["/api/fit/cancel?queued=true"]));
   });
 });
 
@@ -638,6 +656,7 @@ describe("what is running, on every page", () => {
   it("says a survey is running and stops it", async () => {
     const { Activity } = await import("../components/Activity");
     serve("/api/activity", { running: { kind: "survey", name: "Org/M", slot: "card0" } });
+    serve("/api/fit/queue", []);                       // nothing queued: cancelled at once
     const posted: string[] = [];
     const previous = globalThis.fetch;
     vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {

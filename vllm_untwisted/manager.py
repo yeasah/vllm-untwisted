@@ -647,33 +647,68 @@ class Manager:
                     intent: Intent | None = None) -> Started:
         return await self.launch(self.reserve(ref, slot=slot, intent=intent))
 
+    async def prepare(self, engine: Engine, *, preview: bool = False) -> EngineConfig:
+        """The configuration an engine starts with: sized for its slot, offline, and with its
+        intent's adapters and templates. With `preview`, from the cache alone -- nothing
+        fetched, pinned or downloaded, and no check refused: what it would start with."""
+        config = self._sized(engine.entry.config, engine.slot, engine.utilization)
+        if engine.auto_context:
+            config = config.with_options(max_model_len="auto")
+        if OFFLINE_VAR not in config.env:
+            # An engine never asks the hub: what it reads is downloaded before it starts
+            # (`needs`), and when the cache is freshened is the appliance's decision, not
+            # every start's. Faster, and loud where something was missed -- where with
+            # the hub unreachable (a broken IPv6 route, 2026-12-08) vLLM hung early in
+            # its start, saying nothing, for longer than anyone waits.
+            config = EngineConfig(name=config.name, options=config.options,
+                                  launcher=config.launcher,
+                                  env={**config.env, OFFLINE_VAR: "1"})
+        if engine.intent is not None:
+            trust = (self._templates_wanted(engine) if preview
+                     else await self._templates(engine, config.launcher))
+            # Inside the engine, the model is called by the engine's id: an internal
+            # name that cannot collide, and that the router translates to and from
+            # whatever the client sent (`docs/design/identity.md`, "Internal names never reach
+            # a client").
+            config = config.with_options(served_model_name=engine.id,
+                                         **await self._adapters(engine.intent, engine.id,
+                                                                config, preview=preview),
+                                         **trust)
+            if not engine.trial and not preview:
+                self._outgrown(engine, config)
+        return config
+
+    async def preview(self, intent: Intent, slot_id: str) -> EngineConfig:
+        """What an intent's fit for a slot would start with, as if the slot were free --
+        sized, offline, with its adapters and templates -- without starting anything."""
+        from vllm_untwisted import fit
+        found = self.store.get_fit(intent.id, slot_id)
+        entry = self.store.get(found.config_id) if found and found.config_id else None
+        slot = next((s for s in self.slots() if s.id == slot_id), None)
+        if entry is None or slot is None:
+            raise KeyError(f"{intent.name!r} has no fit for that slot to preview")
+        place = placement.instances(slot)[0]
+        utilization = None
+        if entry.config.option("gpu_memory_utilization") is None:
+            overhead = 0.0 if self.hard_budget else self.overhead_gib(place)
+            utilization = placement.utilization_for(place, self.as_vllm_sees(), self.slots(),
+                                                    overhead)
+        engine = Engine("run_preview", entry, place, self._supervisor(), intent=intent,
+                        utilization=utilization)
+        engine.auto_context = fit.assess(found, intent, slot, lora_rank=self.lora_rank(intent),
+                                         budget_capped=self.hard_budget).auto_context
+        return await self.prepare(engine, preview=True)
+
+    def _templates_wanted(self, engine: Engine) -> dict:
+        """The option templates set, without reading them: a preview's."""
+        wanted = any((m := self.store.get_entry(link.mode_id)) is not None
+                     and m.doc.get("chat_template") for link in engine.intent.modes)
+        return {"trust_request_chat_template": True} if wanted else {}
+
     async def launch(self, engine: Engine) -> Started:
         """Start a reserved engine and record the run, whatever its outcome."""
         try:
-            config = self._sized(engine.entry.config, engine.slot, engine.utilization)
-            if engine.auto_context:
-                config = config.with_options(max_model_len="auto")
-            if OFFLINE_VAR not in config.env:
-                # An engine never asks the hub: what it reads is downloaded before it starts
-                # (`needs`), and when the cache is freshened is the appliance's decision, not
-                # every start's. Faster, and loud where something was missed -- where with
-                # the hub unreachable (a broken IPv6 route, 2026-12-08) vLLM hung early in
-                # its start, saying nothing, for longer than anyone waits.
-                config = EngineConfig(name=config.name, options=config.options,
-                                      launcher=config.launcher,
-                                      env={**config.env, OFFLINE_VAR: "1"})
-            if engine.intent is not None:
-                trust = await self._templates(engine, config.launcher)
-                # Inside the engine, the model is called by the engine's id: an internal
-                # name that cannot collide, and that the router translates to and from
-                # whatever the client sent (`docs/design/identity.md`, "Internal names never reach
-                # a client").
-                config = config.with_options(served_model_name=engine.id,
-                                             **await self._adapters(engine.intent,
-                                                                    engine.id, config),
-                                             **trust)
-                if not engine.trial:
-                    self._outgrown(engine, config)
+            config = await self.prepare(engine)
         except BaseException as exc:
             # Refused -- or cancelled -- before anything is spawned: say so, and free the
             # slot, since nothing else will.
@@ -875,13 +910,22 @@ class Manager:
         return {"trust_request_chat_template": True} if needed else {}
 
     async def _adapters(self, intent: Intent, engine_id: str,
-                        config: EngineConfig) -> dict:
+                        config: EngineConfig, *, preview: bool = False) -> dict:
         """The LoRA options for an intent's engine: every adapter its modes use, under
-        its catalogue id, which is the name the router sends (`adapters.py`)."""
+        its catalogue id, which is the name the router sends (`adapters.py`). A preview
+        takes them from the cache, naming what is not there, and downloads nothing."""
         loras = self._loras(intent)
         if not loras:
             return {}
-        located = [await adapters.locate(l.doc, config.launcher) for l in loras]
+        if preview:
+            located = []
+            for l in loras:
+                local = adapters.cached(l.doc)
+                located.append(adapters.Located(
+                    str(local) if local else f"(not downloaded: {l.doc.get('repo')})",
+                    adapters.cached_rank(l.doc) or 1))
+        else:
+            located = [await adapters.locate(l.doc, config.launcher) for l in loras]
         # `max_loras` is how many adapters one batch may mix -- a concurrency floor of the
         # intent's, whose buffers scale with it times the rank. Every adapter is served
         # either way; with one, a batch runs one at a time. Raised to the intent's, never

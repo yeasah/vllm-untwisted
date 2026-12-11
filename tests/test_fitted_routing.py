@@ -350,3 +350,19 @@ async def test_a_part_card_fit_from_before_the_hard_cap_is_stale_under_it(manage
                                                    f.fitted_at), i, slot, budget_capped=capped).stale
     assert any("hard cap" in s for s in judge(part, True))
     assert judge(part, False) == [] and judge(whole, True) == [] and judge(under, True) == []
+
+
+async def test_what_could_be_started_by_hand_is_each_model_and_its_free_slots(manager):
+    from vllm_untwisted.api import create_app
+    import httpx
+    fitted(manager.store, "card0")
+    fitted(manager.store, "card1")
+    app = create_app(manager.store, manager, require_login=False)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
+        [coder] = [s for s in (await c.get("/api/engines/startable")).json() if s["handle"] == "coder"]
+        assert sorted(x["slot"] for x in coder["slots"]) == ["card0", "card1"]
+        # card0 taken by something else: only card1 is offered.
+        other = manager.reserve("other", slot="card0")
+        [coder] = [s for s in (await c.get("/api/engines/startable")).json() if s["handle"] == "coder"]
+        assert [x["slot"] for x in coder["slots"]] == ["card1"]
+        manager.engines.pop(other.id)

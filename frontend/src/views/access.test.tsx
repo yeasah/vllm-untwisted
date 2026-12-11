@@ -112,3 +112,62 @@ describe("settings fields", () => {
     vi.useRealTimers();
   });
 });
+
+describe("starting and adding by hand", () => {
+  it("starts a model in a free slot its fits allow, from the dashboard", async () => {
+    const { Engines } = await import("./Engines");
+    serve("/api/engines", []);
+    serve("/api/devices", { wsl: false, devices: [] });
+    serve("/api/box", { gpus: [], slots: [], memory: null, observations: {} });
+    serve("/api/engines/startable", [
+      { intent: "int_1", handle: "coder", name: "Coder", slots: [
+        { slot: "dual", slot_id: "slot_d", config: "Coder @ dual" },
+        { slot: "single", slot_id: "slot_s", config: "Coder @ single" }] }]);
+    const sent: { path: string; body: unknown }[] = [];
+    const previous = globalThis.fetch;
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        sent.push({ path, body: JSON.parse(String(init.body)) });
+        return new Response(JSON.stringify({ id: "run_1" }), { status: 202 });
+      }
+      return previous(path, init);
+    });
+    render(<Engines />);
+    const where = (await screen.findByText(/^in/, { selector: "label" })).querySelector("select")!;
+    fireEvent.change(where, { target: { value: "slot_s" } });
+    expect(screen.getByText("runs Coder @ single")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(sent).toEqual([{ path: "/api/engines", body: { intent: "int_1", slot: "slot_s" } }]));
+  });
+
+  it("adds a model from a pasted configuration, and takes it out again if the model is refused", async () => {
+    const { Intents } = await import("./Intents");
+    serve("/api/intents", []);
+    serve("/api/fits/needed", []);
+    serve("/api/fit/queue", []);
+    serve("/api/settings", { default_intent: "" });
+    const calls: string[] = [];
+    let refuse = true;
+    const previous = globalThis.fetch;
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (init?.method && init.method !== "GET") {
+        calls.push(`${init.method} ${path}`);
+        if (path === "/api/configs/import-yaml") return new Response(JSON.stringify({ id: "cfg_1", name: "Hand" }), { status: 201 });
+        if (path === "/api/intents" && refuse) return new Response(JSON.stringify({ detail: "the handle 'hand' is taken" }), { status: 409 });
+        return new Response(JSON.stringify({ id: "int_9" }), { status: 201 });
+      }
+      return previous(path, init);
+    });
+    render(<Intents />);
+    fireEvent.click(await screen.findByText(/add a model from a configuration file/));
+    fireEvent.change(screen.getByPlaceholderText("e.g. Coder (hand-made)"), { target: { value: "Hand" } });
+    fireEvent.change(screen.getByPlaceholderText("e.g. coder-hand"), { target: { value: "hand" } });
+    fireEvent.change(document.querySelector(".addconfig textarea")!, { target: { value: "model: org/m\n" } });
+    fireEvent.click(screen.getByText("Add model"));
+    expect(await screen.findByText(/is taken/)).toBeTruthy();
+    expect(calls).toEqual(["POST /api/configs/import-yaml", "POST /api/intents", "DELETE /api/configs/cfg_1"]);
+    refuse = false;
+    fireEvent.click(screen.getByText("Add model"));
+    expect(await screen.findByText(/Added hand/)).toBeTruthy();
+  });
+});

@@ -86,6 +86,9 @@ async function send(method: string, path: string, body?: unknown): Promise<Respo
   return r;
 }
 
+/** A model that could be started by hand now, and the free slots its fits allow. */
+export interface Startable { intent: string; handle: string; name: string; slots: { slot: string; slot_id: string | null; config: string }[] }
+
 /** A fit waiting for the one running to end. `slots` null for every slot. */
 export interface QueuedFit { id: string; intent: string; name: string; slots: string[] | null; queued_at: number }
 
@@ -457,7 +460,18 @@ export const api = {
   storage: () => call<unknown>("GET", "/api/storage"),
   removeStorage: (kind: string, repo: string, commit: string) =>
     call<{ freed: number; note?: string | null }>("DELETE", `/api/storage?kind=${encodeURIComponent(kind)}&repo=${encodeURIComponent(repo)}&commit=${encodeURIComponent(commit)}`),
-  cancelFit: () => call<{ cancelled: boolean }>("POST", "/api/fit/cancel"),
+  /** Stop the fit running -- and with `queued`, empty the queue first, so none starts after. */
+  cancelFit: (queued = false) => call<{ cancelled: boolean; unqueued: number }>(
+    "POST", `/api/fit/cancel${queued ? "?queued=true" : ""}`),
+  previewFit: (intent: string, slot: string) => call<{ slot: string; config_yaml: string; command: string }>(
+    "GET", `/api/intents/${encodeURIComponent(intent)}/fits/${encodeURIComponent(slot)}/preview`),
+  startable: () => call<Startable[]>("GET", "/api/engines/startable"),
+  startIntent: (intent: string, slot: string | null) => call<Engine>("POST", "/api/engines", { intent, slot }),
+  importConfig: (name: string, content: string, description?: string | null) =>
+    call<{ id: string; name: string }>("POST", "/api/configs/import-yaml", { name, content, description }),
+  linkedIntent: (body: { name: string; handle: string; configuration: string }) =>
+    call<Intent>("POST", "/api/intents", body),
+  deleteConfig: (ref: string) => call<void>("DELETE", `/api/configs/${encodeURIComponent(ref)}`),
   acceptFit: () => call<{ slot: string }>("POST", "/api/fit/accept"),
   createIntent: (body: { name: string; handle: string; model: string; requirements: Requirements;
                          modes?: { mode: string }[] }) =>

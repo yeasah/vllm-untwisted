@@ -320,7 +320,7 @@ async def test_cancelling_stops_the_trial_and_keeps_nothing_half_done(box, monke
         assert r.status_code == 202 and r.json()["queued"] == 1
         [job] = (await c.get("/api/fit/queue")).json()
         assert (await c.delete(f"/api/fit/queue/{job['id']}")).status_code == 204
-        assert (await c.post("/api/fit/cancel")).json() == {"cancelled": True}
+        assert (await c.post("/api/fit/cancel")).json()["cancelled"] is True
         seen = []
         with contextlib.suppress(asyncio.QueueEmpty):
             while True:
@@ -505,7 +505,7 @@ async def test_a_fit_cancelled_while_trimming_keeps_nothing(offloading, monkeypa
             e = await asyncio.wait_for(queue.get(), 15)
             if e.type == "fit.attempt" and e.data.get("trim"):
                 break
-        assert (await c.post("/api/fit/cancel")).json() == {"cancelled": True}
+        assert (await c.post("/api/fit/cancel")).json()["cancelled"] is True
     assert app.state.manager.engines == {}
     assert store.list() == [] and store.fits() == []
 
@@ -1365,7 +1365,7 @@ async def test_a_survey_planning_for_ever_is_said_and_can_be_cancelled(box, monk
         await asyncio.sleep(0.1)
         assert (await c.get(f"/api/surveys/{sid}")).json()["planning"] == "reading the checkpoint"
         assert (await c.get("/api/activity")).json()["running"]["kind"] == "survey"
-        assert (await c.post("/api/fit/cancel")).json() == {"cancelled": True}
+        assert (await c.post("/api/fit/cancel")).json()["cancelled"] is True
         types = []
         while not queue.empty():
             types.append(queue.get_nowait().type)
@@ -1543,3 +1543,31 @@ def test_a_fit_where_nothing_held_is_judged_by_the_lora_its_starts_ran_with():
     # Nothing launched at all: nothing to judge by.
     assert fit.lora_outgrown({"lora_rank": None, "measured": None,
                               "attempts": [{"outcome": "failed", "lora_rank": None}]}, 32) is None
+
+
+async def test_a_fit_is_previewed_as_it_would_start_without_starting(box):
+    """Its file and command, sized for its slot, offline -- and no engine."""
+    c, store, app = box
+    await run_fit(c, app, slot="card0")
+    r = await c.get("/api/intents/Coder/fits/card0/preview")
+    assert r.status_code == 200, r.text
+    got = r.json()
+    assert "max_model_len: 200000" in got["config_yaml"] and "HF_HUB_OFFLINE=1" in got["command"]
+    assert "served_model_name: run_preview" in got["config_yaml"]
+    assert app.state.manager.engines == {}
+    assert (await c.get("/api/intents/Coder/fits/card1/preview")).status_code == 404
+
+
+
+async def test_cancelling_everything_empties_the_queue_first(box, monkeypatch):
+    """Asked for all: the running fit stops and nothing queued starts in its place."""
+    c, store, app = box
+    monkeypatch.setenv("FAKE_READY_DELAY", "30")
+    req = store.get_intent("Coder").requirements
+    store.add_intent("Other", "other", model="Org/M", requirements=req)
+    await c.post("/api/intents/Coder/fit", json={"slot": "card0"})
+    assert (await c.post("/api/intents/Other/fit", json={})).json()["queued"] == 1
+    r = (await c.post("/api/fit/cancel", params={"queued": "true"})).json()
+    assert r == {"cancelled": True, "unqueued": 1}
+    await asyncio.sleep(0.2)
+    assert app.state.fit_queue == [] and (app.state.fitting is None or app.state.fitting.done())

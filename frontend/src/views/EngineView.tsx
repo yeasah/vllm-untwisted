@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, type Engine } from "../api/client";
 import { useEvents } from "../api/events";
 import { colourOf, quietly, type Usage } from "./Engines";
-import { RunsAs } from "./FitView";
+import { RunsAs } from "../components/RunsAs";
 
 const gib = (v: number) => `${v.toFixed(2)} GiB`;
 const LINES = 2000;

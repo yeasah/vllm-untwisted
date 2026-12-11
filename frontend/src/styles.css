@@ -278,3 +278,6 @@ table.keys tr.off td { opacity: 0.5; }
 .rungticks .on { font-weight: 600; }
 .modellist li.rung { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted);
   border-left: 4px solid; padding: 2px 6px; margin-top: 4px; }
+.addconfig summary { cursor: pointer; font-weight: 600; }
+.addconfig textarea { width: 100%; box-sizing: border-box; font-size: 12px; background: var(--bg); color: var(--fg);
+  border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; }

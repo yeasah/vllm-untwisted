@@ -1534,10 +1534,30 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         return {"slot": slot}
 
     @api.post("/fit/cancel")
-    async def fit_cancel() -> dict:
+    async def fit_cancel(queued: bool = False) -> dict:
         """Stop the fit in progress, and the trial it is running. What it already kept
-        for a slot stays."""
-        return {"cancelled": await cancel_fit(app)}
+        for a slot stays. With `queued`, every fit waiting its turn goes too -- emptied
+        first, so none starts in its place."""
+        dropped = len(app.state.fit_queue) if queued else 0
+        if queued:
+            app.state.fit_queue.clear()
+            _queue_changed()
+        return {"cancelled": await cancel_fit(app), "unqueued": dropped}
+
+    @api.get("/intents/{ref}/fits/{slot}/preview")
+    async def preview_fit(ref: str, slot: str) -> dict:
+        """What the intent's fit for a slot would start with -- its configuration file and
+        command, sized for the slot as if it were free -- without starting anything."""
+        intent = _or_404(app.state.store.get_intent(ref), "intent", ref)
+        found = next((s for s in app.state.manager.slots() if slot in (s.id, s.name)), None)
+        if found is None:
+            raise HTTPException(404, f"no slot {slot!r}")
+        try:
+            config = await app.state.manager.preview(intent, found.id)
+        except KeyError as exc:
+            raise HTTPException(404, str(exc).strip("'\"")) from exc
+        yaml_, command = fit.runs_as(config)
+        return {"slot": found.name, "config_yaml": yaml_, "command": command}
 
     @api.get("/intents/{ref}/fits")
     def intent_fits(ref: str) -> list[dict]:
@@ -2213,6 +2233,36 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
     def list_engines() -> list[EngineOut]:
         return [_engine_out(e, app.state.usage.get(e.id))
                 for e in app.state.manager.engines.values()]
+
+    @api.get("/engines/startable")
+    def startable() -> list[dict]:
+        """What could be started by hand now: each intent not running, with every slot it
+        has a fit for -- or, linked to a configuration by hand, any that takes it -- free at
+        this moment, in the order it would be placed. A default model on standby is as good
+        as free (it gives way)."""
+        manager: Manager = app.state.manager
+        out = []
+        standby = {e.slot.id for e in manager.live() if e.standby and e.in_flight == 0}
+        for intent in app.state.store.intents():
+            running = manager.engine_for(intent)
+            if running is not None and not running.standby:
+                continue
+            try:
+                options = manager.intent_options(intent)
+            except Unfitted:
+                continue
+            slots, seen = [], set()
+            for option, entry in options:
+                held = {d for d in option.displaced}
+                if (held and not held <= standby) or option.slot.id in seen:
+                    continue
+                seen.add(option.slot.id)
+                slots.append({"slot": option.slot.name, "slot_id": option.slot.id or None,
+                              "config": entry.name})
+            if slots:
+                out.append({"intent": intent.id, "handle": intent.handle, "name": intent.name,
+                            "slots": slots})
+        return out
 
     @api.get("/engines/{engine_id}/log")
     def engine_log(engine_id: str, n: int = 400) -> dict:

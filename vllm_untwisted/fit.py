@@ -709,10 +709,19 @@ def launched_as(engine) -> tuple[str, str]:
 
     from vllm_untwisted.engine.runtime import platform_env
     port = engine.record.port if engine.record and engine.record.port else 8000
-    env = {**platform_env(), **engine.launched.env}
-    return engine.launched.render(), " ".join(
+    return runs_as(engine.launched, port)
+
+
+def runs_as(config: EngineConfig, port: int = 8000) -> tuple[str, str]:
+    """A configuration's file, and the command that starts it with its environment in front:
+    to run it by hand, or to see what would run."""
+    import shlex
+
+    from vllm_untwisted.engine.runtime import platform_env
+    env = {**platform_env(), **config.env}
+    return config.render(), " ".join(
         [*(f"{k}={shlex.quote(v)}" for k, v in sorted(env.items())),
-         shlex.join(engine.launched.argv(port, "config.yaml"))])
+         shlex.join(config.argv(port, "config.yaml"))])
 
 
 def smaller_quant(options: dict[str, QuantOption], measured: str, attempts: list[Attempt],

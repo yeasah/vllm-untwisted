@@ -3,9 +3,10 @@
 // which says every couple of seconds what each card is doing and what each engine holds.
 // At the top, each card -- an engine's colour for what it holds, "other" for whatever else
 // uses the card -- with its compute, power and temperature; and host RAM, the same way.
-import { useEffect, useState } from "react";
-import { api, type Device, type Engine, type Watched } from "../api/client";
+import { useCallback, useEffect, useState } from "react";
+import { api, type Device, type Engine, type Startable, type Watched } from "../api/client";
 import { useEvents } from "../api/events";
+import { Act } from "../components/Act";
 
 /** One colour an engine, the same in every bar and chip on the page. */
 export const ENGINE_COLOURS = ["#4f46e5", "#0891b2", "#c026d3", "#ea580c", "#16a34a", "#be123c", "#ca8a04"];
@@ -109,6 +110,7 @@ export function Engines() {
           {host && <HostBar host={host} usage={usage} engines={engines} ids={ids} />}
         </section>
       )}
+      <StartOne onError={setError} />
       {!engines.size ? <p className="quiet">Nothing is running.</p> : (
         <table>
           <thead>
@@ -143,6 +145,43 @@ export function Engines() {
         </table>
       )}
     </div>
+  );
+}
+
+/** Start a model by hand, in a slot of its choosing: only what could start now -- a slot
+ * one of its fits is for, free (a default model on standby gives way). */
+function StartOne({ onError }: { onError: (e: string) => void }) {
+  const [options, setOptions] = useState<Startable[]>([]);
+  const [intent, setIntent] = useState("");
+  const [slot, setSlot] = useState("");
+  const load = useCallback(() => { api.startable().then(setOptions).catch(() => {}); }, []);
+  useEffect(load, [load]);
+  useEvents("engine.state", load);
+  useEvents("fit.done", load);
+  useEvents("intent.changed", load);
+  useEvents("slots.changed", load);
+  const chosen = options.find((o) => o.intent === intent) ?? options[0];
+  const where = chosen?.slots.find((x) => (x.slot_id ?? "") === slot) ?? chosen?.slots[0];
+  if (!options.length) return null;
+  return (
+    <section className="card startone">
+      <div className="row">
+        <label>Start
+          <select value={chosen?.intent ?? ""} onChange={(e) => { setIntent(e.target.value); setSlot(""); }}>
+            {options.map((o) => <option key={o.intent} value={o.intent}>{o.handle}{o.name !== o.handle ? ` (${o.name})` : ""}</option>)}
+          </select>
+        </label>
+        <label>in
+          <select value={where?.slot_id ?? ""} onChange={(e) => setSlot(e.target.value)}>
+            {chosen?.slots.map((x) => <option key={x.slot_id ?? x.slot} value={x.slot_id ?? ""}>{x.slot}</option>)}
+          </select>
+          <span className="hint">{where ? `runs ${where.config}` : ""}</span>
+        </label>
+        <Act className="primary" disabled={!chosen || !where}
+             run={() => api.startIntent(chosen!.intent, where!.slot_id).then(load).catch((e) => onError(e.message))}>
+          Start</Act>
+      </div>
+    </section>
   );
 }
 

@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../api/client";
 import { useEvents } from "../api/events";
-import { Act } from "./Act";
+import { CancelFit } from "./CancelFit";
 
 interface Running { kind: "fit" | "survey"; name: string; intent?: string; slot?: string }
 
@@ -30,7 +30,7 @@ export function Activity() {
         {running.kind === "fit" ? `Fitting ${running.name}` : `Surveying ${running.name}${running.slot ? ` in ${running.slot}` : ""}`}
         {queued > 0 && <span className="quiet"> (+{queued} queued)</span>}
       </a>
-      <Act className="add" run={() => api.cancelFit().then(load)}>cancel</Act>
+      <CancelFit className="add" />
     </span>
   );
 }
