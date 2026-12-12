@@ -24,6 +24,7 @@ import math
 import os
 import re
 import shutil
+import tempfile
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -1869,8 +1870,14 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
             start = _tree_bytes(blobs) + _tree_bytes(shared)
             began = busy_at = time.monotonic()
             busy = _tree_bytes(xet) if xet else 0
+            # The library's own count, where it keeps one (`hub_fetch._progress_class`):
+            # bytes received and written as they come, not as they land on disk.
+            counted = Path(tempfile.mkdtemp(prefix="untwisted-dl-")) / "progress.json"
+            job["counted"] = counted
+            seen = (0, 0)
             fetching = asyncio.ensure_future(templates.run(
-                {"op": "snapshot", **request}, DEFAULT_LAUNCHER, timeout=24 * 3600.0))
+                {"op": "snapshot", **request, "progress": str(counted)}, DEFAULT_LAUNCHER,
+                timeout=24 * 3600.0))
             job["fetching"] = fetching
             while not fetching.done():
                 await asyncio.wait({fetching}, timeout=DOWNLOAD_SAMPLE_S)
@@ -1878,17 +1885,31 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                 # Of the whole revision, some of whose files may have been there already.
                 # Never backwards: a file renamed from .incomplete between listing and
                 # measuring is missed by that sample (seen on a real download).
-                got = min(_tree_bytes(blobs) + _tree_bytes(shared) - start, job["total"])
-                if got > job["bytes"]:
-                    job["bytes"], busy_at = got, now
-                elif xet and (moved := _tree_bytes(xet)) != busy:
-                    busy, busy_at = moved, now           # fetching, not yet landed
+                told = _read_progress(counted)
+                if told is not None:
+                    got = min(told["written"], job["total"])
+                    if (told["transfer"], told["written"]) != seen:
+                        seen, busy_at = (told["transfer"], told["written"]), now
+                    if now > began:
+                        job["net_rate"] = told["transfer"] / (now - began)
+                    job["bytes"] = max(job["bytes"], got)
+                else:
+                    got = min(_tree_bytes(blobs) + _tree_bytes(shared) - start, job["total"])
+                    if got > job["bytes"]:
+                        job["bytes"], busy_at = got, now
+                    elif xet and (moved := _tree_bytes(xet)) != busy:
+                        busy, busy_at = moved, now           # fetching, not yet landed
                 # The rate since it began: Xet lands hundreds of MiB at once, minutes apart,
                 # and over any window shorter than the whole, the rate and the time left
                 # swung from minutes to hours (the user, 2026-12-12). Not said until it has
                 # run a while and a first batch has landed: the first minute is a few MiB.
-                settled = (now - began >= DOWNLOAD_SETTLE_S and job["total"]
-                           and job["bytes"] >= min(job["total"] * 0.02, DOWNLOAD_FIRST_BATCH))
+                # Counted as it comes, the rate settles in seconds; measured on disk, in a
+                # minute and a first batch.
+                settled = job["total"] and (
+                    (told is not None and now - began >= DOWNLOAD_COUNTED_SETTLE_S
+                     and job["bytes"] > 0)
+                    or (now - began >= DOWNLOAD_SETTLE_S
+                        and job["bytes"] >= min(job["total"] * 0.02, DOWNLOAD_FIRST_BATCH)))
                 job["rate"] = job["bytes"] / (now - began) if settled else None
                 job["eta_s"] = (round((job["total"] - job["bytes"]) / job["rate"])
                                 if job["rate"] else None)
@@ -1908,6 +1929,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         except Exception as exc:
             job.update(state="failed", error=str(exc))
         finally:
+            if job.get("counted") is not None:
+                shutil.rmtree(job["counted"].parent, ignore_errors=True)
             bus.publish("download.done", **_download_out(job))
 
     @api.get("/surveys/{sid}")
@@ -3227,7 +3250,17 @@ def base_version(version: str | None) -> str | None:
 
 def _download_out(job: dict) -> dict:
     return {k: job.get(k) for k in ("key", "repo", "revision", "state", "bytes", "total",
-                                    "error", "waiting", "rate", "eta_s", "stalled_s")}
+                                    "error", "waiting", "rate", "eta_s", "stalled_s",
+                                    "net_rate")}
+
+
+def _read_progress(path: Path) -> dict | None:
+    """The library's count of a download (`hub_fetch._progress_class`), if it keeps one."""
+    try:
+        doc = json.loads(path.read_text())
+        return {"transfer": int(doc["transfer"]), "written": int(doc["written"])}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 #: Of what a revision's facts say it holds, what its snapshot must hold to be called
@@ -3237,6 +3270,8 @@ WHOLE_SHARE = 0.9
 #: its rate and time left are said.
 DOWNLOAD_SAMPLE_S = 1.0
 DOWNLOAD_SETTLE_S = 60.0
+#: With the library's own count, how long it runs before its rate is said.
+DOWNLOAD_COUNTED_SETTLE_S = 10.0
 DOWNLOAD_FIRST_BATCH = 256 * 2**20
 
 

@@ -19,6 +19,7 @@ answers with where the thing is and the revision it was read at, which is what c
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -187,15 +188,66 @@ def size(request: dict) -> dict:
     return {"bytes": sum(s.size or 0 for s in info.siblings or []), "commit": info.sha}
 
 
+def _progress_class(path: str):
+    """A tqdm that draws nothing and keeps the bytes it is told of in a file the manager
+    reads: huggingface_hub's `snapshot_download` sums its files' bytes into two bars made
+    with the `tqdm_class` it is given -- those received from the network, and those
+    written, reconstructed, to the cache. Measured on disk instead, Xet's buffering showed
+    nothing for minutes and then hundreds of MiB at once (the user, 2026-12-12). A real
+    tqdm: the library asks its bars for more than updates (its rate, a postfix)."""
+    import time
+
+    from tqdm.auto import tqdm
+
+    counts = {"transfer": 0, "written": 0}
+    last = [0.0]
+
+    def flush(force: bool = False) -> None:
+        now = time.monotonic()
+        if not force and now - last[0] < 0.5:
+            return
+        last[0] = now
+        with open(f"{path}.tmp", "w") as f:
+            json.dump(counts, f)
+        os.replace(f"{path}.tmp", path)
+
+    class Progress(tqdm):
+        def __init__(self, *args, **kwargs):
+            what = str(kwargs.get("desc") or "").lower()
+            self._kind = ("transfer" if what.startswith("downloading bytes")
+                          else "written" if what.startswith("reconstruct") else None)
+            kwargs["file"] = open(os.devnull, "w")
+            kwargs.pop("name", None)
+            super().__init__(*args, **kwargs)
+            if self._kind and kwargs.get("initial"):
+                counts[self._kind] += kwargs["initial"]
+
+        def update(self, n=1):
+            if getattr(self, "_kind", None):
+                counts[self._kind] += n or 0
+                flush()
+            return super().update(n)
+
+    Progress.flush = staticmethod(flush)
+    return Progress
+
+
 def snapshot(request: dict) -> dict:
     """Download a revision into the cache -- whole, as an engine serving it will read it, or
-    only the files `allow` names (an eval set's one model, without its traces)."""
+    only the files `allow` names (an eval set's one model, without its traces). With
+    `progress`, a file to keep the bytes received and written in, as they come
+    (`_progress_class`)."""
     from huggingface_hub import snapshot_download
 
+    extra = {}
+    if request.get("progress"):
+        extra["tqdm_class"] = _progress_class(request["progress"])
     try:
         local = Path(snapshot_download(request["repo"], revision=request.get("revision"),
                                        repo_type=request.get("repo_type"),
-                                       allow_patterns=request.get("allow")))
+                                       allow_patterns=request.get("allow"), **extra))
+        if extra:
+            extra["tqdm_class"].flush(force=True)
     except Exception as exc:
         raise SystemExit(f"cannot download {request['repo']}@{request.get('revision')}: "
                          f"{exc}") from exc

@@ -21,6 +21,9 @@ interface Download {
   /** Bytes a second over the last half minute, seconds left at it, and seconds since anything
    * arrived -- or Xet's transfer cache moved: a burst of reassembly is not a stall. */
   rate?: number | null; eta_s?: number | null; stalled_s?: number | null;
+  /** Bytes a second received from the network, where the library counts them: less than
+   * those written where Xet's transfer is compressed. */
+  net_rate?: number | null;
 }
 /** huggingface_hub's shared blob store: what it holds that no repo links, by the library. */
 interface Shared { available: boolean; unreferenced?: number; unreferenced_bytes?: number; error?: string }
@@ -107,7 +110,8 @@ export function Storage() {
             <span className="quiet">{size(d.bytes)}{d.total ? ` of ${size(d.total)}` : ""}
               {d.state === "paused" ? " · paused"
                 : (d.stalled_s ?? 0) >= STALLED_S ? <span className="warn"> · nothing arrived for {duration(d.stalled_s!)}</span>
-                : d.rate ? ` · ${size(d.rate)}/s${d.eta_s != null ? `, about ${duration(d.eta_s)} left` : ""}` : ""}</span>
+                : d.rate ? ` · ${size(d.rate)}/s${d.eta_s != null ? `, about ${duration(d.eta_s)} left` : ""}` : ""}
+              {d.state !== "paused" && d.net_rate ? ` · receiving ${size(d.net_rate)}/s` : ""}</span>
             {d.state === "paused" ? (
               <Act className="add" title="carry on from what it fetched"
                    run={() => api.download(d.repo, d.revision).then(load).catch((e) => setError(e.message))}>

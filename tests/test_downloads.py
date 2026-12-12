@@ -1,6 +1,7 @@
 """A revision downloaded with its progress said, rather than left to an engine's start."""
 
 import asyncio
+from pathlib import Path
 
 import httpx
 import pytest
@@ -207,3 +208,53 @@ async def test_a_paused_download_resumes(client):
     assert r.json()["state"] == "running"
     await app.state.downloads["org/m@4.0bpw"]["task"]
     assert app.state.downloads["org/m@4.0bpw"]["state"] == "done"
+
+
+def test_the_library_s_byte_bars_are_counted_into_a_file(tmp_path):
+    """huggingface_hub sums its files' bytes into bars made with the class it is given:
+    received ("Downloading bytes") and written ("Reconstructing ..."). Counted, and kept."""
+    import json
+    from vllm_untwisted import hub_fetch
+    path = tmp_path / "progress.json"
+    Progress = hub_fetch._progress_class(str(path))
+    received = Progress(desc="Downloading bytes", total=0, unit="B")
+    written = Progress(desc="Reconstructing (incomplete total...)", total=0, unit="B")
+    files = Progress(range(3), desc="Fetching 3 files")
+    received.update(1000)
+    written.update(4000)
+    assert list(files) == [0, 1, 2]                       # results pass through
+    Progress.flush(force=True)
+    assert json.loads(path.read_text()) == {"transfer": 1000, "written": 4000}
+    assert received.format_dict["n"] == 1000              # a real tqdm, as the library asks
+
+
+async def test_a_download_the_library_counts_is_followed_by_its_count(tmp_path, monkeypatch):
+    """Nothing lands on disk until the end -- Xet's buffering -- but the library counts as
+    it goes: followed by that, settled in seconds, the bytes received said apart."""
+    import json
+    from vllm_untwisted.api import app as app_module
+    monkeypatch.setattr(app_module, "DOWNLOAD_SAMPLE_S", 0.05)
+    monkeypatch.setattr(app_module, "DOWNLOAD_COUNTED_SETTLE_S", 0.1)
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "hub"))
+
+    async def hub_fetch(request, launcher, timeout=0):
+        if request["op"] == "size":
+            return {"bytes": 3000, "commit": "c" * 40}
+        for i in range(1, 4):
+            Path(request["progress"]).write_text(json.dumps({"transfer": 500 * i, "written": 1000 * i}))
+            await asyncio.sleep(0.2)
+        return {"path": str(tmp_path / "hub"), "revision": "c" * 40}
+    monkeypatch.setattr(templates, "run", hub_fetch)
+    store = Store(tmp_path / "s.db")
+    app = create_app(store, Manager(store, fingerprint={}, reap_orphans=False, gpus=[]),
+                     require_login=False)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
+        async with app.state.events.subscribe() as queue:
+            await c.post("/api/downloads", json={"repo": "org/m", "revision": "4.0bpw"})
+            await app.state.downloads["org/m@4.0bpw"]["task"]
+            seen = [queue.get_nowait() for _ in range(queue.qsize())]
+    progress = [e.data for e in seen if e.type == "download.progress"]
+    assert [p["bytes"] for p in progress] == sorted(p["bytes"] for p in progress)
+    assert max(p["bytes"] for p in progress) >= 2000          # counted, nothing on disk
+    assert any(p["rate"] and p["eta_s"] is not None and p["net_rate"] for p in progress)
+    store.close()
