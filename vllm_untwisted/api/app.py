@@ -56,6 +56,7 @@ from vllm_untwisted.api.models import (
     IntentPatch,
     SlotIn,
     SuiteIn,
+    YamlIn,
     SlotOut,
     RenameIn,
     DownloadIn,
@@ -687,6 +688,36 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
             raise HTTPException(409, str(exc)) from exc
         app.state.events.publish("config.renamed", id=entry.id, name=body.name)
         return _config_out(app.state.store.get(entry.id))
+
+    @api.get("/configs/{ref}/yaml")
+    def config_yaml(ref: str) -> dict:
+        """A configuration as the file `vllm serve --config` takes -- its environment in
+        header comments -- to be edited and put back (`put_config_yaml`)."""
+        entry = _require(app, ref)
+        return {"id": entry.id, "name": entry.name, "content": entry.config.render(),
+                "fitted": _fits_keep(entry.id)}
+
+    @api.put("/configs/{ref}/yaml", response_model=ConfigOut)
+    def put_config_yaml(ref: str, body: YamlIn) -> ConfigOut:
+        """Replace what a configuration holds with a file's: a hand-made one, changed in
+        place, the intents linked to it running the new from their next start. Not one a
+        fit keeps: what it measured would no longer be of what runs -- refit instead."""
+        entry = _require(app, ref)
+        if _fits_keep(entry.id):
+            raise HTTPException(409, f"{entry.name} is what a fit found: edited, its fit "
+                                "would no longer say what runs. Refit, or change the bounds")
+        try:
+            config = EngineConfig.from_yaml(entry.name, body.content)
+        except (ValueError, yaml.YAMLError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+        if not config.option("model"):
+            raise HTTPException(422, "a configuration names the model it serves: `model:`")
+        app.state.store.update(entry.id, config)
+        app.state.events.publish("config.changed", id=entry.id, name=entry.name)
+        return _config_out(app.state.store.get(entry.id))
+
+    def _fits_keep(config_id: str) -> bool:
+        return any(f.config_id == config_id for f in app.state.store.fits())
 
     @api.delete("/configs/{ref}", status_code=204)
     def delete_config(ref: str) -> None:

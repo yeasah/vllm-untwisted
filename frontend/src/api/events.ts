@@ -62,7 +62,7 @@ class Stream {
 
 /** Every event the manager publishes, by name. */
 export const EVENT_TYPES = [
-  "config.added", "config.deleted", "config.renamed",
+  "config.added", "config.deleted", "config.renamed", "config.changed",
   "engine.state", "engine.log", "engine.released", "engine.reclaimed",
   "fit.started", "fit.planning", "fit.planned", "fit.attempt", "fit.points", "fit.slot", "fit.done", "fit.queue",
   "survey.started", "survey.planning", "survey.done",

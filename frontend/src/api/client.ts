@@ -512,6 +512,10 @@ export const api = {
   cleanStorage: () => call<unknown>("POST", "/api/storage/clean"),
   cancelDownload: (repo: string, revision: string) =>
     call<unknown>("POST", "/api/downloads/cancel", { repo, revision }),
+  configYaml: (ref: string) =>
+    call<{ id: string; name: string; content: string; fitted: boolean }>("GET", `/api/configs/${encodeURIComponent(ref)}/yaml`),
+  putConfigYaml: (ref: string, content: string) =>
+    call<unknown>("PUT", `/api/configs/${encodeURIComponent(ref)}/yaml`, { content }),
   pauseDownload: (repo: string, revision: string) =>
     call<unknown>("POST", "/api/downloads/pause", { repo, revision }),
   me: async (): Promise<Me> => {

@@ -138,8 +138,11 @@ export function Intents() {
             {open === i.id && <Identity intent={i} onChanged={load} />}
             {open === i.id && i.model && <ModesEdit intent={i} onChanged={load} />}
             {open === i.id && (req ? <FitSummary intent={i.id} /> : (
-              <p className="quiet">It runs {i.configuration ?? "a configuration"} as made by hand: it states no
-                requirements, so there is nothing to fit.</p>
+              <>
+                <p className="quiet">It runs {i.configuration ?? "a configuration"} as made by hand: it states no
+                  requirements, so there is nothing to fit.</p>
+                {i.configuration && <ConfigEdit config={i.configuration} />}
+              </>
             ))}
           </section>
         );
@@ -212,6 +215,36 @@ function FormerHandles({ intent, onChanged }: { intent: Intent; onChanged: () =>
         <p className="quiet formers">Retired -- a client sending one is told it is now {intent.handle}: {list("retired")}</p>
       )}
     </>
+  );
+}
+
+/** A hand-made configuration's file, opened to change it: what was pasted to make it is
+ * what a quick test changes next. Saved in place -- the intent runs the new from its next
+ * start. */
+function ConfigEdit({ config }: { config: string }) {
+  const [text, setText] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+  if (text === null) {
+    return (
+      <p><button className="add" onClick={() => api.configYaml(config)
+        .then((c) => { setText(c.content); setSaved(false); }).catch((e) => setError(e.message))}>
+        edit its configuration</button>
+        {error && <span className="error"> {error}</span>}
+        {saved && <span className="note"> saved: it runs this from its next start</span>}</p>
+    );
+  }
+  return (
+    <div className="addconfig">
+      <textarea className="mono" rows={14} value={text} onChange={(e) => setText(e.target.value)} />
+      <div className="row">
+        <Act className="primary" run={() => api.putConfigYaml(config, text)
+          .then(() => { setText(null); setError(null); setSaved(true); }).catch((e) => setError(e.message))}>
+          Save</Act>
+        <button onClick={() => { setText(null); setError(null); }}>cancel</button>
+        {error && <span className="error">{error}</span>}
+      </div>
+    </div>
   );
 }
 

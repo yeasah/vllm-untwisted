@@ -29,6 +29,11 @@ class ConfigIn(BaseModel):
     launcher: list[str] = Field(default_factory=lambda: ["vllm", "serve"])
 
 
+class YamlIn(BaseModel):
+    #: A vLLM config file's contents, replacing what a configuration holds.
+    content: str
+
+
 class ImportYamlIn(BaseModel):
     #: A vLLM config file's contents, as for `ImportShIn`: the manager cannot read the
     #: caller's files, and reading the format stays in one place.

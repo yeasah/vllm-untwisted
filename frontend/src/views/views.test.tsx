@@ -858,3 +858,27 @@ describe("storage, a download as it goes", () => {
     vi.stubGlobal("fetch", previous);
   });
 });
+
+describe("a hand-made configuration, edited", () => {
+  it("opens its file, and saves the changed text in place", async () => {
+    serve("/api/intents", [{ id: "int_2", name: "Test", handle: "test", model: null, modes: [], runs: [],
+      configuration: "cfg_1", former_handles: [], requirements: null }]);
+    serve("/api/catalogue", []);
+    serve("/api/configs/cfg_1/yaml", { id: "cfg_1", name: "test", content: "model: org/m\nmax_model_len: 8192\n", fitted: false });
+    const put: unknown[] = [];
+    const previous = globalThis.fetch;
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (init?.method === "PUT") { put.push(JSON.parse(String(init.body))); return new Response("{}"); }
+      return previous(path, init);
+    });
+    render(<Intents />);
+    fireEvent.click(await screen.findByText("test"));
+    fireEvent.click(await screen.findByText("edit its configuration"));
+    const area = await screen.findByDisplayValue(/max_model_len: 8192/);
+    fireEvent.change(area, { target: { value: "model: org/m\nmax_model_len: 16384\n" } });
+    fireEvent.click(screen.getByText("Save"));
+    await vi.waitFor(() => expect(put).toEqual([{ content: "model: org/m\nmax_model_len: 16384\n" }]));
+    expect(await screen.findByText(/it runs this from its next start/)).toBeTruthy();
+    vi.stubGlobal("fetch", previous);
+  });
+});

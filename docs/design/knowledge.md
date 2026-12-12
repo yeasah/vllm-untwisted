@@ -123,6 +123,33 @@ these facts" is what is wanted before a vLLM upgrade.
   too -- their prose is full of these facts -- and so are the natural seed, as the mock was
   for the catalogue. See `TODO: system-knowledge`.
 
+### Observed, toward the layer
+
+Facts found by hand, kept where the layer will want them. Until it exists, the fitter's
+own learning covers what it can: a KV type a backend refuses is learned per base model,
+software and card architecture (`fit.refusals`), and a refit with other software tries it
+again.
+
+**Gemma 4 (2026-12-12, the user, on a 3060 and vLLM 0.35).** Its attention heads are of
+mixed width, up to 512 -- past what FlashAttention 2 takes -- so vLLM forces a backend that
+can. Through 0.34 that was Triton, which takes neither turboquant KV nor, on sm86, fp8
+("native FP8 (fp8e4nv) requires SM89+"); turboquant also cannot cover sliding-window
+layers, and the workaround -- turboquant forced, sliding layers excluded, hybrid attention
+-- no longer works. In 0.35 vLLM forces FlashInfer here instead, which takes the head
+widths and nvfp4; and 0.35 handles by default the two other settings vision needed. So on
+0.35 Gemma is served at 4 bits with vision, given that:
+
+- FlashInfer is reachable. Where it is not, the old refusals return -- which the fitter
+  now reads as refusals (`FailureKind.KV_UNSUPPORTED`) and learns.
+- `max_num_batched_tokens` is left to vLLM, which raises it for vision. Set below a
+  multimodal item's tokens, the start fails: "Chunked MM input disabled but
+  max_tokens_per_mm_item (2496) is larger than max_num_batched_tokens (2048)". Nothing
+  renders it today; anything that comes to must keep it at or above that.
+- turboquant stays off the table -- acceptable while nvfp4 works.
+
+Not every fp8 refusal on Ampere is the card's: Qwen4-35B-A3B's backend takes fp8 KV on the
+same 3060. Which is why a refusal is learned against the model as well as the card.
+
 ## Most of tier 0 already exists
 
 `vllm-exl3-plugin/tools/` holds four tools written to one philosophy -- screen

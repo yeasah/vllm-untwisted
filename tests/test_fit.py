@@ -2254,3 +2254,25 @@ async def test_on_a_fresh_cache_the_first_quant_is_the_likeliest_by_an_assumed_d
     assert first["quant"] != "EXL3@6.0bpw"
     # Nor fetched after it to be measured offloading: predicted over the bound already.
     assert not [e for e in events if e.type == "fit.attempt" and e.data["quant"] == "EXL3@6.0bpw"]
+
+
+async def test_a_hand_made_configuration_is_edited_as_its_file_but_not_a_fit_s(box):
+    from vllm_untwisted.engine import EngineConfig
+    c, store, app = box
+    cid = store.add(EngineConfig(name="test", options={"model": "org/m-exl3", "max_model_len": 8192},
+                                 env={"VLLM_X": "1"}), origin="imported")
+    got = (await c.get(f"/api/configs/{cid}/yaml")).json()
+    assert "max_model_len: 8192" in got["content"] and "VLLM_X=1" in got["content"]
+    assert got["fitted"] is False
+    r = await c.put(f"/api/configs/{cid}/yaml",
+                    json={"content": got["content"].replace("8192", "16384")})
+    assert r.status_code == 200
+    kept = store.get(cid).config
+    assert kept.option("max_model_len") == 16384 and kept.env == {"VLLM_X": "1"}
+    assert (await c.put(f"/api/configs/{cid}/yaml", json={"content": "- not a map"})).status_code == 422
+    assert (await c.put(f"/api/configs/{cid}/yaml", json={"content": "max_model_len: 1\n"})).status_code == 422
+    # What a fit found: its measurement is of it as it is.
+    await run_fit(c, app, slot="card0")
+    fitted = store.get("Coder @ card0").id
+    r = await c.put(f"/api/configs/{fitted}/yaml", json={"content": "model: org/m-exl3\n"})
+    assert r.status_code == 409 and "Refit" in r.json()["detail"]
