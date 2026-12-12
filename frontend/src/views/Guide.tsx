@@ -480,6 +480,8 @@ export function Guide({ edit = false }: { edit?: boolean }) {
   useEvents("survey.done", ({ data }) => {
     if (data.id !== surveyId.current) return;
     api.survey(String(data.id)).then(setSurvey).catch((e) => setError(e.message));
+    // What it measured of the box -- the link, the cache's disk -- said now.
+    api.box().then(setBox).catch(() => {});
   });
 
   // -- evaluation, on every change once there is a survey ------------------------------
@@ -1216,13 +1218,13 @@ function BoxLine({ box, slot }: { box: Box; slot?: BoxSlot }) {
     return `GPU ${g.index} ${g.name} ${g.total_gib.toFixed(1)} GiB`
       + (link ? `, link ${link.uva_gbps} GB/s` : "");
   });
-  const disks = Object.entries(box.observations).filter(([key]) => key.startsWith("disk:"))
-    .map(([, v]) => `disk ${v.gbps} GB/s${v.direct ? "" : " (buffered)"}`);
+  // The disk the model cache is on now: one measured before a move is another's.
+  const disk = box.cache_disk ? box.observations[box.cache_disk] : undefined;
   return (
     <p className="quiet boxline" title="measured on this box; links and disks once a survey or fit has needed them">
       This box: {parts.join(" · ")}
       {box.memory && ` · host RAM ${box.memory.total_gib} GiB, ${box.memory.available_gib} free`}
-      {disks.length ? ` · ${[...new Set(disks)].join(", ")}` : ""}
+      {disk ? ` · model cache's disk ${disk.gbps} GB/s${disk.direct ? "" : " (buffered)"}` : " · model cache's disk not yet measured"}
     </p>
   );
 }

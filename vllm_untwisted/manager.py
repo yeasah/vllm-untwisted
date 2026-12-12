@@ -277,7 +277,15 @@ class Manager:
         or the whole box when it has none."""
         stored = self.store.slots()
         if not stored:
-            return [placement.whole_box(self.gpus)]
+            # Each card's space for the appliance, where set, as a slot's share is of --
+            # else what vLLM sees of it. Never NVML's whole card: there is never that much
+            # free, and the whole box could not be used (the user, in a container, 2026-12-12).
+            known = self.store.devices()
+            cards = self.as_vllm_sees()
+            box = placement.whole_box(cards)
+            space = min(((known.get(g.uuid, {}).get("capacity_gib") if g.uuid else None)
+                         or g.total_gib for g in cards), default=0.0)
+            return [replace(box, vram_gib=space)]
         return [s for s in map(self.resolve, stored) if s.unusable is None]
 
     def all_slots(self) -> list[Slot]:

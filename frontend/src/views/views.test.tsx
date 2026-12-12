@@ -815,3 +815,20 @@ describe("a fit made stale elsewhere", () => {
     expect(await screen.findByText(/half: stale/)).toBeTruthy();
   });
 });
+
+describe("the dashboard, on what the box was measured at", () => {
+  it("gives each card its link and the model cache's disk its read, the disk it is on now", async () => {
+    serve("/api/engines", []);
+    serve("/api/devices", { wsl: false, devices: [{ uuid: "GPU-a", name: "RTX 3060", total_gib: 12,
+      capacity_gib: null, present: true, index: 0, watch: null }] });
+    serve("/api/box", { gpus: [], slots: [], memory: { total_gib: 21.5, available_gib: 17.6, limit_gib: null },
+      cache_disk: "disk:dev2", observations: {
+        "link:gpu0": { uva_gbps: 8.21, observed_at: "2026-12-12T06:00:00Z" },
+        "disk:dev1": { gbps: 0.59, direct: true, observed_at: "2026-12-11T06:00:00Z" },   // the cache, before it moved
+        "disk:dev2": { gbps: 2.38, direct: true, observed_at: "2026-12-12T06:00:00Z" } } });
+    render(<Engines />);
+    expect(await screen.findByText(/link 8.21 GB\/s/)).toBeTruthy();
+    expect(screen.getByText(/2.38 GB\/s read/)).toBeTruthy();
+    expect(screen.queryByText(/0.59/)).toBeNull();
+  });
+});

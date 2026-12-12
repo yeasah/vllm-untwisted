@@ -2951,11 +2951,21 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         anything reclaimed at startup. Shown so a person can see what decisions are made
         from -- and notice when something reads wrong."""
         manager: Manager = app.state.manager
+        # The disk the model cache is on now -- one measured before, of a cache since moved
+        # (a bind mount, then a volume), is another device's, and not this one's speed.
+        where = hub_cache()
+        while not where.exists() and where != where.parent:
+            where = where.parent
+        try:
+            cache_disk = f"disk:dev{os.stat(where).st_dev}"
+        except OSError:
+            cache_disk = None
         return {
             "gpus": [{"index": g.index, "total_gib": g.total_gib, "name": g.name}
                      for g in manager.gpus],
             "memory": host_memory(),
             "observations": app.state.store.observations(),
+            "cache_disk": cache_disk,
             "slots": [{"id": s.id or None, "name": s.name, "gpus": list(s.gpus),
                        "vram_gib": s.vram_gib, "any_of": s.any_of} for s in manager.slots()],
             "reclaimed_orphans": [f"pid {o.pid}: {o.cmdline[:120]}"

@@ -410,3 +410,16 @@ def test_a_reset_with_ours_on_the_card_keeps_what_it_holds_always():
     w.record([s(0.6, 15.3)], {})
     w.reset()
     assert w.cards[CARD].to_doc()["min_unexpected_gib"] == 0.6
+
+
+def test_with_no_slots_the_whole_box_is_the_space_for_the_appliance(tmp_path):
+    """NVML's whole card is never free: the default slot is each card's space for the
+    appliance, where it is set, else what vLLM sees of it."""
+    store, m = manager_with(tmp_path)
+    store.observe(f"card:{CARD}", {"total_gib": 15.52})
+    store.observe("card:GPU-bbbb", {"total_gib": 15.52})
+    [box] = m.slots()
+    assert box.vram_gib == 15.52
+    store.set_capacity(CARD, 10.0)
+    [box] = m.slots()
+    assert box.vram_gib == 10.0

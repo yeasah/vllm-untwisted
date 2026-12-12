@@ -4,7 +4,7 @@
 // At the top, each card -- an engine's colour for what it holds, "other" for whatever else
 // uses the card -- with its compute, power and temperature; and host RAM, the same way.
 import { useCallback, useEffect, useState } from "react";
-import { api, type Device, type Engine, type Startable, type Watched } from "../api/client";
+import { api, type Box, type Device, type Engine, type Startable, type Watched } from "../api/client";
 import { useEvents } from "../api/events";
 import { Act } from "../components/Act";
 
@@ -45,6 +45,8 @@ export function Engines() {
   const [cards, setCards] = useState<Record<string, Watched>>({});
   const [usage, setUsage] = useState<Record<string, Usage>>({});
   const [host, setHost] = useState<Host>(null);
+  // What has been measured of the box: each card's link, the model cache's disk.
+  const [box, setBox] = useState<Box | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -56,7 +58,7 @@ export function Engines() {
       })
       .catch((e) => setError(String(e.message ?? e)));
     api.devices().then((d) => setDevices(d.devices.filter((x) => x.present))).catch(() => {});
-    api.box().then((b) => setHost(b.memory)).catch(() => {});
+    api.box().then((b) => { setHost(b.memory); setBox(b); }).catch(() => {});
   }, []);
 
   useEvents("engine.state", ({ data }) => {
@@ -108,9 +110,11 @@ export function Engines() {
         <section className="card overview">
           {devices.map((d) => (
             <CardBar key={d.uuid} device={d} card={cards[d.uuid] ?? d.watch} usage={usage}
-                     engines={engines} ids={ids} />
+                     engines={engines} ids={ids}
+                     link={box?.observations[`link:gpu${d.index}`] as Measured | undefined} />
           ))}
           {host && <HostBar host={host} usage={usage} engines={engines} ids={ids} />}
+          {box && <DiskLine disk={box.cache_disk ? box.observations[box.cache_disk] as Measured | undefined : undefined} />}
         </section>
       )}
       <StartOne onError={setError} />
@@ -202,9 +206,24 @@ function Segments({ total, parts }: { total: number; parts: { key: string; gib: 
   );
 }
 
-function CardBar({ device: d, card, usage, engines, ids }: {
+/** A rate measured of the box (`bandwidth_probe.py`), as the observations keep it. */
+type Measured = { uva_gbps?: number; gbps?: number; direct?: boolean; observed_at: string };
+
+/** The model cache's disk: what an expert cache's misses come from, past host RAM. */
+function DiskLine({ disk }: { disk?: Measured }) {
+  return (
+    <p className="cardbar quiet" title="read with O_DIRECT, once a fit or survey needed it: what experts on disk cost">
+      <b>Model cache disk</b>{" "}
+      {disk?.gbps != null
+        ? `· ${disk.gbps} GB/s read${disk.direct ? "" : " (buffered: the page cache may flatter it)"}, measured ${new Date(disk.observed_at).toLocaleDateString()}`
+        : "· not yet measured: a fit or survey that offloads experts measures it"}
+    </p>
+  );
+}
+
+function CardBar({ device: d, card, usage, engines, ids, link }: {
   device: Device; card: Watched | null | undefined; usage: Record<string, Usage>;
-  engines: Map<string, Engine>; ids: string[];
+  engines: Map<string, Engine>; ids: string[]; link?: Measured;
 }) {
   const total = card?.total_gib ?? d.total_gib ?? 0;
   const parts = [...engines.values()].map((e) => ({
@@ -225,6 +244,10 @@ function CardBar({ device: d, card, usage, engines, ids }: {
             {card.power_w != null && ` · ${Math.round(card.power_w)} W`}
             {card.temp_c != null && ` · ${Math.round(card.temp_c)} °C`}
           </span>
+        )}
+        {link?.uva_gbps != null && (
+          <span className="quiet" title="host RAM to this card, as an expert cache reads it (UVA): what each miss costs">
+            {" "}· link {link.uva_gbps} GB/s</span>
         )}
       </p>
       <Segments total={total} parts={[...parts, { key: "other", gib: other, colour: "var(--muted)",

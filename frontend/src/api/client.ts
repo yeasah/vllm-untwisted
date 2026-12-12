@@ -273,6 +273,8 @@ export interface Box {
   slots: BoxSlot[];
   memory: { total_gib: number; available_gib: number; limit_gib: number | null } | null;
   observations: Record<string, Record<string, unknown> & { observed_at: string }>;
+  /** The observation key of the disk the model cache is on now, e.g. "disk:dev2065". */
+  cache_disk?: string | null;
 }
 
 export interface Bounds {

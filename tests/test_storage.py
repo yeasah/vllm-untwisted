@@ -210,3 +210,11 @@ async def test_a_removal_through_the_api_sweeps_what_it_freed(api, cache, monkey
     assert (await api.get("/api/storage")).json()["broken"]["unused"] == 1
     done = (await api.post("/api/storage/clean")).json()
     assert done["links_removed"] == 1 and done["broken"]["unused"] == 0
+
+
+async def test_the_box_names_the_disk_the_model_cache_is_on_now(api, cache):
+    """A cache moved -- a bind mount, then a volume -- leaves the old disk's speed behind:
+    which one is the cache's now is said, by device."""
+    import os
+    box = (await api.get("/api/box")).json()
+    assert box["cache_disk"] == f"disk:dev{os.stat(cache).st_dev}"
