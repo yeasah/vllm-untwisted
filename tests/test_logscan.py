@@ -241,3 +241,19 @@ def test_a_kv_type_refused_by_the_backend_on_this_card_is_a_kv_refusal():
         s = LogScanner()
         s.feed(line)
         assert s.failure_kind == FailureKind.KV_UNSUPPORTED, line
+
+
+def test_weights_that_will_not_load_are_said_so():
+    from vllm_untwisted.engine.logscan import LogScanner
+    from vllm_untwisted.engine.state import FailureKind
+    s = LogScanner()
+    s.feed('(EngineCore pid=2032) ERROR 12-12 19:05:20 [core.py:1808]   File "/root/.venv/lib/'
+           'python3.12/site-packages/vllm/model_executor/models/utils.py", line 485, in load_weights')
+    assert s.failure_kind is None                 # a frame: an OOM passes through it too
+    s.feed("(EngineCore pid=2032) ERROR 12-12 19:05:20 [core.py:1808] ValueError: There is no "
+           "module or parameter named 'model.layers.0.mlp' in Qwen3_5ForCausalLM")
+    assert s.failure_kind == FailureKind.WEIGHTS
+    oom = LogScanner()
+    oom.feed('  File "/x/vllm/model_executor/models/utils.py", line 485, in load_weights')
+    oom.feed("torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 20.00 MiB")
+    assert oom.failure_kind == FailureKind.OOM

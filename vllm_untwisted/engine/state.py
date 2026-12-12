@@ -34,6 +34,8 @@ class FailureKind(StrEnum):
     #: No attention backend takes the KV cache dtype asked for, here: the type, not the
     #: model or its size, is what failed.
     KV_UNSUPPORTED = "kv_unsupported"
+    #: Its weights would not load: a file missing or cut short, or not of this model.
+    WEIGHTS = "weights"
     #: Never became healthy within the deadline, and never exited either.
     START_TIMEOUT = "start_timeout"
     PORT_IN_USE = "port_in_use"

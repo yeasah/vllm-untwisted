@@ -2245,7 +2245,26 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         return out
 
     def _cached(repo: str, revision: str) -> bool:
-        return adapters.weights_cached(repo, revision)
+        """Whether a revision's weights are all here, to start an engine on: every file its
+        index names (`weights_cached`), and besides -- that alone passed a download stopped
+        part way, 36 MiB of a 27B's 2.20bpw beside 313 MiB of blobs never finished, and the
+        engine started on it failed loading its weights (2026-12-12) --
+        - as much as the revision's facts say it holds, where they were read whole;
+        - with no index to go by, no download of the repo stopped part way."""
+        if not adapters.weights_cached(repo, revision):
+            return False
+        known = app.state.store.model_facts(repo, revision)
+        f = known["facts"] if known else None
+        if f and (f.get("complete") or f.get("source") == "hub"):
+            total = (f.get("bytes") or {}).get("total") or 0
+            if total and _snapshot_bytes(repo, revision) < WHOLE_SHARE * total:
+                return False
+        snap = snapshot(repo, revision)
+        if snap is not None and not (snap / "model.safetensors.index.json").is_file():
+            blobs = hub_cache() / f"models--{repo.replace('/', '--')}" / "blobs"
+            if blobs.is_dir() and any(b.name.endswith(".incomplete") for b in blobs.iterdir()):
+                return False
+        return True
 
     async def _ensure_local(engine: Engine) -> str | None:
         """Download what an engine would read from the hub, before it starts -- offline,
@@ -3211,6 +3230,9 @@ def _download_out(job: dict) -> dict:
                                     "error", "waiting", "rate", "eta_s", "stalled_s")}
 
 
+#: Of what a revision's facts say it holds, what its snapshot must hold to be called
+#: downloaded: a share short of all, for files the facts count and a snapshot may not hold.
+WHOLE_SHARE = 0.9
 #: How often a download's progress is sampled; how long it runs, and how much lands, before
 #: its rate and time left are said.
 DOWNLOAD_SAMPLE_S = 1.0

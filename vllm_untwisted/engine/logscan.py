@@ -203,6 +203,12 @@ FAILURES: tuple[tuple[Pattern, FailureKind], ...] = (
     # (`v1/worker/utils.py`): not the configuration's fault. Read from its source.
     (_p("occupied", r"reduce GPU memory used by other processes", LIKELY),
      FailureKind.OCCUPIED),
+    # vLLM's weight loader, finding a tensor it has no place for or missing one it needs:
+    # a download stopped part way read as whole said only "exited with code 1" (2026-12-12).
+    # Its messages, not the traceback's frames: an out-of-memory error raised while loading
+    # passes through load_weights too, and the first failure seen is the one kept.
+    (_p("weights", r"There is no module or parameter named|Following weights were not "
+        r"initialized from checkpoint", LIKELY), FailureKind.WEIGHTS),
     (_p("cuda_oom", r"torch\.(?:cuda\.)?OutOfMemoryError|CUDA out of memory", LIKELY),
      FailureKind.OOM),
     # vLLM checks an explicit max_model_len against the cache it got -- in 0.34 again

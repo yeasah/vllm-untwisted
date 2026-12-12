@@ -2276,3 +2276,25 @@ async def test_a_hand_made_configuration_is_edited_as_its_file_but_not_a_fit_s(b
     fitted = store.get("Coder @ card0").id
     r = await c.put(f"/api/configs/{fitted}/yaml", json={"content": "model: org/m-exl3\n"})
     assert r.status_code == 409 and "Refit" in r.json()["detail"]
+
+
+async def test_a_snapshot_a_stopped_download_left_is_downloaded_again_before_a_start(
+        undownloaded, tmp_path):
+    """Qwen3.8-27B 2.20bpw: 36 MiB in its snapshot, 313 MiB of blobs never finished -- and a
+    fit started an engine on it, which failed loading its weights. With no index to go by
+    and a download of the repo stopped part way, it is fetched again first."""
+    c, store, app, asked, hub = undownloaded
+    blobs = tmp_path / "hub" / "models--org--m-exl3" / "blobs"
+    blobs.mkdir(exist_ok=True)
+    (blobs / "a1b2.incomplete").write_bytes(b"x" * 100)
+    await run_fit(c, app, slot="card0")
+    assert "snapshot" in asked                            # 4.0bpw, fetched before its start
+
+
+async def test_a_snapshot_short_of_what_its_facts_say_is_downloaded_again(undownloaded):
+    c, store, app, asked, hub = undownloaded
+    from test_render import facts as made
+    store.put_model_facts("org/m-exl3", "4.0bpw",
+                          {**made(weights=6.0), "source": "hub", "complete": True}, None)
+    await run_fit(c, app, slot="card0")
+    assert "snapshot" in asked                            # 0 bytes here of 6 GiB

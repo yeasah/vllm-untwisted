@@ -358,6 +358,9 @@ def judge(req: Requirements, *, ready: bool, facts: dict[str, str],
                            + (f"; it could hold {int(most):,}" if most else ""))
         if kind == str(FailureKind.OOM):
             return SHORT, "out of memory while starting"
+        if kind == str(FailureKind.WEIGHTS):
+            return FAILED, (f"its weights did not load -- a file missing or cut short?"
+                            + (f": {failure}" if failure else ""))
         if kind == str(FailureKind.KV_UNSUPPORTED):
             return FAILED, (f"no attention backend here takes this KV type"
                             + (f": {failure}" if failure else ""))
