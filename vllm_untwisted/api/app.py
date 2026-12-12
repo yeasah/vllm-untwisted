@@ -1887,7 +1887,11 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                 # measuring is missed by that sample (seen on a real download).
                 told = _read_progress(counted)
                 if told is not None:
-                    got = min(told["written"], job["total"])
+                    # How far along: what has been received, or written where that is more --
+                    # Xet reassembles in bulk, and what is written trails the network by
+                    # minutes: 379 MiB written of 34.2 GiB while receiving 107 MiB/s, the
+                    # time left reading an hour (the user, 2026-12-12).
+                    got = min(max(told["written"], told["transfer"]), job["total"])
                     if (told["transfer"], told["written"]) != seen:
                         seen, busy_at = (told["transfer"], told["written"]), now
                     if now > began:
@@ -1910,7 +1914,10 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                      and job["bytes"] > 0)
                     or (now - began >= DOWNLOAD_SETTLE_S
                         and job["bytes"] >= min(job["total"] * 0.02, DOWNLOAD_FIRST_BATCH)))
-                job["rate"] = job["bytes"] / (now - began) if settled else None
+                # The network's rate where the library counts it; else what lands on disk.
+                job["rate"] = (None if not settled
+                               else job.get("net_rate") if told is not None
+                               else job["bytes"] / (now - began))
                 job["eta_s"] = (round((job["total"] - job["bytes"]) / job["rate"])
                                 if job["rate"] else None)
                 job["stalled_s"] = round(now - busy_at)

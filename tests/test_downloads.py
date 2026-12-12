@@ -257,4 +257,37 @@ async def test_a_download_the_library_counts_is_followed_by_its_count(tmp_path, 
     assert [p["bytes"] for p in progress] == sorted(p["bytes"] for p in progress)
     assert max(p["bytes"] for p in progress) >= 2000          # counted, nothing on disk
     assert any(p["rate"] and p["eta_s"] is not None and p["net_rate"] for p in progress)
+    # The rate is the network's; how far along, the greater of received and written.
+    settled = [p for p in progress if p["rate"]]
+    assert all(p["rate"] == p["net_rate"] for p in settled)
+    store.close()
+
+
+async def test_what_is_received_says_how_far_along_where_writing_trails(tmp_path, monkeypatch):
+    """379 MiB written of 34.2 GiB while receiving 107 MiB/s: written trails, and the time
+    left read an hour. Received is how far along it is."""
+    import json
+    from vllm_untwisted.api import app as app_module
+    monkeypatch.setattr(app_module, "DOWNLOAD_SAMPLE_S", 0.05)
+    monkeypatch.setattr(app_module, "DOWNLOAD_COUNTED_SETTLE_S", 0.1)
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "hub"))
+
+    async def hub_fetch(request, launcher, timeout=0):
+        if request["op"] == "size":
+            return {"bytes": 10_000, "commit": "c" * 40}
+        for i in range(1, 4):                    # received runs ahead; written waits
+            Path(request["progress"]).write_text(json.dumps({"transfer": 2500 * i, "written": 100}))
+            await asyncio.sleep(0.2)
+        return {"path": str(tmp_path / "hub"), "revision": "c" * 40}
+    monkeypatch.setattr(templates, "run", hub_fetch)
+    store = Store(tmp_path / "s.db")
+    app = create_app(store, Manager(store, fingerprint={}, reap_orphans=False, gpus=[]),
+                     require_login=False)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
+        async with app.state.events.subscribe() as queue:
+            await c.post("/api/downloads", json={"repo": "org/m", "revision": "4.0bpw"})
+            await app.state.downloads["org/m@4.0bpw"]["task"]
+            seen = [queue.get_nowait() for _ in range(queue.qsize())]
+    progress = [e.data for e in seen if e.type == "download.progress"]
+    assert max(p["bytes"] for p in progress) >= 5000          # received, not the 100 written
     store.close()

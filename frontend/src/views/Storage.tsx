@@ -110,8 +110,7 @@ export function Storage() {
             <span className="quiet">{size(d.bytes)}{d.total ? ` of ${size(d.total)}` : ""}
               {d.state === "paused" ? " · paused"
                 : (d.stalled_s ?? 0) >= STALLED_S ? <span className="warn"> · nothing arrived for {duration(d.stalled_s!)}</span>
-                : d.rate ? ` · ${size(d.rate)}/s${d.eta_s != null ? `, about ${duration(d.eta_s)} left` : ""}` : ""}
-              {d.state !== "paused" && d.net_rate ? ` · receiving ${size(d.net_rate)}/s` : ""}</span>
+                : d.rate ? ` · ${size(d.rate)}/s${d.eta_s != null ? `, about ${duration(d.eta_s)} left` : ""}` : ""}</span>
             {d.state === "paused" ? (
               <Act className="add" title="carry on from what it fetched"
                    run={() => api.download(d.repo, d.revision).then(load).catch((e) => setError(e.message))}>
