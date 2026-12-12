@@ -818,7 +818,11 @@ export function Guide({ edit = false }: { edit?: boolean }) {
               {revisions?.revisions.map((r) => (
                 <option key={r.revision} value={r.revision}>
                   {r.revision}
-                  {sizes[r.revision] ? ` · ${sizes[r.revision].vram_gib ?? sizes[r.revision].weights_gib} GiB` : ""}
+                  {/* Both: what it takes of the card, and what it is to download -- one alone, on
+                      the GPU, read as the whole of a quant some 3 GiB larger (the user, 2026-12-12). */}
+                  {sizes[r.revision] ? ` · ${sizes[r.revision].vram_gib ?? sizes[r.revision].weights_gib} GiB on the GPU`
+                    + (sizes[r.revision].vram_gib != null && sizes[r.revision].weights_gib !== sizes[r.revision].vram_gib
+                      ? `, ${sizes[r.revision].weights_gib} GiB of files` : "") : ""}
                   {r.cached ? "" : " · not downloaded"}
                 </option>
               ))}
@@ -829,8 +833,9 @@ export function Guide({ edit = false }: { edit?: boolean }) {
         {facts && (
           <p className="quiet">
             {quantMode === "exact" ? "This quant: " : "The best it allows: "}
-            <span title={`${facts.weights_gib} GiB in its files`}>
+            <span title="what the card holds of it: the token embedding in host RAM, the vision tower only with vision">
               {facts.vram_gib ?? facts.weights_gib} GiB of weights on the GPU</span>
+            {facts.vram_gib != null && facts.weights_gib !== facts.vram_gib && ` (${facts.weights_gib} GiB of files to download)`}
             {facts.embedding_on_host && facts.embedding_gib
               ? ` · token embedding (${facts.embedding_gib} GiB stored) kept in host RAM` : ""}
             {facts.engram_gib ? ` · ${facts.engram_gib} GiB engram table, read from disk as it runs` : ""}

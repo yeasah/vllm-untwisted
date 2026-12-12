@@ -83,8 +83,7 @@ class SubprocessHandle:
 
     async def readline(self) -> str | None:
         assert self._proc.stdout is not None
-        raw = await self._proc.stdout.readline()
-        return raw.decode(errors="replace") if raw else None
+        return await read_line(self._proc.stdout)
 
     async def stop(self, grace: float = 10.0) -> int | None:
         try:
@@ -249,3 +248,37 @@ class SubprocessRuntime:
             shutil.rmtree(workdir, ignore_errors=True)
             raise
         return SubprocessHandle(proc, workdir)
+
+
+#: Of a line an engine writes, what is kept: the rest is cut, and said to be.
+MAX_LINE = 16 * 1024
+
+
+async def read_line(stream: asyncio.StreamReader) -> str | None:
+    """A line of an engine's output, None at its end. A line past the reader's limit (64
+    KiB) is read in pieces and cut to `MAX_LINE`, not raised: vLLM can write one that long,
+    and `readline` raising ended the log's pump -- leaving the engine's output unread, its
+    pipe to fill, and why it failed unsaid (an OOM loading weights, 2026-12-12)."""
+    parts: list[bytes] = []
+    kept = cut = 0
+    while True:
+        done = True
+        try:
+            chunk = await stream.readuntil(b"\n")
+        except asyncio.IncompleteReadError as exc:     # the end, mid-line or not
+            chunk = exc.partial
+            if not chunk and not parts:
+                return None
+        except asyncio.LimitOverrunError as exc:       # past the limit: a piece of it
+            chunk = await stream.read(max(exc.consumed, 1))
+            done = False
+        room = max(MAX_LINE - kept, 0)
+        parts.append(chunk[:room])
+        kept += min(len(chunk), room)
+        cut += max(len(chunk) - room, 0)
+        if done:
+            break
+    text = b"".join(parts).decode(errors="replace")
+    if cut:
+        text = f"{text.rstrip(chr(10))} ... [{cut:,} more bytes of this line cut]\n"
+    return text

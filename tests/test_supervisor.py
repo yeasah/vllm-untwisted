@@ -144,3 +144,20 @@ async def test_sweeping_can_be_turned_off(tmp_path):
     async with running(cfg(), supervisor=sup) as s:
         assert stale.exists()
         assert s.record.reclaimed_shm == ()
+
+
+async def test_a_line_past_the_reader_s_limit_is_cut_not_raised():
+    """A 64 KiB line from vLLM made readline raise, which ended the log's pump: the engine's
+    output unread, its pipe filling, why it failed unsaid."""
+    import asyncio
+    from vllm_untwisted.engine.runtime import MAX_LINE, read_line
+    stream = asyncio.StreamReader(limit=64 * 1024)
+    stream.feed_data(b"before\n" + b"x" * 200_000 + b" tail\n" + b"after\n" + b"no newline")
+    stream.feed_eof()
+    assert await read_line(stream) == "before\n"
+    long = await read_line(stream)
+    assert long.startswith("x" * 100) and "more bytes of this line cut" in long
+    assert len(long) < MAX_LINE + 100
+    assert await read_line(stream) == "after\n"
+    assert await read_line(stream) == "no newline"
+    assert await read_line(stream) is None

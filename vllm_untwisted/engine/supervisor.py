@@ -191,7 +191,22 @@ class Supervisor:
     async def _pump_log(self) -> None:
         """Read the engine's output for as long as it produces any."""
         assert self._handle is not None
-        while (line := await self._handle.readline()) is not None:
+        failing = 0
+        while True:
+            try:
+                line = await self._handle.readline()
+                failing = 0
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                # Never left unread: an engine whose output nobody drains blocks on its
+                # pipe. Said, and read on -- unless reading has plainly broken for good.
+                failing += 1
+                if failing > 100:
+                    break
+                line = f"[untwisted: a line of output could not be read: {exc}]\n"
+            if line is None:
+                break
             text = line.rstrip("\n")
             self._log.append(text)
             self._scanner.feed(line)
