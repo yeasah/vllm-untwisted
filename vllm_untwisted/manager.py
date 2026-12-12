@@ -226,6 +226,8 @@ class Manager:
         #: outside it, for nothing is outside it. Learned from the software at startup and
         #: at every start; False until known, which keeps the older, cautious arithmetic.
         self.hard_budget = bool((fingerprint or {}).get("capability.hard_budget") == "yes")
+        #: The engines' software as last read (`learn_software`): what the box can do.
+        self.software: dict[str, str] = dict(fingerprint or {})
         #: The box half, collected once: it does not change between starts, and shelling
         #: out to nvidia-smi on every launch would be noise. The software half is probed
         #: per start (see `start`).
@@ -611,6 +613,7 @@ class Manager:
             log.warning("could not read the engines' software: %s", exc)
             return
         self.hard_budget = software.get("capability.hard_budget") == "yes"
+        self.software = dict(software)
 
     async def learn_cards(self, launcher) -> list[str]:
         """Read, for each card here whose total vLLM will see is not yet known, what it is

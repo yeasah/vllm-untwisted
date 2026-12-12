@@ -275,6 +275,8 @@ export interface Box {
   observations: Record<string, Record<string, unknown> & { observed_at: string }>;
   /** The observation key of the disk the model cache is on now, e.g. "disk:dev2065". */
   cache_disk?: string | null;
+  /** What the engines are built on, as capability levels: vLLM's base release, exllamav3's. */
+  software?: { vllm: string | null; exllamav3: string | null };
 }
 
 export interface Bounds {

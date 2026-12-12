@@ -130,8 +130,10 @@ async def _lifespan(app: FastAPI):
     # sizes against (`Manager.as_vllm_sees`).
     cards = asyncio.create_task(app.state.manager.learn_cards(DEFAULT_LAUNCHER),
                                 name="learn-cards")
-    software = asyncio.create_task(app.state.manager.learn_software(DEFAULT_LAUNCHER),
-                                   name="learn-software")
+    async def learn_software() -> None:
+        await app.state.manager.learn_software(DEFAULT_LAUNCHER)
+        app.state.events.publish("box.measured", measured=["software"])
+    software = asyncio.create_task(learn_software(), name="learn-software")
     try:
         yield
     finally:
@@ -3078,6 +3080,9 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
             "memory": host_memory(),
             "observations": app.state.store.observations(),
             "cache_disk": cache_disk,
+            # What the engines are built on, as capability levels (`base_version`).
+            "software": {"vllm": base_version(manager.software.get("pkg.vllm")),
+                         "exllamav3": manager.software.get("pkg.exllamav3")},
             "slots": [{"id": s.id or None, "name": s.name, "gpus": list(s.gpus),
                        "vram_gib": s.vram_gib, "any_of": s.any_of} for s in manager.slots()],
             "reclaimed_orphans": [f"pid {o.pid}: {o.cmdline[:120]}"
@@ -3181,6 +3186,24 @@ def host_memory() -> dict | None:
     return {"total_gib": round(info["MemTotal"] / gib, 1),
             "available_gib": round(info.get("MemAvailable", 0) / gib, 1),
             "limit_gib": round(limit / gib, 1) if limit and limit < info["MemTotal"] else None}
+
+
+#: A version past a release: a development build's, or one with a local part.
+_PAST_RELEASE = re.compile(r"(\.dev\d*|\+|rc\d|a\d|b\d)")
+
+
+def base_version(version: str | None) -> str | None:
+    """A version as the capability level it stands for. vLLM built from a fork of its
+    0.35 tag says 0.35.1.dev25+g6089ff6ee.precompiled -- its build guessing at the next
+    release from the commits past the tag -- so a version past a release is taken to its
+    major and minor, which is what the build is of. A release is said as it is. Not
+    reversing the guess: its scheme may change, and the level is all that is wanted
+    (the user, 2026-12-12)."""
+    if not version:
+        return None
+    if not _PAST_RELEASE.search(version):
+        return version
+    return ".".join(version.split(".")[:2])
 
 
 def _download_out(job: dict) -> dict:

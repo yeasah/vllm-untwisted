@@ -882,3 +882,15 @@ describe("a hand-made configuration, edited", () => {
     vi.stubGlobal("fetch", previous);
   });
 });
+
+describe("the dashboard, on what the engines are built on", () => {
+  it("says vLLM's base release and exllamav3's version", async () => {
+    serve("/api/engines", []);
+    serve("/api/devices", { wsl: false, devices: [{ uuid: "GPU-a", name: "RTX 3060", total_gib: 12,
+      capacity_gib: null, present: true, index: 0, watch: null }] });
+    serve("/api/box", { gpus: [], slots: [], memory: null, observations: {}, cache_disk: null,
+      software: { vllm: "0.35", exllamav3: "0.0.21" } });
+    render(<Engines />);
+    expect(await screen.findByText(/Engines run on vLLM 0.35 · exllamav3 0.0.21/)).toBeTruthy();
+  });
+});

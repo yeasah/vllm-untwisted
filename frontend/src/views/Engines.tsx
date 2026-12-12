@@ -109,6 +109,12 @@ export function Engines() {
       {error && <p className="error">{error} <button className="add" onClick={() => setError(null)}>×</button></p>}
       {(devices.length > 0 || host) && (
         <section className="card overview">
+          {box?.software && (box.software.vllm || box.software.exllamav3) && (
+            <p className="quiet" title="what the engines are built on, as capability levels: a development build of vLLM is said as the release it is built from">
+              Engines run on {[box.software.vllm && `vLLM ${box.software.vllm}`,
+                               box.software.exllamav3 && `exllamav3 ${box.software.exllamav3}`].filter(Boolean).join(" · ")}
+            </p>
+          )}
           {devices.map((d) => (
             <CardBar key={d.uuid} device={d} card={cards[d.uuid] ?? d.watch} usage={usage}
                      engines={engines} ids={ids}

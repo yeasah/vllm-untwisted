@@ -257,3 +257,16 @@ async def test_the_box_is_measured_again_on_asking_but_not_a_card_in_use(cache, 
     assert store.observation("link:gpu0")["uva_gbps"] == 9.0
     assert store.observation("link:gpu1")["uva_gbps"] == 8.21          # in use: kept
     store.close()
+
+
+def test_a_version_past_a_release_is_said_as_the_release_it_is_built_from():
+    from vllm_untwisted.api.app import base_version
+    assert base_version("0.35.1.dev25+g6089ff6ee.precompiled") == "0.35"
+    assert base_version("0.35.0+cu128") == "0.35"
+    assert base_version("0.35.2") == "0.35.2"
+    assert base_version(None) is None
+
+
+async def test_the_box_says_what_the_engines_are_built_on(api):
+    box = (await api.get("/api/box")).json()
+    assert set(box["software"]) == {"vllm", "exllamav3"}
