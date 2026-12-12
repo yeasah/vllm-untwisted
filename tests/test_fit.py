@@ -2298,3 +2298,32 @@ async def test_a_snapshot_short_of_what_its_facts_say_is_downloaded_again(undown
                           {**made(weights=6.0), "source": "hub", "complete": True}, None)
     await run_fit(c, app, slot="card0")
     assert "snapshot" in asked                            # 0 bytes here of 6 GiB
+
+
+async def test_a_quant_whose_weights_will_not_load_is_left_and_learned(choosing, monkeypatch):
+    """Qwen3.8-27B SCP_2.20bpw: the plugin cannot load SCP quants at all, and vLLM said so on
+    one line listing every parameter of the model. The quant, not its KV type, is out:
+    another measured instead, and in the next fit it is not started."""
+    from vllm_untwisted import fingerprint
+    c, store, app = choosing
+
+    async def probe(*a, **k):
+        return {"pkg.vllm": "0.35"}
+    monkeypatch.setattr(fingerprint, "software", probe)
+    monkeypatch.setenv("FAKE_UNLOADABLE", "6.0bpw")
+    by_bits(store, context=160_000, prefer=("quality", "kv_precision"))
+    first = await run_fit(c, app, slot="card0")
+    six = [e.data for e in first if e.type == "fit.attempt" and e.data["quant"] == "EXL3@6.0bpw"
+           and e.data["outcome"] not in ("starting", fit.DOWNLOADING)]
+    assert six and all(len(a["detail"]) < 1000 for a in six)
+    assert any("its weights did not load" in a["detail"] for a in six)
+    assert len({a["n"] for a in six if a["n"] > 0}) == 1          # not every KV type of it
+    assert store.get("Coder @ card0").config.option("revision") != "6.0bpw"
+    model = store.get_intent("Coder").model_id
+    assert "quant:EXL3@6.0bpw" in (store.observation(f"refused:{model}") or {}).get("kv", {})
+    again = await run_fit(c, app, slot="card1")
+    started = [e.data for e in again if e.type == "fit.attempt" and e.data["outcome"] == "starting"
+               and e.data["quant"] == "EXL3@6.0bpw"]
+    assert not started
+    assert any("would not load before" in e.data["detail"] for e in again
+               if e.type == "fit.attempt" and e.data["quant"] == "EXL3@6.0bpw")

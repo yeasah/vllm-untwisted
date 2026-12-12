@@ -257,3 +257,17 @@ def test_weights_that_will_not_load_are_said_so():
     oom.feed('  File "/x/vllm/model_executor/models/utils.py", line 485, in load_weights')
     oom.feed("torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 20.00 MiB")
     assert oom.failure_kind == FailureKind.OOM
+
+
+def test_a_failure_s_line_is_said_without_what_vllm_lists_after_it():
+    from vllm_untwisted.engine.logscan import SAID_CHARS, LogScanner
+    from vllm_untwisted.engine.state import FailureKind
+    s = LogScanner()
+    s.feed("(EngineCore pid=1) ERROR ValueError: There is no module or parameter named "
+           "'input_ids' in Qwen3_5ForConditionalGeneration. The available parameters belonging "
+           "to  (Qwen3_5ForConditionalGeneration) are: " + ", ".join(f"p{i}" for i in range(5000)))
+    assert s.failure_kind == FailureKind.WEIGHTS
+    assert s.failure_line.endswith("'input_ids' in Qwen3_5ForConditionalGeneration.")
+    long = LogScanner()
+    long.feed("ERROR ValueError: There is no module or parameter named " + "x" * 5000)
+    assert len(long.failure_line) == SAID_CHARS

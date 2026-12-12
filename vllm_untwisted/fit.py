@@ -170,6 +170,9 @@ class Attempt:
     config_id: str | None = None
     #: Over the slowdown allowed by less than `SLOWDOWN_SLACK`, and let pass: why.
     lenient: str | None = None
+    #: Its weights would not load (`FailureKind.WEIGHTS`): the quant is what failed, for
+    #: every KV type -- out of the fit, and learned (`refusals`).
+    unloadable: bool = False
     #: Refused because no attention backend here takes its KV type (`KV_UNSUPPORTED`):
     #: the type is ruled out, for every quant, and learned (`refusals`).
     refused_kv: bool = False
@@ -359,7 +362,8 @@ def judge(req: Requirements, *, ready: bool, facts: dict[str, str],
         if kind == str(FailureKind.OOM):
             return SHORT, "out of memory while starting"
         if kind == str(FailureKind.WEIGHTS):
-            return FAILED, (f"its weights did not load -- a file missing or cut short?"
+            return FAILED, (f"its weights did not load -- a file missing, or a checkpoint "
+                            f"this software cannot map"
                             + (f": {failure}" if failure else ""))
         if kind == str(FailureKind.KV_UNSUPPORTED):
             return FAILED, (f"no attention backend here takes this KV type"
@@ -503,6 +507,24 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
     # KV types this model's engines refused on an earlier start, with this software
     # (`refusals`): not started again -- every quant's candidates without them -- and said.
     skipped = dict(refused_before or {})
+    # Quants whose weights would not load, before: out of the rule's choice -- the first to
+    # measure, if it was one, the next instead.
+    wont_load = {k.removeprefix(QUANT_KEY): v for k, v in skipped.items()
+                 if k.startswith(QUANT_KEY)}
+    skipped = {k: v for k, v in skipped.items() if not k.startswith(QUANT_KEY)}
+    if wont_load and options:
+        for n, (key, why) in enumerate(wont_load.items(), 1):
+            if key in options:
+                note = Attempt(-100 - n, "", 0.0, outcome=FAILED, quant=key,
+                               detail=f"not started: its weights would not load before -- {why}")
+                result.attempts.append(note)
+                _publish_attempt(publish, intent, slot, note, len(candidates))
+        options = {k: o for k, o in options.items() if k not in wont_load}
+        if rep_key in wont_load and options:
+            first = next(iter(options.values()))
+            options, rep_key = rebased(options, first.variant), first.variant.key
+            candidates = options[rep_key].candidates
+    unloadable: set[str] = set(wont_load)
     if skipped:
         def without(cands):
             return [c for c in cands if (c.config.option("kv_cache_dtype") or "auto") not in skipped]
@@ -636,6 +658,9 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
             if why is not None:
                 attempt.outcome, attempt.detail = HINDERED, f"{why}; {attempt.detail}"
         attempt.refused_kv = failure is not None and failure.kind == FailureKind.KV_UNSUPPORTED
+        attempt.unloadable = failure is not None and failure.kind == FailureKind.WEIGHTS
+        if attempt.unloadable and attempt.quant:
+            unloadable.add(attempt.quant)
         attempt.tokens = _tokens(facts)
         if facts.get("estimated_max_model_len"):
             attempt.could_hold = int(facts["estimated_max_model_len"])
@@ -748,6 +773,9 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         every refit (2026-12-11). Only failures: what held is measured again. Which of the
         last fit's starts still apply -- same slot, software and sizing -- is the caller's
         to say (`measured_before`)."""
+        points = [replace(p, feasible=False, why="its weights do not load here")
+                  if p.quant in unloadable and p.feasible and not p.measured else p
+                  for p in points]
         for a in measured_before:
             q, dtype, ctx = a.get("quant"), a.get("kv_cache_dtype"), a.get("context")
             if not ctx:
@@ -874,12 +902,20 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                     short.append((F.KV_DTYPE_BYTES[dtype], offloaded))
                 _publish_attempt(publish, intent, slot, attempt, of)
                 fetch_failed = len(unfetchable) > failing
-                if blocked is not None or fetch_failed:
+                if blocked is not None or fetch_failed or attempt.unloadable:
                     break       # the cards, or its weights: the same for every candidate
             if base is not None or blocked is not None:
                 break
             mine = [a for a in result.attempts if a.quant == rep_key]
-            if options and fetch_failed:
+            if options and rep_key in unloadable:
+                # Its weights will not load, whatever the KV: the best of the rest instead.
+                tried_keys = {a.quant for a in result.attempts}
+                nxt = next((o for k, o in options.items()
+                            if k not in tried_keys and k not in unloadable), None)
+                if nxt is None:
+                    break
+                mine[-1].detail += f"; {nxt.variant.key} instead"
+            elif options and fetch_failed:
                 # Not downloaded, and downloading failed: a quant that is here instead,
                 # the best the rule allows of those -- not a cascade, which is about size.
                 tried_keys = {a.quant for a in result.attempts}
@@ -1143,6 +1179,10 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                     store.delete(cid)
 
 
+#: A learned refusal of a whole quant, not a KV type: its weights would not load.
+QUANT_KEY = "quant:"
+
+
 def refusals(attempts: list[Attempt]) -> dict[str, str]:
     """KV types the engine itself refused, as opposed to holding too little: one that failed
     to start on a quant where another KV type got as far as loading -- KV of any size, or
@@ -1152,6 +1192,9 @@ def refusals(attempts: list[Attempt]) -> dict[str, str]:
     out = {}
     loaded = {a.quant for a in attempts if a.n > 0 and (a.tokens or a.could_hold)}
     for a in attempts:
+        if a.n > 0 and a.unloadable and a.quant:
+            out.setdefault(QUANT_KEY + a.quant, f"{a.quant}: {a.detail[:200]}")
+            continue
         if a.n > 0 and a.refused_kv:
             # vLLM's own word that the type is the trouble: whatever loaded or not.
             out.setdefault(a.kv_cache_dtype, f"{a.kv_cache_dtype} KV: {a.detail[:200]}")

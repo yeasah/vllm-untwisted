@@ -289,6 +289,14 @@ def main() -> int:
     scale = {**KV_SCALE, **{d: float(x) for d, x in (kv.split("=") for kv in
              os.environ.get("FAKE_KV_SCALE", "").split(",") if kv)}}
     tokens = int(auto * scale.get(args.kv_cache_dtype, 1.0))
+    if args.revision and args.revision in os.environ.get("FAKE_UNLOADABLE", "").split(","):
+        # vLLM's weight loader, meeting a checkpoint the plugin cannot map: one line, with
+        # every parameter of the model after it (Qwen3.8-27B's SCP quants, 2026-12-12).
+        print("(EngineCore pid=1) ERROR ValueError: There is no module or parameter named "
+              "'input_ids' in Qwen3_5ForConditionalGeneration. The available parameters "
+              "belonging to  (Qwen3_5ForConditionalGeneration) are: "
+              + ", ".join(f"model.layers.{i}.mlp.weight" for i in range(8000)), flush=True)
+        return 1
     if os.environ.get("FAKE_OCCUPIED_DTYPE") == args.kv_cache_dtype:
         # vLLM's check of free memory against the budget (v1/worker/utils.py).
         print("(EngineCore pid=1) ERROR ValueError: Free memory on device cuda:0 (9.1/15.5 "

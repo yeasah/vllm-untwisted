@@ -230,6 +230,20 @@ FAILURES: tuple[tuple[Pattern, FailureKind], ...] = (
 INTERESTING = re.compile(r"error|traceback|exception|fail|out of memory", re.I)
 
 
+#: What a failure's line is cut to, said as a start's outcome.
+SAID_CHARS = 400
+#: Where vLLM's own messages go on past what is worth saying: its weight loader lists every
+#: parameter of the model after "The available parameters ... are:", on the same line.
+_PAST = re.compile(r"\s*The available parameters\b")
+
+
+def said(line: str) -> str:
+    """A failure's line as a start's outcome says it: up to where vLLM goes on listing,
+    and no longer than `SAID_CHARS` -- one named every parameter of Qwen3_5 on its line."""
+    text = _PAST.split(line.strip(), maxsplit=1)[0]
+    return text if len(text) <= SAID_CHARS else text[:SAID_CHARS - 1] + "…"
+
+
 class LogScanner:
     """Fed one line at a time as the engine runs. Cheap enough to leave on always."""
 
@@ -270,5 +284,5 @@ class LogScanner:
         if self.failure_kind is None:
             for pat, kind in FAILURES:
                 if pat.regex.search(line):
-                    self.failure_kind, self.failure_line = kind, line.strip()
+                    self.failure_kind, self.failure_line = kind, said(line)
                     break
