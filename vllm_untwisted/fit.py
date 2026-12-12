@@ -225,6 +225,9 @@ class Prior:
     #: the headers', activations, graphs, the plugin's staging -- 1.2-1.6 GiB more than
     #: the render's overhead on Qwen4's half (2026-12-11). None where it cannot be told.
     unplaced_gib: float | None = None
+    #: Not measured at all: a resident time assumed, for a model no fit has decoded yet --
+    #: enough to choose among, too little to fetch a better quant on.
+    assumed: bool = False
 
 
 def unplaced(vram_gib: float, ranks: int, facts: dict, context: int, dtype: str,
@@ -785,6 +788,11 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         dtype = attempt0.kv_cache_dtype
         cand = by_quant.get(key, {}).get(dtype)
         if cand is None or not cand.estimate.offloaded:
+            return points, set()
+        # Predicted too slow, from a decode of the model -- measured, or assumed: not a
+        # start, nor a download, to find that out.
+        slow = predicted_slowdown(cand, options[key].experts_bytes, moe, prior)
+        if slow is not None and slow > req.max_slowdown:
             return points, set()
         attempt0.detail += (f"; {key} would be better, and starts only offloading: "
                             f"measuring it")

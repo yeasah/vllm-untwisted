@@ -1390,7 +1390,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                     measured_before=measured_before,
                     accept=accept, refused_before=refused_before, learn_refusal=learn_refusal,
                     occupied=lambda slot=slot: _occupied(slot),
-                    prior=_decode_prior(intent.model_id, slot),
+                    prior=_decode_prior(intent.model_id, slot) or await _assumed_prior(slot),
                     store=app.state.store, manager=app.state.manager, intent=intent,
                     slot=slot, candidates=[] if quants else cands,
                     launcher=app.state.launcher,
@@ -1552,6 +1552,25 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         return fit.Prior(t0, scale, decode_cost.Link(float(link["uva_gbps"]),
                                                      float(disk["gbps"]) if disk else None),
                          source, rest)
+
+    async def _assumed_prior(slot) -> "fit.Prior | None":
+        """With no decode of the model measured yet -- a fresh box -- one assumed, so the
+        first quant measured is the likeliest kept, not the largest the estimate fits: on a
+        fresh cache gemma-4-26B started at 6.10bpw, a large download measured ~110% slower,
+        and walked down from there (2026-12-12). The link as measured, measured now if it
+        never was -- the cards are free before a fit; the disk, unmeasured, assumed slow
+        (`decode_cost.miss_ms`)."""
+        gpu = (slot.gpus or (0,))[0]
+        if app.state.store.observation(f"link:gpu{gpu}") is None:
+            with contextlib.suppress(Exception):
+                await fit.box_link(app.state.store, gpu, None, DEFAULT_LAUNCHER)
+        link = app.state.store.observation(f"link:gpu{gpu}")
+        if link is None:
+            return None
+        return fit.Prior(practical.Params.t0_assumed_ms, 1.0,
+                         decode_cost.Link(float(link["uva_gbps"]), None),
+                         "an assumed resident time: no decode of this model measured yet",
+                         practical.Params.unplaced_gib, assumed=True)
 
     async def _occupied(slot) -> str | None:
         try:
@@ -2564,7 +2583,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
             # downloaded or not: one measured only to be too slow costs a start, and the
             # download of whatever is tried after it anyway (Qwen4 on half started at
             # 4.17bpw, ~60% slower, and walked down to 2.17bpw, 2026-12-11).
-            prior = _decode_prior(intent.model_id, slot)
+            prior = _decode_prior(intent.model_id, slot) or await _assumed_prior(slot)
             some = next(iter(found.values()), None)
             moe = (facts.top_k(some), facts.routed_experts(some)) if some and \
                 facts.top_k(some) and facts.routed_experts(some) else None
@@ -2573,6 +2592,11 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                 return fit.predicted_slowdown(r[1][0], sizes(r[0])[1] or None, moe, prior)
             likely = [r for r in rendered if r[1][0].fits
                       and (x := slowdown(r)) is not None and x <= req.max_slowdown]
+            if prior is not None and prior.assumed and cached(first[0]):
+                # An assumption is no reason to fetch: what is here and fits is measured,
+                # for a real decode to predict from. Only a cache with nothing that fits --
+                # a fresh one, which has to download something -- is chosen for by it.
+                likely = []
             if prior is not None and likely and likely[0] is not first:
                 was = slowdown(first)
                 first = likely[0]

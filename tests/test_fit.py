@@ -2234,3 +2234,23 @@ async def test_a_trim_says_what_it_is_for_while_it_runs(offloading):
                  and e.data["outcome"] == "starting"]
     assert running["detail"].startswith("trimming: the start kept 7.00 GiB of the 12 GiB host "
                                         "allowance pinned and idle; the same again with 5 GiB")
+
+
+async def test_on_a_fresh_cache_the_first_quant_is_the_likeliest_by_an_assumed_decode(
+        outgrowing, tmp_path):
+    """gemma-4-26B on a fresh cache: nothing downloaded, nothing of it decoded -- it fetched
+    and measured the largest that fits, 6.10bpw, ~110% slower, and walked down. With a
+    resident time assumed and the box's link, the first is the best predicted within the
+    slowdown allowed."""
+    import shutil
+    c, store, app = outgrowing
+    for gone in ("3.0bpw", "4.0bpw"):
+        shutil.rmtree(tmp_path / "hub" / "models--org--m-exl3" / "snapshots" / f"c-{gone}")
+    slowdown_allowed(store, 0.03)
+    events = await run_fit(c, app, slot="card0")
+    said = [e.data["detail"] for e in events if e.type == "fit.planning"]
+    assert any("an assumed resident time" in s for s in said), said
+    first = next(e.data for e in events if e.type == "fit.attempt")
+    assert first["quant"] != "EXL3@6.0bpw"
+    # Nor fetched after it to be measured offloading: predicted over the bound already.
+    assert not [e for e in events if e.type == "fit.attempt" and e.data["quant"] == "EXL3@6.0bpw"]
