@@ -1723,6 +1723,13 @@ def test_memory_held_elsewhere_is_more_than_the_card_usually_holds_and_too_much_
     either = Slot(id="s2", name="either", gpus=(0, 1), vram_gib=15.0, any_of=True)
     assert held(either, 6.5) is None
     assert held(either, 6.5, 6.5) is not None
+    # One of ours on the card, a little over its budget: not an outsider's -- the slot is
+    # in use, which the reservation says.
+    quarter = Slot(id="q", name="quarter", gpus=(0,), vram_gib=3.9)
+    running = SimpleNamespace(launched=None, slot=quarter,
+                              entry=SimpleNamespace(config=SimpleNamespace(option=lambda k: None)))
+    manager.live = lambda: [running]
+    assert held(whole, 6.5) is None
 
 
 async def test_a_refusal_learned_on_one_architecture_is_tried_on_another(box, monkeypatch):
@@ -2194,3 +2201,36 @@ async def test_a_refit_does_not_start_again_what_the_last_fit_measured_too_slow(
     events = await run_fit(c, app, slot="card0")
     assert "turboquant_4bit_nc" in {e.data["kv_cache_dtype"] for e in events
                                     if e.type == "fit.attempt" and e.data["outcome"] == "starting"}
+
+
+async def test_a_kv_type_refused_while_confirming_is_out_for_every_point(trading, monkeypatch):
+    """gemma-4-26B: turboquant predicted best, refused at 99K -- "kv_cache_dtype not
+    supported" -- then tried again at 79K, refused again, the confirms spent and nothing
+    kept. A refusal rules the type out, does not spend a confirm, and is learned."""
+    c, store, app = trading
+    slowdown_allowed(store, 0.15)
+    req = store.get_intent("Coder").requirements
+    store.update_intent("Coder", requirements=dataclasses.replace(
+        req, context=32_000, prefer=("context", "kv_precision")))   # gemma: steps of context
+    monkeypatch.setenv("FAKE_REFUSE_DTYPE", "turboquant_4bit_nc")
+    events = await run_fit(c, app, slot="card0")
+    tq = [e.data for e in events if e.type == "fit.attempt" and e.data["outcome"] != "starting"
+          and e.data["kv_cache_dtype"] == "turboquant_4bit_nc"]
+    assert len(tq) == 1 and "no attention backend here takes this KV type" in tq[0]["detail"]
+    [kept] = [f for f in store.fits(store.get_intent("Coder").id) if f.config_id]
+    tq = [p for p in kept.doc["points"] if p["kv_cache_dtype"] == "turboquant_4bit_nc"]
+    assert len(tq) > 1 and not any(p["feasible"] for p in tq)
+    assert store.get("Coder @ card0").config.option("kv_cache_dtype") == "nvfp4"
+    model = store.get_intent("Coder").model_id
+    assert "turboquant_4bit_nc" in (store.observation(f"refused:{model}") or {}).get("kv", {})
+
+
+async def test_a_trim_says_what_it_is_for_while_it_runs(offloading):
+    """The same configuration again, started: without a word it looks redundant, and a
+    person might cancel it."""
+    c, store, app = offloading
+    events = await run_fit(c, app, slot="card0")
+    [running] = [e.data for e in events if e.type == "fit.attempt" and e.data.get("trim")
+                 and e.data["outcome"] == "starting"]
+    assert running["detail"].startswith("trimming: the start kept 7.00 GiB of the 12 GiB host "
+                                        "allowance pinned and idle; the same again with 5 GiB")

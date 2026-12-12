@@ -278,7 +278,7 @@ describe("engines, starting", () => {
     act(() => FakeSource.last!.emit("devices.sample", { cards: {}, live: [engine.id], engines: {
       [engine.id]: { vram: {}, vram_source: "starting", host_gib: 0.2, quiet_seconds: 75 } } }));
     const note = await screen.findByText(/quiet 75s/);
-    expect(note.getAttribute("title")).toContain("waiting on the network");
+    expect(note.getAttribute("title")).toContain("reading weights from a slow disk");
   });
 });
 

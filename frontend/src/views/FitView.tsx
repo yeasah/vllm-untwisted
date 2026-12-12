@@ -49,6 +49,7 @@ export function FitView() {
     api.slotList().then((s) => setSlots(s.filter((x) => !x.unusable))).catch(() => {});
     api.currentFit().then((log) => {
       setRunning(log && log.state === "running" ? { intent: log.intent, name: log.name } : null);
+      if (log && log.state === "running" && log.intent === id) setAsked(false);
       setEvents(log && log.intent === id ? log.events : []);
     }).catch(() => {});
   }, [id]);
@@ -93,6 +94,10 @@ export function FitView() {
         confirms: confirms.trim() ? Number(confirms) : null,
       }) as { queued?: number };
       if (r?.queued) { setQueuedAt(r.queued); setAsked(false); }
+      // Begun: what is running, as the manager says -- a start made as the page arrived
+      // ("save and fit now") can begin before its stream is followed, and the page would
+      // offer "fit again" through the whole fit.
+      else load();
     } catch (e) { setError((e as Error).message); setAsked(false); }
   };
 

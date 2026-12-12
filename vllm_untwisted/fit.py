@@ -170,6 +170,11 @@ class Attempt:
     config_id: str | None = None
     #: Over the slowdown allowed by less than `SLOWDOWN_SLACK`, and let pass: why.
     lenient: str | None = None
+    #: Refused because no attention backend here takes its KV type (`KV_UNSUPPORTED`):
+    #: the type is ruled out, for every quant, and learned (`refusals`).
+    refused_kv: bool = False
+    #: What it is started for, said while it runs: the outcome's detail replaces it.
+    purpose: str = ""
     #: Started to confirm a prediction: what was predicted of it -- KV tokens, slowdown --
     #: to be judged against what it measured (`regress.py`).
     predicted: dict | None = None
@@ -350,6 +355,9 @@ def judge(req: Requirements, *, ready: bool, facts: dict[str, str],
                            + (f"; it could hold {int(most):,}" if most else ""))
         if kind == str(FailureKind.OOM):
             return SHORT, "out of memory while starting"
+        if kind == str(FailureKind.KV_UNSUPPORTED):
+            return FAILED, (f"no attention backend here takes this KV type"
+                            + (f": {failure}" if failure else ""))
         return FAILED, failure or "did not start"
     tokens = _tokens(facts)
     if tokens is None:
@@ -550,13 +558,15 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                                       config.option("revision") or "main", announce)
                 if announced and problem is None and where not in result.downloaded:
                     result.downloaded.append(where)
+                if announced:
+                    attempt.detail = attempt.purpose
             if problem is not None:
                 # Once is enough: every other start on these weights would fail the same.
                 unfetchable[where] = problem
                 attempt.outcome, attempt.detail = HINDERED, problem
                 hinder(f"a download failed ({problem[:160]})")
                 return ""
-            attempt.outcome, attempt.detail = "starting", ""
+            attempt.outcome = "starting"
         env = dict(config.env)
         if "experts" in (config.option("cpu_offload_params") or []):
             env[STATS_ENV] = STATS_EVERY
@@ -619,6 +629,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                 hinder(why)     # and has let go since: the next start may get them
             if why is not None:
                 attempt.outcome, attempt.detail = HINDERED, f"{why}; {attempt.detail}"
+        attempt.refused_kv = failure is not None and failure.kind == FailureKind.KV_UNSUPPORTED
         attempt.tokens = _tokens(facts)
         if facts.get("estimated_max_model_len"):
             attempt.could_hold = int(facts["estimated_max_model_len"])
@@ -697,10 +708,14 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         if less is None:
             return
         allowed = config.option("cpu_offload_gb")
-        trimmed = Attempt(len(result.attempts) + 1, attempt.kv_cache_dtype, float(less),
-                          trim=True, context=attempt.context, lenient=attempt.lenient)
         detail = (f"{attempt.experts['experts_idle_gib']} GiB of the {allowed} GiB host "
                   f"allowance pinned and idle")
+        # Said while it runs: the same configuration again looks redundant, and is not.
+        purpose = (f"trimming: the start kept {detail}; the same again with {less} GiB, to give "
+                   f"host RAM back if it holds as well")
+        trimmed = Attempt(len(result.attempts) + 1, attempt.kv_cache_dtype, float(less),
+                          trim=True, context=attempt.context, lenient=attempt.lenient,
+                          detail=purpose, purpose=purpose)
         tcid = await trial(trimmed, name, config.with_options(cpu_offload_gb=less), need)
         if not tcid:
             result.interrupted = None   # what held is still a finding
@@ -1007,6 +1022,11 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                              round(cand.estimate.offloaded / GiB, 2), choice=True,
                              context=top.context, quant=top.quant,
                              predicted={"kv_tokens": top.kv_tokens, "slowdown": top.slowdown})
+            chosen.purpose = chosen.detail = (
+                "confirming what the priorities chose"
+                + (f", predicted ~{pct(top.slowdown, req.max_slowdown)} slower"
+                   if top.slowdown is not None else "")
+                + (f", {top.kv_tokens:,} tokens of KV" if top.kv_tokens else ""))
             failing = len(unfetchable)
             ccid = await trial(chosen, cand.config.name, config, need)
             if ccid is None:
@@ -1018,6 +1038,15 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                 gone = f"not downloaded, and downloading failed ({chosen.detail[:120]})"
                 points = [replace(p, feasible=False, why=gone)
                           if not p.measured and not p.cached else p for p in points]
+            if chosen.refused_kv:
+                spent -= 1      # refused at once, and settles the type: not a confirm spent
+                # The type, not the point: every quant's every context of it is out --
+                # not the next context down, refused the same (gemma-4-26B, turboquant,
+                # twice, until the confirms were spent and nothing was kept).
+                no = f"{chosen.kv_cache_dtype} KV refused: {chosen.detail[:120]}"
+                points = [replace(p, feasible=False, why=no)
+                          if p.kv_cache_dtype == chosen.kv_cache_dtype and not p.measured
+                          and p.feasible else p for p in points]
             if chosen.outcome == HINDERED:
                 # Not measured: out of the running for this fit, and for no other reason.
                 points = _replace(points, replace(top, feasible=False, why=chosen.detail))
@@ -1112,6 +1141,10 @@ def refusals(attempts: list[Attempt]) -> dict[str, str]:
     out = {}
     loaded = {a.quant for a in attempts if a.n > 0 and (a.tokens or a.could_hold)}
     for a in attempts:
+        if a.n > 0 and a.refused_kv:
+            # vLLM's own word that the type is the trouble: whatever loaded or not.
+            out.setdefault(a.kv_cache_dtype, f"{a.kv_cache_dtype} KV: {a.detail[:200]}")
+            continue
         if a.n > 0 and a.outcome == FAILED and a.quant in loaded and not a.detail.startswith(
                 ("downloading", "the slot is in use", "not started")):
             out.setdefault(a.kv_cache_dtype, f"{a.kv_cache_dtype} KV did not start on "

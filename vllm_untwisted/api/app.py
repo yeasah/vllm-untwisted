@@ -259,6 +259,13 @@ def held_elsewhere(app: FastAPI, slot, samples) -> str | None:
     for g in manager.gpus:
         if g.index not in slot.gpus or (s := by_uuid.get(g.uuid)) is None:
             continue
+        if budgets.get(g.uuid):
+            # One of ours is on it: what it holds past its budget is ours, not something
+            # else's, and whether the slot is free is the reservation's to say ("in use"),
+            # not this -- a fit beside a running engine read it as held by an outsider.
+            if slot.any_of:
+                continue
+            return None
         seen = app.state.watch.cards.get(g.uuid)
         usual = (seen.min_unexpected_gib or 0.0) if seen is not None else 0.0
         extra = s.used_gib - budgets.get(g.uuid, 0.0) - usual

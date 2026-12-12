@@ -30,7 +30,10 @@ export function quietly(usage: Usage | undefined): string | null {
   const s = usage?.quiet_seconds;
   if (s == null || s < QUIET_SAYS) return null;
   const m = Math.floor(s / 60);
-  return `no output for ${m ? `${m}m ` : ""}${s % 60}s -- it may be waiting on the network (the Hugging Face hub)`;
+  // Engines start offline, their weights downloaded first: quiet is the disk, or a
+  // compile, not the hub (as the user found it, in a container on a slow volume).
+  return `no output for ${m ? `${m}m ` : ""}${s % 60}s -- it may be reading weights from a slow disk, or compiling; `
+    + "its log says what it did last";
 }
 type Host = { total_gib: number; available_gib: number; limit_gib: number | null } | null;
 

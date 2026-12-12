@@ -188,6 +188,12 @@ EXPERTS: tuple[Pattern, ...] = (
 
 #: Failure signatures, most specific first -- the first match wins.
 FAILURES: tuple[tuple[Pattern, FailureKind], ...] = (
+    # vLLM choosing an attention backend: "Selected backend AttentionBackendEnum.TRITON_ATTN
+    # is not valid for this configuration. Reason: ['kv_cache_dtype not supported']" --
+    # gemma-4-26B-A4B with turboquant on a 3060 (the user's log, 2026-12-12) -- and the
+    # plugin's own word for it.
+    (_p("kv_unsupported", r"kv_cache_dtype not supported|no attention backend takes "
+        r"kv_cache_dtype", LIKELY), FailureKind.KV_UNSUPPORTED),
     # vLLM's check of free memory against the budget before it loads anything
     # (`v1/worker/utils.py`): not the configuration's fault. Read from its source.
     (_p("occupied", r"reduce GPU memory used by other processes", LIKELY),
