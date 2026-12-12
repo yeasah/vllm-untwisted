@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from importlib import metadata
 
@@ -46,7 +47,19 @@ def complete(d: str) -> bool:
         except (ValueError, KeyError, TypeError):
             return False
         return bool(files) and all(os.path.isfile(os.path.join(d, n)) for n in files)
-    return any(f.endswith(".safetensors") for f in os.listdir(d))
+    # Without an index: model.safetensors, or every numbered shard -- not any safetensors
+    # file, which exllamav3's calibration trace beside the weights is too (as
+    # `adapters.weights_without_index`; this runs where untwisted cannot be imported).
+    names = os.listdir(d)
+    named = [m for n in names
+             if (m := re.fullmatch(r"model(?:-(\d+)-of-(\d+))?\.safetensors", n))]
+    if not named:
+        return any(n.endswith(".safetensors")
+                   and not re.fullmatch(r"(?:cal_trace|ngram_embedding|mtp\d*)\.safetensors", n)
+                   for n in names)
+    if any(m.group(1) is None for m in named):
+        return True
+    return len({int(m.group(1)) for m in named}) == int(named[0].group(2))
 
 
 def snapshot(repo: str, revision: str) -> tuple[str | None, str | None]:

@@ -263,3 +263,21 @@ async def test_facts_that_counted_an_indexed_engram_twice_are_read_again(store, 
                                          "params": {"total": 1, "engram": 20}}, "p1")
     await facts.gather(store, "org/m", "r", ("vllm",), plugin="p1")
     assert len(probes) == 2
+
+
+@pytest.mark.parametrize("files,whole", [
+    (["model.safetensors", "cal_trace.safetensors"], True),
+    (["cal_trace.safetensors", "ngram_embedding.safetensors"], False),     # sidecars, no weights
+    (["model-00001-of-00002.safetensors", "cal_trace.safetensors"], False),  # a shard short
+    (["model-00001-of-00002.safetensors", "model-00002-of-00002.safetensors"], True),
+    (["weights.safetensors"], True),                                         # unusual: any will do
+])
+def test_without_an_index_only_the_model_s_shards_are_its_weights(tmp_path, files, whole):
+    """exllamav3 publishes its calibration trace, n-gram tables and alternative MTP heads as
+    safetensors beside the weights: a snapshot of those alone is not a download of the quant
+    (the plugin's fix for index-less quants, 2026-12-12)."""
+    from vllm_untwisted import adapters, facts_probe
+    for f in files:
+        (tmp_path / f).write_bytes(b"")
+    assert facts_probe.complete(str(tmp_path)) is whole
+    assert adapters.weights_without_index(files) is whole

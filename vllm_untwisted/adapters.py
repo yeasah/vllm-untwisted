@@ -73,7 +73,29 @@ def weights_cached(repo: str, revision: str = "main", cache: Path | None = None)
         except (ValueError, KeyError, TypeError):
             return False
         return bool(files) and all((snap / f).is_file() for f in files)
-    return any(f.is_file() for f in snap.glob("*.safetensors"))
+    return weights_without_index([f.name for f in snap.iterdir() if f.is_file()])
+
+
+#: What a checkpoint's weights are called without an index: one file, or numbered shards.
+#: Not every safetensors file beside them is weights: exllamav3 publishes its calibration
+#: trace, n-gram tables and alternative MTP heads so (the plugin's `stock_compat.
+#: _exl3_sidecar_safetensors`, 2026-12-12).
+WEIGHT_FILE = re.compile(r"model(?:-(\d+)-of-(\d+))?\.safetensors")
+#: exllamav3's files beside the weights: never weights, whatever else is there.
+SIDECAR = re.compile(r"(?:cal_trace|ngram_embedding|mtp\d*)\.safetensors")
+
+
+def weights_without_index(names: list[str]) -> bool:
+    """Whether a snapshot with no index holds its weights, by its files' names: model
+    .safetensors, or every one of its numbered shards -- or, with none named so, any
+    safetensors file at all, as vLLM takes them."""
+    named = [m for n in names if (m := WEIGHT_FILE.fullmatch(n))]
+    if not named:
+        return any(n.endswith(".safetensors") and not SIDECAR.fullmatch(n) for n in names)
+    if any(m.group(1) is None for m in named):
+        return True
+    want = int(named[0].group(2))
+    return len({int(m.group(1)) for m in named}) == want
 
 
 #: An adapter's weights, under either name PEFT saves them.
