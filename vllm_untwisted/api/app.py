@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-import collections
 import contextlib
 import json
 import logging
@@ -1835,8 +1834,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
             shared = hub_cache() / "blobs"
             xet = _xet_cache()
             start = _tree_bytes(blobs) + _tree_bytes(shared)
-            busy_at, busy = time.monotonic(), _tree_bytes(xet) if xet else 0
-            samples: collections.deque = collections.deque()
+            began = busy_at = time.monotonic()
+            busy = _tree_bytes(xet) if xet else 0
             fetching = asyncio.ensure_future(templates.run(
                 {"op": "snapshot", **request}, DEFAULT_LAUNCHER, timeout=24 * 3600.0))
             job["fetching"] = fetching
@@ -1851,14 +1850,13 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                     job["bytes"], busy_at = got, now
                 elif xet and (moved := _tree_bytes(xet)) != busy:
                     busy, busy_at = moved, now           # fetching, not yet landed
-                # A rate over a window, not a sample: Xet lands bytes in bursts, and one
-                # sample's rate swings from nothing to everything.
-                samples.append((now, job["bytes"]))
-                while samples and now - samples[0][0] > DOWNLOAD_RATE_WINDOW_S:
-                    samples.popleft()
-                span = now - samples[0][0]
-                job["rate"] = ((job["bytes"] - samples[0][1]) / span
-                               if span >= DOWNLOAD_RATE_WINDOW_S / 3 else None)
+                # The rate since it began: Xet lands hundreds of MiB at once, minutes apart,
+                # and over any window shorter than the whole, the rate and the time left
+                # swung from minutes to hours (the user, 2026-12-12). Not said until it has
+                # run a while and a first batch has landed: the first minute is a few MiB.
+                settled = (now - began >= DOWNLOAD_SETTLE_S and job["total"]
+                           and job["bytes"] >= min(job["total"] * 0.02, DOWNLOAD_FIRST_BATCH))
+                job["rate"] = job["bytes"] / (now - began) if settled else None
                 job["eta_s"] = (round((job["total"] - job["bytes"]) / job["rate"])
                                 if job["rate"] else None)
                 job["stalled_s"] = round(now - busy_at)
@@ -3003,6 +3001,30 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
             app.state.store.observe(f"vram:{uuid}", seen.to_doc())
         return {"reset": body.uuid or "all"}
 
+    @api.post("/box/measure")
+    async def measure_box() -> dict:
+        """Measure again what fits are predicted from: the model cache's disk -- read from
+        the largest checkpoint on it -- and the link to each card no engine is on (one in
+        use would read slow). Asked for when the disk changed, or is quiet now. The figures
+        before are kept if a measurement fails."""
+        manager: Manager = app.state.manager
+        busy = {i for e in manager.live() for i in e.slot.gpus}
+        cache = hub_cache()
+        repos = storage.scan(cache) if cache.is_dir() else []
+        snap = next((snapshot(r.repo, r.revisions[0].commit, cache) for r in repos
+                     if r.kind == "model" and r.revisions), None)
+        measured, skipped = [], [g.index for g in manager.gpus if g.index in busy]
+        if snap is not None:
+            await fit.box_link(app.state.store, None, snap, DEFAULT_LAUNCHER, fresh=True)
+            measured.append("disk")
+        for g in manager.gpus:
+            if g.index not in busy:
+                await fit.box_link(app.state.store, g.index, None, DEFAULT_LAUNCHER, fresh=True)
+                measured.append(f"gpu{g.index}")
+        app.state.events.publish("box.measured", measured=measured)
+        return {"measured": measured, "skipped_busy_gpus": skipped,
+                "no_checkpoint_to_read": snap is None, **box()}
+
     @api.get("/box")
     def box() -> dict:
         """The cards, the slots engines run in, host memory, what has been measured of the
@@ -3135,9 +3157,11 @@ def _download_out(job: dict) -> dict:
                                     "error", "waiting", "rate", "eta_s", "stalled_s")}
 
 
-#: How often a download's progress is sampled, and the window its rate is taken over.
+#: How often a download's progress is sampled; how long it runs, and how much lands, before
+#: its rate and time left are said.
 DOWNLOAD_SAMPLE_S = 1.0
-DOWNLOAD_RATE_WINDOW_S = 30.0
+DOWNLOAD_SETTLE_S = 60.0
+DOWNLOAD_FIRST_BATCH = 256 * 2**20
 
 
 def _xet_cache() -> Path | None:

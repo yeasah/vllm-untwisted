@@ -158,7 +158,7 @@ async def test_a_download_counts_what_lands_in_the_shared_store(tmp_path, monkey
     while Xet's transfer cache moves, it is working, not stalled."""
     from vllm_untwisted.api import app as app_module
     monkeypatch.setattr(app_module, "DOWNLOAD_SAMPLE_S", 0.05)
-    monkeypatch.setattr(app_module, "DOWNLOAD_RATE_WINDOW_S", 0.3)
+    monkeypatch.setattr(app_module, "DOWNLOAD_SETTLE_S", 0.3)
     hub = tmp_path / "hub"
     monkeypatch.setenv("HF_HUB_CACHE", str(hub))
     monkeypatch.setenv("HF_XET_CACHE", str(tmp_path / "xet"))

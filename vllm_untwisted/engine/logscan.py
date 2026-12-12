@@ -192,8 +192,13 @@ FAILURES: tuple[tuple[Pattern, FailureKind], ...] = (
     # is not valid for this configuration. Reason: ['kv_cache_dtype not supported']" --
     # gemma-4-26B-A4B with turboquant on a 3060 (the user's log, 2026-12-12) -- and the
     # plugin's own word for it.
+    # And the backend's own refusal, by the card: "FP8 KV cache is not supported by the
+    # Triton attention backend on NVIDIA GeForce RTX 3060 (compute capability 8.6); native
+    # FP8 (fp8e4nv) requires SM89+" -- gemma-4-26B on a 3060, where Qwen4's backend takes
+    # fp8 (the user, 2026-12-12): what a refusal is learned against, model and card.
     (_p("kv_unsupported", r"kv_cache_dtype not supported|no attention backend takes "
-        r"kv_cache_dtype", LIKELY), FailureKind.KV_UNSUPPORTED),
+        r"kv_cache_dtype|KV cache is not supported by the \S+ attention backend", LIKELY),
+     FailureKind.KV_UNSUPPORTED),
     # vLLM's check of free memory against the budget before it loads anything
     # (`v1/worker/utils.py`): not the configuration's fault. Read from its source.
     (_p("occupied", r"reduce GPU memory used by other processes", LIKELY),

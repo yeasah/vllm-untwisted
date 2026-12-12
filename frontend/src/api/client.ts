@@ -443,6 +443,9 @@ export const api = {
   facts: (repo: string, revision: string) =>
     call<{ summary: FactsSummary }>("GET", `/api/facts?repo=${encodeURIComponent(repo)}&revision=${encodeURIComponent(revision)}`),
   box: () => call<Box>("GET", "/api/box"),
+  /** Measure the model cache's disk, and idle cards' links, again. */
+  measureBox: () => call<Box & { measured: string[]; skipped_busy_gpus: number[]; no_checkpoint_to_read: boolean }>(
+    "POST", "/api/box/measure"),
   startSurvey: (body: { model: string; slot: string | null; requirements: Requirements;
                         modes?: string[] }) =>
     call<{ id: string; slot: string; model: string }>("POST", "/api/surveys", body),

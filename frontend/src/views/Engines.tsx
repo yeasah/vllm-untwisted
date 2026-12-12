@@ -60,6 +60,7 @@ export function Engines() {
     api.devices().then((d) => setDevices(d.devices.filter((x) => x.present))).catch(() => {});
     api.box().then((b) => { setHost(b.memory); setBox(b); }).catch(() => {});
   }, []);
+  useEvents("box.measured", () => { api.box().then(setBox).catch(() => {}); });
 
   useEvents("engine.state", ({ data }) => {
     const id = data.id as string;
@@ -114,7 +115,8 @@ export function Engines() {
                      link={box?.observations[`link:gpu${d.index}`] as Measured | undefined} />
           ))}
           {host && <HostBar host={host} usage={usage} engines={engines} ids={ids} />}
-          {box && <DiskLine disk={box.cache_disk ? box.observations[box.cache_disk] as Measured | undefined : undefined} />}
+          {box && <DiskLine disk={box.cache_disk ? box.observations[box.cache_disk] as Measured | undefined : undefined}
+                            onMeasured={setBox} onError={setError} />}
         </section>
       )}
       <StartOne onError={setError} />
@@ -210,13 +212,25 @@ function Segments({ total, parts }: { total: number; parts: { key: string; gib: 
 type Measured = { uva_gbps?: number; gbps?: number; direct?: boolean; observed_at: string };
 
 /** The model cache's disk: what an expert cache's misses come from, past host RAM. */
-function DiskLine({ disk }: { disk?: Measured }) {
+function DiskLine({ disk, onMeasured, onError }: {
+  disk?: Measured; onMeasured: (b: Box) => void; onError: (e: string) => void;
+}) {
+  const [note, setNote] = useState<string | null>(null);
+  // Again, when asked: the disk changed, or is quiet now and the last reading was not.
+  const again = () => api.measureBox().then((b) => {
+    onMeasured(b);
+    setNote(b.no_checkpoint_to_read ? "no checkpoint on the disk to read yet"
+      : b.skipped_busy_gpus.length ? `links of GPU ${b.skipped_busy_gpus.join(", ")} kept: an engine is on them` : null);
+  }).catch((e) => onError(e.message));
   return (
     <p className="cardbar quiet" title="read with O_DIRECT, once a fit or survey needed it: what experts on disk cost">
       <b>Model cache disk</b>{" "}
       {disk?.gbps != null
-        ? `· ${disk.gbps} GB/s read${disk.direct ? "" : " (buffered: the page cache may flatter it)"}, measured ${new Date(disk.observed_at).toLocaleDateString()}`
+        ? `· ${disk.gbps} GB/s read${disk.direct ? "" : " (buffered: the page cache may flatter it)"}, measured ${new Date(disk.observed_at).toLocaleString()}`
         : "· not yet measured: a fit or survey that offloads experts measures it"}
+      {" "}<Act className="add" title="measure the disk, and the links of cards no engine is on, again" run={again}>
+        measure again</Act>
+      {note && <span> · {note}</span>}
     </p>
   );
 }

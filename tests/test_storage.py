@@ -218,3 +218,42 @@ async def test_the_box_names_the_disk_the_model_cache_is_on_now(api, cache):
     import os
     box = (await api.get("/api/box")).json()
     assert box["cache_disk"] == f"disk:dev{os.stat(cache).st_dev}"
+
+
+async def test_the_box_is_measured_again_on_asking_but_not_a_card_in_use(cache, tmp_path, monkeypatch):
+    """The cache moved to another disk, or a quiet moment: measured again, the figures
+    before replaced -- and kept where a card has an engine on it."""
+    import os
+    from types import SimpleNamespace
+    from vllm_untwisted import engine_env
+    from vllm_untwisted.api import create_app
+    from vllm_untwisted.manager import Manager
+    from vllm_untwisted.placement import Gpu
+    from vllm_untwisted.store import Store
+    monkeypatch.setenv("HF_HUB_CACHE", str(cache))
+    asked = []
+
+    async def probe(script, request, launcher, timeout=0):
+        asked.append(request)
+        out = {}
+        if "gpu" in request:
+            out["link"] = {"uva_gbps": 9.0 + request["gpu"]}
+        if "files" in request:
+            out["disk"] = {"gbps": 2.38, "direct": True}
+        return out
+    monkeypatch.setattr(engine_env, "run", probe)
+    store = Store(tmp_path / "s.db")
+    disk = f"disk:dev{os.stat(cache).st_dev}"
+    store.observe(disk, {"gbps": 0.59, "direct": True})
+    store.observe("link:gpu1", {"uva_gbps": 8.21})
+    manager = Manager(store, fingerprint={}, reap_orphans=False,
+                      gpus=[Gpu(0, 16.0, "RTX", "GPU-a"), Gpu(1, 16.0, "RTX", "GPU-b")])
+    manager.live = lambda: [SimpleNamespace(slot=SimpleNamespace(gpus=(1,)))]
+    app = create_app(store, manager, require_login=False)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
+        r = (await c.post("/api/box/measure")).json()
+    assert r["measured"] == ["disk", "gpu0"] and r["skipped_busy_gpus"] == [1]
+    assert store.observation(disk)["gbps"] == 2.38
+    assert store.observation("link:gpu0")["uva_gbps"] == 9.0
+    assert store.observation("link:gpu1")["uva_gbps"] == 8.21          # in use: kept
+    store.close()

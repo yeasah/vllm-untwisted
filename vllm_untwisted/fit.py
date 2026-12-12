@@ -1401,23 +1401,26 @@ async def measure_decode(port: int, model: str, tokens: int | None = None) -> di
 PROBE = str(Path(__file__).with_name("bandwidth_probe.py"))
 
 
-async def box_link(store: Store, gpu: int, snapshot, launcher: Sequence[str]) -> D.Link | None:
+async def box_link(store: Store, gpu: int | None, snapshot, launcher: Sequence[str],
+                   fresh: bool = False) -> D.Link | None:
     """This box's rates for expert misses: the link to `gpu`, and the disk the checkpoint
     at `snapshot` is on. Measured once each (`bandwidth_probe.py`), kept as observations,
-    and measured again only if forgotten. None if the link cannot be measured."""
+    and measured again only if forgotten -- or `fresh`: asked for again, a disk changed or
+    quiet now (the user, 2026-12-12). `gpu` None measures the disk alone. None if the link
+    cannot be measured."""
     import os
     from vllm_untwisted import engine_env
 
-    link_key = f"link:gpu{gpu}"
+    link_key = f"link:gpu{gpu}" if gpu is not None else None
     disk_key = None
     files: list[str] = []
     if snapshot is not None:
         disk_key = f"disk:dev{os.stat(snapshot).st_dev}"
         files = sorted(str(p.resolve()) for p in snapshot.glob("*.safetensors"))
     request: dict = {}
-    if store.observation(link_key) is None:
+    if link_key and (fresh or store.observation(link_key) is None):
         request["gpu"] = gpu
-    if disk_key and files and store.observation(disk_key) is None:
+    if disk_key and files and (fresh or store.observation(disk_key) is None):
         request["files"] = files
     if request:
         try:
@@ -1426,11 +1429,11 @@ async def box_link(store: Store, gpu: int, snapshot, launcher: Sequence[str]) ->
             # A disk that cannot be read is no reason to forget a link already measured:
             # what is known is used, and the disk's rate assumed as unmeasured.
             got = {}
-        if "link" in got:
+        if "link" in got and link_key:
             store.observe(link_key, got["link"])
         if "disk" in got and disk_key:
             store.observe(disk_key, got["disk"])
-    link = store.observation(link_key)
+    link = store.observation(link_key) if link_key else None
     if link is None:
         return None
     disk = store.observation(disk_key) if disk_key else None

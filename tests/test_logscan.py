@@ -226,3 +226,18 @@ def test_the_expert_cache_reports_where_its_experts_ended_up():
     assert disk["experts_in_vram_pct"] == disk["experts_vram_pct"]
     assert disk["expert_kv_planned_gib"] == "0.85"
     assert (disk["experts_hosted_per_layer"], disk["experts_per_layer"]) == ("90", "256")
+
+
+def test_a_kv_type_refused_by_the_backend_on_this_card_is_a_kv_refusal():
+    from vllm_untwisted.engine.logscan import LogScanner
+    from vllm_untwisted.engine.state import FailureKind
+    for line in (
+        "(EngineCore pid=654) ERROR 12-12 07:59:50 [core.py:1757] ValueError: Selected backend "
+        "AttentionBackendEnum.TRITON_ATTN is not valid for this configuration. Reason: "
+        "['kv_cache_dtype not supported']",
+        "(EngineCore pid=901) ERROR ValueError: FP8 KV cache is not supported by the Triton "
+        "attention backend on NVIDIA GeForce RTX 3060 (compute capability 8.6); native FP8 "
+        "(fp8e4nv) requires SM89+. Re-run with --kv-cache-dtype bfloat16."):
+        s = LogScanner()
+        s.feed(line)
+        assert s.failure_kind == FailureKind.KV_UNSUPPORTED, line
