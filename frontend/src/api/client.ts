@@ -509,6 +509,8 @@ export const api = {
   cleanStorage: () => call<unknown>("POST", "/api/storage/clean"),
   cancelDownload: (repo: string, revision: string) =>
     call<unknown>("POST", "/api/downloads/cancel", { repo, revision }),
+  pauseDownload: (repo: string, revision: string) =>
+    call<unknown>("POST", "/api/downloads/pause", { repo, revision }),
   me: async (): Promise<Me> => {
     // A 401 here is an answer -- nobody is logged in -- not an error.
     const r = await fetch("/api/auth/me");

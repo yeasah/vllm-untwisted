@@ -150,3 +150,60 @@ async def test_a_download_that_will_not_fit_on_the_disk_is_refused_before_it_sta
     await app.state.downloads["org/m@5.0bpw"]["task"]
     job = (await c.get("/api/downloads")).json()[-1]
     assert job["state"] == "failed" and "not enough disk" in job["error"]
+
+
+async def test_a_download_counts_what_lands_in_the_shared_store(tmp_path, monkeypatch):
+    """huggingface_hub 2.x: a Xet file lands in the shared store, the repo's blob a link to
+    it -- uncounted, its progress came in jumps or not at all. And with nothing landing
+    while Xet's transfer cache moves, it is working, not stalled."""
+    from vllm_untwisted.api import app as app_module
+    monkeypatch.setattr(app_module, "DOWNLOAD_SAMPLE_S", 0.05)
+    monkeypatch.setattr(app_module, "DOWNLOAD_RATE_WINDOW_S", 0.3)
+    hub = tmp_path / "hub"
+    monkeypatch.setenv("HF_HUB_CACHE", str(hub))
+    monkeypatch.setenv("HF_XET_CACHE", str(tmp_path / "xet"))
+    (tmp_path / "xet").mkdir()
+    store_dir = hub / "blobs" / "ab"
+    blobs = hub / "models--org--m" / "blobs"
+
+    async def hub_fetch(request, launcher, timeout=0):
+        if request["op"] == "size":
+            return {"bytes": 3000, "commit": "c" * 40}
+        store_dir.mkdir(parents=True, exist_ok=True)
+        blobs.mkdir(parents=True, exist_ok=True)
+        for i in range(3):
+            (store_dir / f"p{i}").write_bytes(b"x" * 1000)
+            (blobs / f"e{i}").symlink_to(store_dir / f"p{i}")
+            await asyncio.sleep(0.2)
+        for i in range(4):                       # reassembling: the transfer cache moves
+            (tmp_path / "xet" / f"c{i}").write_bytes(b"y" * 10)
+            await asyncio.sleep(0.2)
+        return {"path": str(hub), "revision": "c" * 40}
+    monkeypatch.setattr(templates, "run", hub_fetch)
+    store = Store(tmp_path / "s.db")
+    app = create_app(store, Manager(store, fingerprint={}, reap_orphans=False, gpus=[]),
+                     require_login=False)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
+        async with app.state.events.subscribe() as queue:
+            await c.post("/api/downloads", json={"repo": "org/m", "revision": "4.0bpw"})
+            await app.state.downloads["org/m@4.0bpw"]["task"]
+            seen = [queue.get_nowait() for _ in range(queue.qsize())]
+    progress = [e.data for e in seen if e.type == "download.progress"]
+    assert max(p["bytes"] for p in progress) == 3000          # the store's payloads, counted
+    assert any(p["rate"] and p["eta_s"] is not None for p in progress)
+    assert all(p["stalled_s"] < 1 for p in progress)          # the transfer cache moved
+    store.close()
+
+
+async def test_a_paused_download_resumes(client):
+    c, app = client
+    body = {"repo": "org/m", "revision": "4.0bpw"}
+    await c.post("/api/downloads", json=body)
+    await asyncio.sleep(0.3)
+    r = await c.post("/api/downloads/pause", json=body)
+    assert r.status_code == 200 and r.json()["state"] == "paused"
+    assert (await c.get("/api/downloads")).json()[0]["state"] == "paused"
+    r = await c.post("/api/downloads", json=body)
+    assert r.json()["state"] == "running"
+    await app.state.downloads["org/m@4.0bpw"]["task"]
+    assert app.state.downloads["org/m@4.0bpw"]["state"] == "done"

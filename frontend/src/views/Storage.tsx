@@ -18,6 +18,9 @@ interface Download {
   key: string; repo: string; revision: string; state: string; bytes: number; total: number | null; error: string | null;
   /** Fits or surveys about to start on it: while any are, it is theirs to cancel. */
   waiting: number;
+  /** Bytes a second over the last half minute, seconds left at it, and seconds since anything
+   * arrived -- or Xet's transfer cache moved: a burst of reassembly is not a stall. */
+  rate?: number | null; eta_s?: number | null; stalled_s?: number | null;
 }
 /** huggingface_hub's shared blob store: what it holds that no repo links, by the library. */
 interface Shared { available: boolean; unreferenced?: number; unreferenced_bytes?: number; error?: string }
@@ -29,6 +32,16 @@ interface Listing {
 
 const size = (b: number) => (b >= 2 ** 30 ? `${(b / 2 ** 30).toFixed(1)} GiB`
   : b >= 2 ** 20 ? `${Math.round(b / 2 ** 20)} MiB` : `${Math.round(b / 1024)} KiB`);
+
+/** Past this long with nothing arriving, a download is said to have stalled. */
+const STALLED_S = 30;
+
+/** "4 min", "1 h 5 min", "40 s". */
+export function duration(s: number): string {
+  if (s < 90) return `${Math.round(s)} s`;
+  const m = Math.round(s / 60);
+  return m < 90 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`;
+}
 
 export function ago(t: number, now = Date.now() / 1000): string {
   const s = Math.max(now - t, 0);
@@ -70,7 +83,7 @@ export function Storage() {
   if (error) return <p className="error">{error}</p>;
   if (!listing) return <p className="quiet">Reading the cache…</p>;
   const total = listing.repos.reduce((a, r) => a + r.bytes, 0);
-  const running = listing.downloads.filter((d) => d.state === "running");
+  const running = listing.downloads.filter((d) => d.state === "running" || d.state === "paused");
   const toggle = (key: string) => setOpen((o) => {
     const n = new Set(o);
     if (n.has(key)) n.delete(key); else n.add(key);
@@ -91,7 +104,20 @@ export function Storage() {
           <div key={d.key} className="row">
             <span className="mono">{d.key}</span>
             <div className="bar"><div style={{ width: `${d.total ? (100 * d.bytes) / d.total : 0}%` }} /></div>
-            <span className="quiet">{size(d.bytes)}{d.total ? ` of ${size(d.total)}` : ""}</span>
+            <span className="quiet">{size(d.bytes)}{d.total ? ` of ${size(d.total)}` : ""}
+              {d.state === "paused" ? " · paused"
+                : (d.stalled_s ?? 0) >= STALLED_S ? <span className="warn"> · nothing arrived for {duration(d.stalled_s!)}</span>
+                : d.rate ? ` · ${size(d.rate)}/s${d.eta_s != null ? `, about ${duration(d.eta_s)} left` : ""}` : ""}</span>
+            {d.state === "paused" ? (
+              <Act className="add" title="carry on from what it fetched"
+                   run={() => api.download(d.repo, d.revision).then(load).catch((e) => setError(e.message))}>
+                resume</Act>
+            ) : (
+              <Act className="add" disabled={d.waiting > 0}
+                   title={d.waiting ? "a fit or survey is waiting on it" : "stop it for now; what it fetched stays, to resume from"}
+                   run={() => api.pauseDownload(d.repo, d.revision).catch((e) => setError(e.message))}>
+                pause</Act>
+            )}
             <Act className="add" disabled={d.waiting > 0}
                  title={d.waiting ? "a fit or survey is waiting on it: cancel that instead"
                    : "stop it; what it fetched stays, and a later download carries on from it"}

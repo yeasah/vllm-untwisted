@@ -832,3 +832,29 @@ describe("the dashboard, on what the box was measured at", () => {
     expect(screen.queryByText(/0.59/)).toBeNull();
   });
 });
+
+describe("storage, a download as it goes", () => {
+  it("says its rate and time left, a stall, and pauses and resumes", async () => {
+    const { Storage } = await import("./Storage");
+    const d = { key: "org/m@4.0bpw", repo: "org/m", revision: "4.0bpw", state: "running", bytes: 2 ** 30,
+                total: 4 * 2 ** 30, error: null, waiting: 0, rate: 50 * 2 ** 20, eta_s: 61, stalled_s: 0 };
+    serve("/api/storage", { cache: "/hub", disk: null, repos: [], downloads: [d] });
+    const asked: string[] = [];
+    const previous = globalThis.fetch;
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (init?.method === "POST") { asked.push(path); return new Response("{}"); }
+      return previous(path, init);
+    });
+    render(<Storage />);
+    expect(await screen.findByText(/50 MiB\/s, about 61 s left/)).toBeTruthy();
+    fireEvent.click(screen.getByText("pause"));
+    await vi.waitFor(() => expect(asked).toContain("/api/downloads/pause"));
+    act(() => FakeSource.last!.emit("download.progress", { ...d, stalled_s: 45 }));
+    expect(await screen.findByText(/nothing arrived for 45 s/)).toBeTruthy();
+    act(() => FakeSource.last!.emit("download.progress", { ...d, state: "paused", rate: null, eta_s: null }));
+    expect(await screen.findByText(/paused/)).toBeTruthy();
+    fireEvent.click(screen.getByText("resume"));
+    await vi.waitFor(() => expect(asked).toContain("/api/downloads"));
+    vi.stubGlobal("fetch", previous);
+  });
+});

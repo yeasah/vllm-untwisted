@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import collections
 import contextlib
 import json
 import logging
@@ -1767,11 +1768,22 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         """Stop a download nothing is waiting on -- a fit or survey about to start on it
         is, and cancelling that is cancelling the fit. What it fetched stays, partly
         written, and a later download of the same revision picks up from it."""
+        return await _stop_download(body, "cancelled")
+
+    @api.post("/downloads/pause")
+    async def pause_download(body: DownloadIn) -> dict:
+        """Stop a download to carry on later: what it fetched stays, and downloading the
+        revision again (`POST /downloads`) resumes from it. As cancelling, but said as
+        paused, to be resumed."""
+        return await _stop_download(body, "paused")
+
+    async def _stop_download(body: DownloadIn, as_: str) -> dict:
         job = app.state.downloads.get(f"{body.repo}@{body.revision}")
         if job is None or job["state"] != "running":
             raise HTTPException(404, f"no download of {body.repo}@{body.revision} under way")
         if job["waiting"]:
             raise HTTPException(409, "a fit or survey is waiting on it: cancel that instead")
+        job["stop_as"] = as_
         job["task"].cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await job["task"]
@@ -1797,18 +1809,40 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                 raise RuntimeError(
                     f"not enough disk: {(size['bytes'] - there) / 2**30:.1f} GiB to fetch, "
                     f"{free / 2**30:.1f} GiB free on the cache's disk")
-            start = _tree_bytes(blobs)
+            # What a download writes: the repo's own blobs, and -- huggingface_hub 2.x --
+            # the shared store its blobs link into, where the bytes of a Xet file land
+            # while the repo's blob is only a link, uncounted (`_tree_bytes`). And Xet's
+            # transfer cache, which says it is working while nothing lands yet.
+            shared = hub_cache() / "blobs"
+            xet = _xet_cache()
+            start = _tree_bytes(blobs) + _tree_bytes(shared)
+            busy_at, busy = time.monotonic(), _tree_bytes(xet) if xet else 0
+            samples: collections.deque = collections.deque()
             fetching = asyncio.ensure_future(templates.run(
                 {"op": "snapshot", **request}, DEFAULT_LAUNCHER, timeout=24 * 3600.0))
             job["fetching"] = fetching
             while not fetching.done():
-                await asyncio.wait({fetching}, timeout=1.0)
-                # The blobs this download writes, as they grow -- of the whole revision,
-                # some of whose files may have been there already. Never backwards: a file
-                # renamed from .incomplete between listing and measuring is missed by
-                # that sample (seen on a real download).
-                job["bytes"] = max(job["bytes"],
-                                   min(_tree_bytes(blobs) - start, job["total"]))
+                await asyncio.wait({fetching}, timeout=DOWNLOAD_SAMPLE_S)
+                now = time.monotonic()
+                # Of the whole revision, some of whose files may have been there already.
+                # Never backwards: a file renamed from .incomplete between listing and
+                # measuring is missed by that sample (seen on a real download).
+                got = min(_tree_bytes(blobs) + _tree_bytes(shared) - start, job["total"])
+                if got > job["bytes"]:
+                    job["bytes"], busy_at = got, now
+                elif xet and (moved := _tree_bytes(xet)) != busy:
+                    busy, busy_at = moved, now           # fetching, not yet landed
+                # A rate over a window, not a sample: Xet lands bytes in bursts, and one
+                # sample's rate swings from nothing to everything.
+                samples.append((now, job["bytes"]))
+                while samples and now - samples[0][0] > DOWNLOAD_RATE_WINDOW_S:
+                    samples.popleft()
+                span = now - samples[0][0]
+                job["rate"] = ((job["bytes"] - samples[0][1]) / span
+                               if span >= DOWNLOAD_RATE_WINDOW_S / 3 else None)
+                job["eta_s"] = (round((job["total"] - job["bytes"]) / job["rate"])
+                                if job["rate"] else None)
+                job["stalled_s"] = round(now - busy_at)
                 bus.publish("download.progress", **_download_out(job))
             await fetching
             job.update(state="done", bytes=job["total"])
@@ -1819,7 +1853,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                 job["fetching"].cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await job["fetching"]
-            job.update(state="cancelled")
+            job.update(state=job.get("stop_as", "cancelled"), rate=None, eta_s=None)
             raise
         except Exception as exc:
             job.update(state="failed", error=str(exc))
@@ -2199,7 +2233,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         if job is not None and job["state"] == "running":
             return job
         job = {"key": key, "repo": repo, "revision": revision, "state": "running",
-               "bytes": 0, "total": None, "error": None, "waiting": 0}
+               "bytes": 0, "total": None, "error": None, "waiting": 0,
+               "rate": None, "eta_s": None, "stalled_s": 0.0}
         app.state.downloads[key] = job
         job["task"] = asyncio.create_task(_download(job), name=f"download {key}")
         return job
@@ -3072,8 +3107,22 @@ def host_memory() -> dict | None:
 
 
 def _download_out(job: dict) -> dict:
-    return {k: job[k] for k in ("key", "repo", "revision", "state", "bytes", "total", "error",
-                                "waiting")}
+    return {k: job.get(k) for k in ("key", "repo", "revision", "state", "bytes", "total",
+                                    "error", "waiting", "rate", "eta_s", "stalled_s")}
+
+
+#: How often a download's progress is sampled, and the window its rate is taken over.
+DOWNLOAD_SAMPLE_S = 1.0
+DOWNLOAD_RATE_WINDOW_S = 30.0
+
+
+def _xet_cache() -> Path | None:
+    """Where Xet keeps what it is fetching, before files land in the hub cache."""
+    if where := os.environ.get("HF_XET_CACHE"):
+        return Path(where)
+    home = os.environ.get("HF_HOME")
+    path = (Path(home) if home else Path.home() / ".cache" / "huggingface") / "xet"
+    return path if path.exists() else None
 
 
 #: Kept free beyond what a download needs: the disk is the system's as well as the cache's.
