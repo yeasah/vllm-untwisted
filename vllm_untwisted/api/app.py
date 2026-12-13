@@ -36,8 +36,8 @@ from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from vllm_untwisted.api import access
 from vllm_untwisted.api.events import CLOSED, EventBus
 from vllm_untwisted import (adapters, choose, decode_cost, devices, engine_env, evals, facts, fit,
-                            hub_index, placement, practical, regress, render, selection, storage,
-                            templates)
+                            hub_index, placement, practical, probe, regress, render, selection,
+                            storage, templates)
 from vllm_untwisted.store import Intent, ids
 from vllm_untwisted.store.db import ModeLink
 from vllm_untwisted.adapters import hub_cache, snapshot
@@ -2382,6 +2382,10 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         return {"repo": repo, "revision": revision, "text": got["text"],
                 "meta": got.get("meta") or {}}
 
+    def _embedding_ok() -> bool:
+        """Whether this vLLM serves LoRA on the embedding and the head (`probe.LORA_EMBEDDING`)."""
+        return app.state.manager.software.get(probe.LORA_EMBEDDING) == "yes"
+
     async def _lora_serving(base) -> tuple[dict | None, bool, bool]:
         """What LoRA costs on a base model, per adapter slot per unit of rank, estimated from
         its config (`adapters.buffer_elements`); whether it is an MoE; and whether the
@@ -2421,22 +2425,35 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                 found = await adapters.config(entry.doc, DEFAULT_LAUNCHER)
             except adapters.AdapterError as exc:
                 return {**out, "error": str(exc)}
-            rank = found.get("r")
             targets = found.get("target_modules")
-            return {**out, "rank": rank if isinstance(rank, int) else None,
+            # The largest rank, `rank_pattern` included: `r` is its base rank alone.
+            return {**out, "rank": adapters.max_rank(found),
                     "targets": targets if isinstance(targets, (list, str)) else None,
-                    "routed_experts": adapters.routed_experts(found)}
+                    "routed_experts": adapters.routed_experts(found),
+                    "embed": adapters.adapts_embedding(found),
+                    "head": any("lm_head" in str(t) for t in adapters._targets(found)),
+                    "whole": adapters.saves_whole(found)}
 
         found = await asyncio.gather(*(one(e) for e in loras))
         elements, moe, experts_declined = await _lora_serving(base)
+        embedding_ok = _embedding_ok()
         for lora in found:
             lora["refused"] = ({"exl3": adapters.EXL3_ROUTED_REFUSED}
                                if moe and experts_declined and lora.get("routed_experts") else {})
+            if lora.get("whole"):
+                lora["refused"]["all"] = adapters.WHOLE_REFUSED.format(", ".join(lora["whole"]))
+            elif lora.get("embed") and not embedding_ok:
+                lora["refused"]["all"] = adapters.EMBEDDING_REFUSED
+            if lora.get("head") and embedding_ok:
+                lora["note"] = adapters.HEAD_NOTE
         return {"loras": list(found), "ranks": list(adapters.RANKS),
                 "refused": {"exl3": adapters.EXL3_MOE_REFUSED}
                 if moe and not experts_declined else {},
                 # Buffers a family's LoRA never allocates, left out of its cost.
                 "declined": {"exl3": ["experts"]} if moe and experts_declined else {},
+                # vLLM 0.35 allocates the embedding's and the head's buffers only for an
+                # adapter of them (`enable_lora_embedding_modules`); before, always.
+                "embedding_on_demand": embedding_ok,
                 "bytes_per_rank": None if elements is None
                 else {k: v * adapters.BUFFER_BYTES for k, v in elements.items()}}
 
@@ -2461,9 +2478,10 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
             a = e.get("a") or {}
             chosen = store.hub_mode(base.id, repo)
             refused = {}
-            if a.get("embed"):
-                refused["all"] = ("it adapts the embeddings or the head, which cannot be "
-                                  "served as a LoRA here")
+            if a.get("whole"):
+                refused["all"] = adapters.WHOLE_REFUSED.format("modules")
+            elif a.get("embed") and not _embedding_ok():
+                refused["all"] = adapters.EMBEDDING_REFUSED
             if moe and not experts_declined:
                 refused["exl3"] = adapters.EXL3_MOE_REFUSED
             elif moe and a.get("routed_experts"):
@@ -2508,7 +2526,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
             try:
                 repo = hub_index.repo_of(ref)
                 out.append(ref if repo is None else await hub_index.choose(
-                    store, app.state.hub_index, store.settings(), DEFAULT_LAUNCHER, base, repo))
+                    store, app.state.hub_index, store.settings(), DEFAULT_LAUNCHER, base, repo,
+                    embedding_ok=_embedding_ok()))
             except hub_index.HubIndexError as exc:
                 raise HTTPException(422, str(exc)) from exc
         return out

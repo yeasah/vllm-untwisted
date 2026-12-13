@@ -31,7 +31,7 @@ import httpx
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 
-from vllm_untwisted import adapters, placement, templates
+from vllm_untwisted import adapters, placement, probe, templates
 from vllm_untwisted import fingerprint as fp
 from vllm_untwisted.engine import EngineConfig, EngineState, Supervisor, orphans
 from vllm_untwisted.engine.session import Recorded
@@ -933,11 +933,22 @@ class Manager:
             located = []
             for l in loras:
                 local = adapters.cached(l.doc)
+                found = adapters.cached_config(l.doc) or {}
                 located.append(adapters.Located(
                     str(local) if local else f"(not downloaded: {l.doc.get('repo')})",
-                    adapters.cached_rank(l.doc) or 1))
+                    adapters.cached_rank(l.doc) or 1, adapters.adapts_embedding(found),
+                    tuple(adapters.saves_whole(found))))
         else:
             located = [await adapters.locate(l.doc, config.launcher) for l in loras]
+        for where in located:
+            # Carried whole, a module is not a LoRA: vLLM would not serve it as one.
+            if where.whole:
+                raise adapters.AdapterError(
+                    adapters.WHOLE_REFUSED.format(", ".join(where.whole)))
+        # An adapter of the embedding or the head: vLLM 0.35 serves it with this on, and
+        # skips those weights with a warning without it (docs/features/lora.md).
+        embedding = (any(where.embed for where in located)
+                     and self.software.get(probe.LORA_EMBEDDING) == "yes")
         # `max_loras` is how many adapters one batch may mix -- a concurrency floor of the
         # intent's, whose buffers scale with it times the rank. Every adapter is served
         # either way; with one, a batch runs one at a time. Raised to the intent's, never
@@ -956,6 +967,7 @@ class Manager:
             # already reserves.
             "max_lora_rank": adapters.slot_rank(
                 [where.rank for where in located] + [int(config.option("max_lora_rank") or 1)]),
+            **({"enable_lora_embedding_modules": True} if embedding else {}),
         }
 
     def _name_in(self, slot_id: str) -> str:

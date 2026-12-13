@@ -40,6 +40,57 @@ class Located:
     #: What vLLM is given: a local directory, or a repo id it will download.
     path: str
     rank: int
+    #: Whether it adapts the input embedding or the head (`adapts_embedding`).
+    embed: bool = False
+    #: Modules it carries whole, not as a delta (`saves_whole`).
+    whole: tuple[str, ...] = ()
+
+
+#: What PEFT names the input embedding and the head.
+_EMBEDDINGS = re.compile(r"lm_head|embed_tokens", re.I)
+
+
+def max_rank(config: dict) -> int | None:
+    """An adapter's largest rank: `r` is its base rank, and `rank_pattern` may raise it
+    for some modules -- ZelligeAI/Tessera-27B-B-CJK-LoRA says r 32 and one module at 96
+    (2026-12-12). What `max_lora_rank` has to hold. None where it states none."""
+    base = config.get("r")
+    ranks = [base] if isinstance(base, int) else []
+    pattern = config.get("rank_pattern") or {}
+    if isinstance(pattern, dict):
+        ranks += [v for v in pattern.values() if isinstance(v, int)]
+    return max(ranks) if ranks else None
+
+
+def _targets(config: dict) -> list[str]:
+    targets = config.get("target_modules") or []
+    targets = [targets] if isinstance(targets, str) else list(targets)
+    return targets + list(config.get("target_parameters") or [])
+
+
+def adapts_embedding(config: dict) -> bool:
+    """Whether an adapter's deltas include the input embedding or the head: served by vLLM
+    0.35 with `enable_lora_embedding_modules` (`probe.LORA_EMBEDDING`), skipped without it."""
+    return any(_EMBEDDINGS.search(str(t)) for t in _targets(config))
+
+
+def saves_whole(config: dict) -> list[str]:
+    """Modules an adapter carries whole (`modules_to_save`) rather than as a low-rank delta
+    -- an embedding saved entire, say. vLLM serves none of these as a LoRA (but a
+    classifier's, for sequence classification, which nothing here serves)."""
+    saved = config.get("modules_to_save") or []
+    return [saved] if isinstance(saved, str) else [str(m) for m in saved]
+
+
+#: Why an adapter carrying modules whole cannot be served.
+WHOLE_REFUSED = ("it carries {} whole (modules_to_save), not as a low-rank delta: vLLM serves "
+                 "no such module as a LoRA")
+#: Why an adapter of the embedding or the head cannot be served, on software before it.
+EMBEDDING_REFUSED = ("it adapts the embeddings or the head, which this vLLM cannot serve as a "
+                     "LoRA: 0.35 can, with enable_lora_embedding_modules")
+#: What serving one costs besides VRAM, where it adapts the head.
+HEAD_NOTE = ("adapting the head turns off prompt logprobs for its engine -- requests that ask "
+             "for them are refused, base-model ones too")
 
 
 def hub_cache() -> Path:
@@ -130,7 +181,7 @@ def cached_config(entry: dict, cache: Path | None = None) -> dict | None:
 def cached_rank(entry: dict, cache: Path | None = None) -> int | None:
     """The adapter's rank, if its config is in the cache; None if it is not yet. For
     judging a fit before anything starts -- `locate` is what a start uses."""
-    rank = (cached_config(entry, cache) or {}).get("r")
+    rank = max_rank(cached_config(entry, cache) or {})
     return rank if isinstance(rank, int) else None
 
 
@@ -161,11 +212,12 @@ async def locate(entry: dict, launcher: Sequence[str]) -> Located:
         except HubError as exc:
             raise AdapterError(str(exc)) from None
         local = Path(fetched["path"])
-    rank = json.loads((local / "adapter_config.json").read_text()).get("r")
+    found = json.loads((local / "adapter_config.json").read_text())
+    rank = max_rank(found)
     if not isinstance(rank, int):
         name = entry["repo"] + (f"/{entry['path']}" if entry.get("path") else "")
         raise AdapterError(f"{name}'s adapter_config.json states no rank")
-    return Located(str(local), rank)
+    return Located(str(local), rank, adapts_embedding(found), tuple(saves_whole(found)))
 
 
 def slot_rank(ranks: list[int]) -> int:

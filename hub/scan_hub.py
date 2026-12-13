@@ -172,12 +172,22 @@ _ROUTED = re.compile(r"(?<!shared_)(?<!shared\.)experts", re.I)
 _EMBEDDINGS = re.compile(r"lm_head|embed_tokens", re.I)
 
 def parse_adapter_config(config, adapter):
-    adapter["max_rank"] = config.get("r")
+    # `r` is the base rank; `rank_pattern` may raise it for some modules (ZelligeAI/
+    # Tessera-27B-B-CJK-LoRA: r 32, one module at 96). The largest is what a server sizes.
+    ranks = [config.get("r")] if isinstance(config.get("r"), int) else []
+    pattern = config.get("rank_pattern") or {}
+    if isinstance(pattern, dict):
+        ranks += [v for v in pattern.values() if isinstance(v, int)]
+    adapter["max_rank"] = max(ranks) if ranks else None
     targets = config.get("target_modules") or []
     targets = [targets] if isinstance(targets, str) else list(targets)
     targets += list(config.get("target_parameters") or [])
     adapter["routed_experts"] = any(_ROUTED.search(str(t)) for t in targets)
     adapter["embed"] = any(_EMBEDDINGS.search(str(t)) for t in targets)
+    # Modules carried whole, not as deltas (an embedding saved entire): no server takes
+    # them as a LoRA, whatever adapts the embedding as one.
+    saved = config.get("modules_to_save") or []
+    adapter["whole"] = bool([saved] if isinstance(saved, str) else list(saved))
 
 def template_texts(path):
     """The chat templates a file holds: a .jinja is one, a tokenizer_config.json or
@@ -367,7 +377,8 @@ def day(iso):
     return int(datetime.datetime.fromisoformat(iso).timestamp() // 86400)
 
 #: What the index carries of the best adapter; the rest is in the repo's own file.
-INDEX_ADAPTER = ("path", "max_rank", "routed_experts", "embed", "chat_template", "chat_template_base")
+INDEX_ADAPTER = ("path", "max_rank", "routed_experts", "embed", "whole", "chat_template",
+                 "chat_template_base")
 
 def index_adapter(adapter):
     """The best adapter as the index has it. A template that copies the base model's is

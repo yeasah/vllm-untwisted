@@ -2355,3 +2355,26 @@ async def test_with_no_band_a_start_a_hair_over_is_passed_over_whatever_it_costs
     six = [a for a in first.values() if a["quant"] == "EXL3@6.0bpw"]
     assert six and all(a["outcome"] != fit.FITS for a in six)
     assert store.get("Coder @ card0").config.option("revision") == "4.0bpw"
+
+
+async def test_an_adapter_of_the_head_is_offered_where_vllm_can_serve_it(indexed):
+    """vLLM 0.35 serves LoRA on the embedding and the head: offered there, refused before."""
+    from vllm_untwisted import probe
+    c, store, app = indexed
+    app.state.manager.software = {probe.LORA_EMBEDDING: "yes"}
+    r = (await c.get("/api/hub-loras", params={"model": "Org/M"})).json()
+    head = next(l for l in r["loras"] if l["repo"] == "org/M-Head")
+    assert "all" not in head["refused"] and head["embed"] is True
+
+
+def test_the_scanner_reads_an_adapter_s_largest_rank_and_what_it_carries_whole():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "scan_hub", Path(__file__).parent.parent / "hub" / "scan_hub.py")
+    scan = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(scan)
+    adapter = {}
+    scan.parse_adapter_config({"r": 32, "rank_pattern": {"down_proj": 96},
+                               "target_modules": ["q_proj"], "modules_to_save": ["embed_tokens"]},
+                              adapter)
+    assert (adapter["max_rank"], adapter["embed"], adapter["whole"]) == (96, False, True)

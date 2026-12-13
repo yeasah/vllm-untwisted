@@ -125,16 +125,20 @@ class HubIndex:
         return Path(got["path"]), got.get("stale")
 
 
-def entries(store, base_id: str, base: str, repo: str, record: dict) -> tuple[str, dict, dict | None]:
+def entries(store, base_id: str, base: str, repo: str, record: dict,
+            embedding_ok: bool = False) -> tuple[str, dict, dict | None]:
     """What choosing `repo` makes: a mode name free in the base model's catalogue, the LoRA
     and the template, from the repo's own record."""
     adapters = record.get("adapters") or []
     if not adapters:
         raise HubIndexError(f"{repo} holds no adapter the scanner could read")
     best = adapters[0]
-    if best.get("embed"):
+    if best.get("whole"):
+        raise HubIndexError(f"{repo}'s adapter carries modules whole (modules_to_save), "
+                            f"which vLLM serves no LoRA of")
+    if best.get("embed") and not embedding_ok:
         raise HubIndexError(f"{repo}'s adapter adapts the embeddings or the head, which "
-                            f"cannot be served as a LoRA here")
+                            f"cannot be served as a LoRA here: vLLM 0.35 can")
     revision = record.get("sha")
     lora = {"type": "hf_repo", "repo": repo, "revision": revision, "standalone": False}
     directory = posixpath.dirname(best["path"])
@@ -156,12 +160,12 @@ def entries(store, base_id: str, base: str, repo: str, record: dict) -> tuple[st
 
 
 async def choose(store, index: HubIndex, settings: dict, launcher: Sequence[str], base,
-                 repo: str) -> str:
+                 repo: str, embedding_ok: bool = False) -> str:
     """The mode for a LoRA chosen from the index: the one made when it was chosen before,
     else made now. Returns its id."""
     found = store.hub_mode(base.id, repo)
     if found is not None:
         return found.id
     record = await index.record(settings, launcher, base.name, repo)
-    name, lora, template = entries(store, base.id, base.name, repo, record)
+    name, lora, template = entries(store, base.id, base.name, repo, record, embedding_ok)
     return store.add_hub(base.id, name, lora, template)

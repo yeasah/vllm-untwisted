@@ -111,7 +111,14 @@ CAPABILITIES = {
     # 2026-12-09, the fork's v0.35 (6089ff6): gpu_memory_utilization below 1.0 is a hard cap
     # on what the process holds -- its CUDA context included, startup capped too.
     "capability.hard_budget": ("vllm", "platforms/interface.py", "def process_device_memory"),
+    # vLLM 0.35: LoRA on the input embedding and the head, off by default -- an adapter's
+    # weights for them skipped with a warning -- and on with this (docs/features/lora.md).
+    "capability.lora_embedding": ("vllm", "engine/arg_utils.py",
+                                  "enable_lora_embedding_modules: bool"),
 }
+
+#: The capability that lets an adapter of the embedding or the head be served.
+LORA_EMBEDDING = "capability.lora_embedding"
 
 #: The capability that makes a share's budget all an engine holds (`Manager.hard_budget`).
 HARD_BUDGET = "capability.hard_budget"

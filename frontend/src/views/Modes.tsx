@@ -14,11 +14,14 @@ import { useMemo, useState } from "react";
 import { HUB, type CatalogueEntry, type HubLora, type HubLoras, type Loras } from "../api/client";
 import { ModelCard } from "../components/ModelCard";
 
-export function loraBytes(loras: Loras, rank: number, batch: number, family = ""): number | null {
+export function loraBytes(loras: Loras, rank: number, batch: number, family = "",
+                          embed = false): number | null {
   const per = loras.bytes_per_rank;
   if (!per) return null;
-  // Buffers a family's LoRA never allocates (EXL3's routed experts) cost nothing.
-  const declined = loras.declined?.[family] ?? [];
+  // Buffers a family's LoRA never allocates (EXL3's routed experts) cost nothing -- nor,
+  // on vLLM 0.35, the embedding's and the head's, unless an adapter adapts them.
+  const declined = [...(loras.declined?.[family] ?? []),
+                    ...(loras.embedding_on_demand && !embed ? ["embedding_head"] : [])];
   const total = Object.entries(per).filter(([k]) => !declined.includes(k)).reduce((a, [, v]) => a + v, 0);
   return batch * bucket(loras.ranks, rank) * total;
 }
@@ -70,8 +73,9 @@ export function Modes({ modes, entries, loras, hub, chosen, onChange, family, mo
   const lora = (m: CatalogueEntry) => (m.lora ? byId.get(String(m.lora)) : undefined);
   /** Why a mode cannot be served here, if it cannot. */
   const refused = (m: CatalogueEntry): string | null => {
-    if (!m.lora || !moe || !loras) return null;
-    return loras.refused[family] ?? lora(m)?.refused?.[family] ?? null;
+    if (!m.lora || !loras) return null;
+    const own = lora(m)?.refused;
+    return own?.all ?? (moe ? loras.refused[family] ?? own?.[family] ?? null : null);
   };
   const hubWhy = (l: HubLora) => l.refused.all ?? l.refused[family] ?? null;
   const isChosen = (l: HubLora) => chosen.includes(HUB + l.repo) || (!!l.mode && chosen.includes(l.mode));
@@ -85,7 +89,12 @@ export function Modes({ modes, entries, loras, hub, chosen, onChange, family, mo
     return browsed.find((l) => hubRef(l) === id || HUB + l.repo === id)?.rank;
   }).filter((r): r is number => r != null);
   const top = ranks.length ? Math.max(...ranks) : null;
-  const cost = top != null && loras ? loraBytes(loras, top, batch, family) : null;
+  const embed = chosen.some((id) => {
+    const m = modes.find((x) => x.id === id);
+    if (m?.lora) return !!lora(m)?.embed;
+    return !!browsed.find((l) => hubRef(l) === id || HUB + l.repo === id)?.embed;
+  });
+  const cost = top != null && loras ? loraBytes(loras, top, batch, family, embed) : null;
   const focusHub = focus?.startsWith(HUB) ? browsed.find((l) => HUB + l.repo === focus) : undefined;
   // On the hub's tab, only what was looked at there: not a mode left from the other.
   const onHub = !!hub && (source ?? (listed.length || !hub ? "modes" : "hub")) === "hub";
@@ -138,6 +147,7 @@ export function Modes({ modes, entries, loras, hub, chosen, onChange, family, mo
                   <span className="badges">
                     {parts(m).map((p) => <i key={p}>{p}</i>)}
                     {lora(m) && !lora(m)!.downloaded && <i>not downloaded</i>}
+                    {lora(m)?.note && <i title={lora(m)!.note}>no prompt logprobs</i>}
                     {why && <i className="refused">cannot serve here</i>}
                   </span>
                 </div>

@@ -365,3 +365,35 @@ def test_an_adapter_of_the_routed_experts_is_told_from_one_of_the_shared_expert(
     # PEFT reaches transformers 5's fused 3D experts as parameters.
     assert adapters.routed_experts({"target_modules": ["q_proj"],
                                     "target_parameters": ["mlp.experts.gate_up_proj"]})
+
+
+def test_an_adapter_s_largest_rank_counts_its_rank_pattern():
+    """ZelligeAI/Tessera-27B-B-CJK-LoRA: r 32, and one module at 96 in rank_pattern."""
+    from vllm_untwisted import adapters
+    assert adapters.max_rank({"r": 32, "rank_pattern": {"model.layers.3.mlp.down_proj": 96}}) == 96
+    assert adapters.max_rank({"r": 16}) == 16 and adapters.max_rank({}) is None
+    assert adapters.adapts_embedding({"target_modules": ["q_proj", "lm_head"]})
+    assert not adapters.adapts_embedding({"target_modules": "all-linear"})
+    assert adapters.saves_whole({"modules_to_save": ["embed_tokens"]}) == ["embed_tokens"]
+
+
+async def test_an_adapter_of_the_head_is_served_where_vllm_can_and_one_carried_whole_never(
+        manager, store, cache):
+    """vLLM 0.35 serves LoRA on the embedding and the head with enable_lora_embedding_modules
+    -- and skips those weights, with a warning, without it. A module carried whole
+    (modules_to_save) is no LoRA at all."""
+    from vllm_untwisted import adapters, probe
+    intent = store.get_intent("Alpha")
+    config = store.get(intent.configuration_id).config
+    fast = cache / "models--org--fast-lora/snapshots/abc123/adapter_config.json"
+    fast.write_text(json.dumps({"r": 8, "target_modules": ["q_proj", "lm_head"],
+                                "rank_pattern": {"lm_head": 64}}))
+    got = await manager._adapters(intent, "e1", config)
+    assert got["max_lora_rank"] == 64                       # the pattern's, not r
+    assert "enable_lora_embedding_modules" not in got       # this vLLM cannot
+    manager.software = {probe.LORA_EMBEDDING: "yes"}
+    got = await manager._adapters(intent, "e1", config)
+    assert got["enable_lora_embedding_modules"] is True
+    fast.write_text(json.dumps({"r": 8, "modules_to_save": ["embed_tokens"]}))
+    with pytest.raises(adapters.AdapterError, match="whole"):
+        await manager._adapters(intent, "e1", config)

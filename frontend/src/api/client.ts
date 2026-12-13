@@ -183,7 +183,11 @@ export interface CatalogueEntry {
 export interface Loras {
   loras: { id: string; name: string; repo: string; rank: number | null; downloaded: boolean;
            error: string | null; routed_experts?: boolean;
-           /** Why this adapter cannot be served, by quant family. */
+           /** Whether it adapts the embedding or the head; what it carries whole. */
+           embed?: boolean; head?: boolean; whole?: string[];
+           /** What serving it costs besides VRAM: adapting the head ends prompt logprobs. */
+           note?: string;
+           /** Why this adapter cannot be served, by quant family -- "all" for every one. */
            refused?: Record<string, string> }[];
   ranks: number[];
   bytes_per_rank: Record<string, number> | null;
@@ -191,6 +195,8 @@ export interface Loras {
   refused: Record<string, string>;
   /** Buffers a family's LoRA never allocates. */
   declined?: Record<string, string[]>;
+  /** vLLM 0.35: the embedding's and head's buffers only for an adapter of them. */
+  embedding_on_demand?: boolean;
 }
 
 /** What a model card's front matter says that the hub shows on it as tags, each a list. */

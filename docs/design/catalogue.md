@@ -129,8 +129,10 @@ read, for rank and targets. Each repo gets a file of its own, `<base>/<org>--<re
 - **one adapter**, its best: the shortest path, of at most ten inspected. A repo with many
   adapters is almost always carrying old epochs, uninteresting to anyone, so the path is
   not a choice among peers; it is where the one adapter of interest is, which is not
-  always the root. Its rank, whether it adapts routed experts or the embeddings and head,
-  and its chat template if it has one.
+  always the root. Its largest rank -- `r` is the base rank, and `rank_pattern` may raise
+  it for some modules (r 32, one module at 96, in ZelligeAI/Tessera-27B-B-CJK-LoRA) --
+  whether it adapts routed experts or the embeddings and head, whether it carries modules
+  whole (`modules_to_save`), and its chat template if it has one.
 
 **A template is recorded as the base model's when it is one.** Most adapters that ship a
 `chat_template.jinja` are carrying a copy of the base model's, written by the tokenizer
@@ -153,7 +155,12 @@ it matched stays in the repo's own file.
 which is not reliable -- dense models list expert modules, and an MoE adapter could adapt
 experts without listing them -- and what each means for serving is a property of the
 engine (the EXL3 MoE restriction is the plugin's, and may change), so the index states
-what the config says and the appliance judges.
+what the config says and the appliance judges. So with the embeddings and head: vLLM 0.35
+serves an adapter of them with `enable_lora_embedding_modules` (`probe.LORA_EMBEDDING`),
+rendered when one is chosen -- and it turns off prompt logprobs for its engine where it
+adapts the head -- while before 0.35, and without the option, vLLM skips those weights with a
+warning. A module carried whole is a different thing: not a delta, and no vLLM serves it as
+a LoRA, so those are refused wherever they are.
 
 ### The catalogue's LoRAs and the index's are separate
 
