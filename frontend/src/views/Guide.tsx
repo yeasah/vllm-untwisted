@@ -36,6 +36,8 @@ interface Draft {
   degraded?: number;
   /** The VRAM a slot must offer in all for the intent to be fitted to it, GiB; 0 any. */
   minSlotGib?: number;
+  /** The band a fit holds steady within, as a share of decode (`steady_slowdown`). */
+  steadySlowdown?: number;
   model: string;
   quant: string;
   revision: string;
@@ -106,6 +108,7 @@ export function draftOf(intent: {
     modes: (intent.modes ?? []).map((m) => m.id),
     degraded: (req as { degraded?: number }).degraded ?? 0,
     minSlotGib: (req as { min_slot_gib?: number }).min_slot_gib ?? 0,
+    steadySlowdown: (req as { steady_slowdown?: number }).steady_slowdown ?? 0.02,
     // On the last pane, where saving is: an edit seldom starts from the model.
     pane: "explore",
   };
@@ -399,6 +402,7 @@ export function Guide({ edit = false }: { edit?: boolean }) {
                                                    : { gib: 0, families: [] },
       degraded: draft.degraded ?? 0,
       min_slot_gib: draft.minSlotGib ?? 0,
+      steady_slowdown: draft.steadySlowdown ?? 0.02,
     };
   };
   // What the survey measured: the quant choice, and the modes -- whose adapters take VRAM.
@@ -931,6 +935,18 @@ export function Guide({ edit = false }: { edit?: boolean }) {
             <span className="hint">
               0: any shrink makes its fit stale, to refit. Within this, the fit still runs -- an offloaded MoE
               with fewer experts resident, anything else at the context that still fits -- and says so.
+            </span>
+          </label>
+          <label>Hold steady within (points of slowdown)
+            <input type="number" min={0} max={25} step={0.5} value={Math.round((draft.steadySlowdown ?? 0.02) * 1000) / 10}
+                   onChange={(e) => {
+                     const v = Number(e.target.value);
+                     if (Number.isFinite(v) && v >= 0 && v <= 25) update({ steadySlowdown: v / 100 });
+                   }} />
+            <span className="hint">
+              How near the slowdown allowed a fit holds what it has: a start over by at most this is kept rather
+              than download another quant or leave the last fit's choice, and a prediction must be this far under
+              to move a refit. 0 does exactly what the bounds say; more spares downloads and storage for a little speed.
             </span>
           </label>
           <label>Only slots offering at least (GiB)

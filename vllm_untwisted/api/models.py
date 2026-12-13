@@ -237,6 +237,8 @@ class RequirementsIn(BaseModel):
     degraded: float = 0.0
     #: The VRAM a slot must offer in all for the intent to be fitted or run there; 0 any.
     min_slot_gib: float = 0.0
+    #: The band a fit holds steady within, of the slowdown allowed (`requirements.py`).
+    steady_slowdown: float = 0.02
 
 
 class IntentIn(BaseModel):

@@ -99,6 +99,13 @@ class Requirements:
     #: fit made there set aside, its weights no longer kept as its evidence -- Laguna on
     #: half, where nothing fits, could be refit-stable without keeping 2.0bpw (2026-12-11).
     min_slot_gib: float = 0.0
+    #: How near the slowdown allowed a decode may be and the fit hold steady, in its share:
+    #: a start over by at most this is let pass where passing it over means a download or
+    #: leaving the last fit's choice, and a prediction under by less than this does not move
+    #: a refit off that choice (`fit.lenient`, `fit.steady`). Stated, not done quietly: 0
+    #: does what the bounds say, a larger band spares downloads at the cost of a little
+    #: speed (the user, 2026-12-12).
+    steady_slowdown: float = 0.02  # STEADY_SLOWDOWN
 
     def to_doc(self) -> dict:
         """As stored and as the API states it: bounds, exclusions, priorities."""
@@ -115,6 +122,7 @@ class Requirements:
             "select": self.select,
             "degraded": self.degraded,
             "min_slot_gib": self.min_slot_gib,
+            "steady_slowdown": self.steady_slowdown,
         }
 
     @classmethod
@@ -141,7 +149,9 @@ class Requirements:
             vision=features.get("vision", False), max_pixels=features.get("max_pixels"),
             offload_gib=offload.get("gib", 0.0), offload=tuple(offload.get("families", ())),
             select=doc.get("select"), degraded=float(doc.get("degraded") or 0.0),
-            min_slot_gib=float(doc.get("min_slot_gib") or 0.0))
+            min_slot_gib=float(doc.get("min_slot_gib") or 0.0),
+            steady_slowdown=float(doc["steady_slowdown"]) if doc.get("steady_slowdown")
+            is not None else STEADY_SLOWDOWN)
 
     def allows(self, what: str, value: str) -> bool:
         return value not in self.exclude.get(what, ())
@@ -155,8 +165,12 @@ class Requirements:
         doc.pop("select")   # judged against the scores a fit kept (`fit.assess`)
         doc.pop("degraded")  # how a fit is judged, not what it measures
         doc.pop("min_slot_gib")  # where it is fitted, not what a fit measures
+        doc.pop("steady_slowdown")  # how a choice is held, not what is measured
         return doc
 
+
+#: The band a fit holds steady within, unless the intent says (`steady_slowdown`).
+STEADY_SLOWDOWN = 0.02
 
 #: The most a slot may shrink and its fit still run, degraded: past half, it is another
 #: slot, and what was measured on it says little.
@@ -179,6 +193,9 @@ def check(req: Requirements, store, model_id: str | None) -> Requirements:
     if not 0 <= req.degraded <= MAX_DEGRADED:
         raise ValueError(f"a degraded band is a share of the budget from 0 to "
                          f"{MAX_DEGRADED:g}, not {req.degraded:g}")
+    if not 0 <= req.steady_slowdown <= 0.25:
+        raise ValueError(f"the band held steady is a share of decode from 0 to 0.25, not "
+                         f"{req.steady_slowdown:g}")
     if req.min_slot_gib < 0:
         raise ValueError(f"a slot's minimum is GiB, 0 or more, not {req.min_slot_gib:g}")
     if req.select is not None:

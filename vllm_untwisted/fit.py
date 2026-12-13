@@ -102,10 +102,10 @@ UNTRIMMED = "untrimmed"
 UNCHOSEN = "unchosen"
 #: Held its KV, but decodes slower than the intent allows.
 SLOW = "slow"
-#: How far over the slowdown allowed a measured start may be and still be let pass -- when
-#: refusing it would mean a download, or it is what the slot's last fit kept. A decode
-#: timed again lands a point or so either side: Qwen4 on half measured 40.1% against 40%,
-#: and a refit may as well land on 39.9% and keep the other quant (2026-12-11).
+#: The band's default (`Requirements.steady_slowdown`): a decode timed again lands a point
+#: or so either side -- Qwen4 on half measured 40.1% against 40%, and a refit may as well
+#: land on 39.9% and keep the other quant (2026-12-11). The bar a refit downloads nothing
+#: is judged at this default.
 SLOWDOWN_SLACK = 0.02
 #: Starts a fit spends confirming predicted points, beyond its base.
 CONFIRMS = 2
@@ -703,7 +703,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         """Why a start over the slowdown allowed by less than `SLOWDOWN_SLACK` is let
         pass: it is what the last fit kept, or what the priorities choose instead would
         have to be downloaded. None if neither, or if it is over by more."""
-        if not 0 < slowdown - req.max_slowdown <= SLOWDOWN_SLACK:
+        if not 0 < slowdown - req.max_slowdown <= req.steady_slowdown:
             return None
         if anchor_was is not None and (anchor_was["quant"], anchor_was["kv_cache_dtype"]) == \
                 (attempt.quant, attempt.kv_cache_dtype):
@@ -717,7 +717,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         """What a slow start's detail says of the bound: over it, or let pass."""
         if attempt.lenient:
             return (f" -- over the {req.max_slowdown:.0%} allowed by under "
-                    f"{SLOWDOWN_SLACK * 100:.0f} points, let pass: {attempt.lenient}")
+                    f"{req.steady_slowdown * 100:g} points, let pass: {attempt.lenient}")
         return f" -- over the {req.max_slowdown:.0%} allowed" if attempt.outcome == SLOW else ""
 
     def within(attempt: Attempt, est: D.Estimate | None,
@@ -1035,7 +1035,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         if not survey and grid.experts is None:
             points, offloaded = await offloading_base(points)
         points = recall(points)
-        top = C.best(steady(points, anchor_was, req.max_slowdown), req.prefer)
+        top = C.best(steady(points, anchor_was, req.max_slowdown, req.steady_slowdown), req.prefer)
         if top is not None and not top.measured:
             attempt.detail += (f"; the priorities choose "
                                + (f"{top.quant} with " if top.quant else "")
@@ -1101,7 +1101,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                 if blocked is not None:
                     break       # nothing more starts while the cards are held
                 points = recall(points)
-                top = C.best(steady(points, anchor_was, req.max_slowdown), req.prefer)
+                top = C.best(steady(points, anchor_was, req.max_slowdown, req.steady_slowdown), req.prefer)
                 continue
             cest = await estimate(chosen) if chosen.outcome == FITS else None
             why = (within(chosen, cest, points, top.key) if chosen.outcome == FITS
@@ -1135,7 +1135,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                           for p in points]
             started[top.key] = (chosen, cand.config.name, config, ccid, need)
             points = recall(points)
-            top = C.best(steady(points, anchor_was, req.max_slowdown), req.prefer)
+            top = C.best(steady(points, anchor_was, req.max_slowdown, req.steady_slowdown), req.prefer)
             _publish_attempt(publish, intent, slot, chosen, of)
         result.points = [p.to_doc() for p in points]
 
@@ -1243,7 +1243,8 @@ def evidence_of(result: SlotResult) -> str | None:
     return measured[-1].quant if measured else None
 
 
-def steady(points: list[C.Point], anchor: dict | None, allowed: float) -> list[C.Point]:
+def steady(points: list[C.Point], anchor: dict | None, allowed: float,
+           band: float = 0.02) -> list[C.Point]:
     """The points a refit chooses among: leaving the anchor -- what the last fit chose --
     for a prediction within `SLOWDOWN_SLACK` of the slowdown allowed is no gain worth a
     start, let alone a download, on a prediction that close. The other side of the band
@@ -1256,12 +1257,12 @@ def steady(points: list[C.Point], anchor: dict | None, allowed: float) -> list[C
     if not any((p.quant, p.kv_cache_dtype) == mine and p.feasible for p in points):
         return points
     return [replace(p, feasible=False,
-                    why=f"predicted ~{p.slowdown:.1%} slower, within {SLOWDOWN_SLACK * 100:.0f} "
+                    why=f"predicted ~{p.slowdown:.1%} slower, within {band * 100:g} "
                         f"points of the {allowed:.0%} allowed: not worth leaving the last fit's "
                         f"{anchor.get('quant') or ''} {anchor.get('kv_cache_dtype')}".replace("  ", " "))
             if p.feasible and not p.measured and p.slowdown is not None
             and (p.quant, p.kv_cache_dtype) != mine
-            and p.slowdown > allowed - SLOWDOWN_SLACK else p
+            and p.slowdown > allowed - band else p
             for p in points]
 
 
@@ -1920,7 +1921,7 @@ def assess(fit, intent: Intent, slot: Slot | None, *, lora_rank=UNKNOWN,
 
     slowdown = kept.get("slowdown")
     # Let pass a hair over when kept (`SLOWDOWN_SLACK`): over by as much again is not stale.
-    slack = SLOWDOWN_SLACK if kept.get("lenient") else 0.0
+    slack = req.steady_slowdown if kept.get("lenient") else 0.0
     if slowdown is not None and slowdown > req.max_slowdown + slack:
         short(f"decode was estimated {pct(slowdown, req.max_slowdown)} slower than resident; "
                       f"{req.max_slowdown:.0%} is allowed now")

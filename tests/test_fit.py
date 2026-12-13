@@ -2327,3 +2327,31 @@ async def test_a_quant_whose_weights_will_not_load_is_left_and_learned(choosing,
     assert not started
     assert any("would not load before" in e.data["detail"] for e in again
                if e.type == "fit.attempt" and e.data["quant"] == "EXL3@6.0bpw")
+
+
+def test_the_band_held_steady_is_the_intent_s_own():
+    r = Requirements(quant="q", context=1000, steady_slowdown=0.05)
+    assert Requirements.from_doc(r.to_doc()).steady_slowdown == 0.05
+    doc = r.to_doc()
+    del doc["steady_slowdown"]                                # an intent from before
+    assert Requirements.from_doc(doc).steady_slowdown == 0.02
+    assert Requirements.from_doc({**doc, "steady_slowdown": 0}).steady_slowdown == 0
+    assert "steady_slowdown" not in r.sizing()
+
+
+async def test_with_no_band_a_start_a_hair_over_is_passed_over_whatever_it_costs(
+        outgrowing, tmp_path):
+    """6.0bpw here, ~9.9% slower against 9%; 4.0bpw would have to be downloaded. With the
+    band at 0 the bounds are what they say: 6.0bpw is slow, and 4.0bpw is fetched."""
+    import shutil
+    c, store, app = outgrowing
+    downloaded(tmp_path / "hub", "org/m-exl3", "6.0bpw")
+    for gone in ("3.0bpw", "4.0bpw"):
+        shutil.rmtree(tmp_path / "hub" / "models--org--m-exl3" / "snapshots" / f"c-{gone}")
+    req = store.get_intent("Coder").requirements
+    store.update_intent("Coder", requirements=dataclasses.replace(
+        req, max_slowdown=0.09, steady_slowdown=0.0))
+    first = done(await run_fit(c, app, slot="card0"))
+    six = [a for a in first.values() if a["quant"] == "EXL3@6.0bpw"]
+    assert six and all(a["outcome"] != fit.FITS for a in six)
+    assert store.get("Coder @ card0").config.option("revision") == "4.0bpw"
