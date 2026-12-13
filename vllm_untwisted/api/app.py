@@ -1421,8 +1421,10 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                 app.state.fit_accept = (slot.name, accept)
                 refused_before, learn_refusal = await _refusals(intent.model_id, slot)
                 measured_before = await _measured_before(intent, slot)
+                backend_before, learn_backend = await _backend_costs(intent.model_id, slot)
                 result = await fit.fit_slot(
                     measured_before=measured_before,
+                    backend_before=backend_before, learn_backend=learn_backend,
                     accept=accept, refused_before=refused_before, learn_refusal=learn_refusal,
                     occupied=lambda slot=slot: _occupied(slot),
                     prior=_decode_prior(intent.model_id, slot) or await _assumed_prior(slot),
@@ -1614,13 +1616,9 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
             return None
         return held_elsewhere(app, slot, samples)
 
-    async def _refusals(model_id: str | None, slot):
-        """What this base model's engines refused before, by KV type -- on the software they
-        run now and the slot's kind of card, for a change of vLLM or plugin may take what
-        was refused, and another architecture has other kernels -- and how to record what
-        a fit finds refused (`fit.refusals`)."""
-        if model_id is None:
-            return {}, None
+    async def _scope(slot) -> tuple[str, str]:
+        """What a finding about a model's engines holds for: the software they run -- vLLM,
+        the plugin and its commit -- and the slot's kind of card."""
         try:
             software = await fp.software(DEFAULT_LAUNCHER)
         except Exception:
@@ -1630,7 +1628,38 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                                      software.get("pkg.vllm-exl3-plugin.commit"))))
         cards = sorted({g.arch or g.name for g in app.state.manager.gpus
                         if g.index in slot.gpus})
-        hardware = " ".join(cards)
+        return tag, " ".join(cards)
+
+    async def _backend_costs(model_id: str | None, slot):
+        """What each KV type's attention backend cost this base model's engines past the
+        profile, as measured before (`fit.backend_costs`) -- on this software and kind of
+        card -- and how to keep what a fit measures."""
+        if model_id is None:
+            return {}, None
+        tag, hardware = await _scope(slot)
+        key = f"backend:{model_id}"
+
+        def scopes() -> list[dict]:
+            return (app.state.store.observation(key) or {}).get("scopes", [])
+        mine = lambda s: (s.get("software"), s.get("hardware")) == (tag, hardware)  # noqa: E731
+        before = next((s["costs"] for s in scopes() if mine(s)), {})
+
+        def learn(costs: dict[str, float]) -> None:
+            now = scopes()
+            kept = next((s["costs"] for s in now if mine(s)), {})
+            app.state.store.observe(key, {"scopes": [s for s in now if not mine(s)][
+                -(REFUSAL_SCOPES - 1):] + [{"software": tag, "hardware": hardware,
+                                            "costs": {**kept, **costs}}]})
+        return before, learn
+
+    async def _refusals(model_id: str | None, slot):
+        """What this base model's engines refused before, by KV type -- on the software they
+        run now and the slot's kind of card, for a change of vLLM or plugin may take what
+        was refused, and another architecture has other kernels -- and how to record what
+        a fit finds refused (`fit.refusals`)."""
+        if model_id is None:
+            return {}, None
+        tag, hardware = await _scope(slot)
         key = f"refused:{model_id}"
 
         def known() -> dict[str, list[dict]]:
@@ -1768,7 +1797,9 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
             checkpoint = await _facts(quant.doc["repo"], revision)
             max_context, moe = _shape_of(checkpoint)
             refused_before, learn_refusal = await _refusals(stand_in.model_id, slot)
+            backend_before, learn_backend = await _backend_costs(stand_in.model_id, slot)
             result = await fit.fit_slot(
+                backend_before=backend_before, learn_backend=learn_backend,
                 refused_before=refused_before, learn_refusal=learn_refusal,
                 occupied=lambda: _occupied(slot),
                 prior=_decode_prior(stand_in.model_id, slot),

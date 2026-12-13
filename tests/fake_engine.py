@@ -282,6 +282,17 @@ def main() -> int:
         return 1
     for line in BANNER:
         print(line, flush=True)
+    # FAKE_BACKEND_GIB=dtype=gib: a KV type whose attention backend takes that much past
+    # the profile -- the summary above the same, less free after warmup (FlashInfer's
+    # workspaces for nvfp4, 2026-12-13).
+    if os.environ.get("FAKE_BACKEND_GIB") is not None:
+        cost = dict(kv.split("=") for kv in os.environ["FAKE_BACKEND_GIB"].split(",") if "=" in kv)
+        free = 7.46 - float(cost.get(args.kv_cache_dtype or "auto", 0))
+        print(f"(EngineCore pid=1) INFO [extensible_kv_cache.py:843] Memory after warmup: "
+              f"{free:.2f} GiB free, 0.02 GiB committed to the KV cache, 0.29 GiB kept for "
+              f"transient activations (0.24 GiB allocated at peak, 0.29 GiB of torch "
+              f"reservation growth); 456 KV cache blocks (0.89 GiB) fit within the requested "
+              f"9.39 GiB. Torch may reserve up to 8.05 GiB.", flush=True)
     auto = args.fake_kv_tokens
     # FAKE_EXTRA_GIB=rev=gib,...: a revision whose weights take that much more VRAM than
     # the 3.01 GiB of KV the banner reports leaves, at the banner's bytes a token.

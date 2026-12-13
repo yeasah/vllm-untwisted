@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 from vllm_untwisted import decode_cost as D
 from vllm_untwisted import facts as F
@@ -128,6 +128,9 @@ class Base:
     #: Requests the intent may run at once: with sliding layers, each its window besides
     #: the tokens (`facts.effective_reserve`).
     sequences: int = 1
+    #: What each KV type's attention backend costs past the profile, GiB, as measured
+    #: (`fit.backend_costs`): FlashInfer's workspaces for nvfp4, out of the KV's room.
+    backend: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -298,9 +301,14 @@ def point(base: Base, dtype: str, context: int, *, max_slowdown: float,
         if promised > reserve + 1e-9:
             windows = f", with {max(base.sequences, math.ceil(reserve))} requests' windows"
         reserve = promised
+    # The KV type's backend, against the base's: what it takes before the KV gets any.
+    extra = max(base.backend.get(dtype, 0.0) - base.backend.get(base.kv_cache_dtype, 0.0), 0.0)
     if base.experts is None:
         capacity = (_held(base, ratio, context) if _sliding(base)
                     else int(base.tokens / ratio))
+        if extra and base.token_bytes:
+            pool = base.token_bytes * base.tokens
+            capacity = int(capacity * max(pool - extra * GiB, 0.0) / pool)
         need = math.ceil(context * reserve)
         ok = need <= capacity
         return Point(dtype, context, ok,
@@ -312,7 +320,7 @@ def point(base: Base, dtype: str, context: int, *, max_slowdown: float,
     else:
         per_token = e.kv_gib / (base.context * base.kv_reserve)    # GiB, in the base dtype
         kv = per_token * ratio * context * reserve
-    freed = e.kv_gib - kv
+    freed = e.kv_gib - kv - extra
     if e.placement.vram + freed <= 0:
         return Point(dtype, context, False,
                      f"{kv:.2f} GiB of KV leaves no VRAM for expert slots")

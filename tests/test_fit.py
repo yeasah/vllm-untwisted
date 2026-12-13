@@ -2414,3 +2414,40 @@ def test_a_sliding_model_s_shortfall_is_priced_past_the_window_by_its_full_layer
         return 8 * 4096 * (need - held) + 40 * 4096 * max(min(need, reach) - min(held, reach), 0)
     nxt = fit.smaller_quant(opts, "5.0", short, req, every_layer, shortfall=shortfall)
     assert nxt is not None and nxt.variant.key == "4.0"
+
+
+def test_a_kv_type_s_backend_cost_is_measured_between_alike_starts():
+    """gemma-4-12B 5.00bpw on 10 GiB: the same profile summary at fp8 and nvfp4, 7.46 GiB
+    free after warmup against 6.63 -- FlashInfer's workspaces, which the profile does not
+    see. Only between starts alike in all the summary says: a gap in one start alone, or
+    between unlike ones, could be anything."""
+    summary = {"consumed_memory_gib": 7.76, "peak_activation_gib": 0.24, "cudagraph_memory_gib": 0.05}
+    fp8 = fit.Attempt(1, "fp8", 0.0, quant="q@5.0", memory={**summary, "warmup_free_gib": 7.46})
+    nvfp4 = fit.Attempt(2, "nvfp4", 0.0, quant="q@5.0", memory={**summary, "warmup_free_gib": 6.63})
+    assert fit.backend_costs([fp8, nvfp4]) == {"fp8": 0.0, "nvfp4": 0.83}
+    unlike = fit.Attempt(2, "nvfp4", 0.0, quant="q@5.0",
+                         memory={**summary, "consumed_memory_gib": 7.0, "warmup_free_gib": 6.63})
+    assert fit.backend_costs([fp8, unlike]) == {}
+    other_quant = fit.Attempt(2, "nvfp4", 0.0, quant="q@4.0", memory={**summary, "warmup_free_gib": 6.63})
+    assert fit.backend_costs([fp8, other_quant]) == {}
+
+
+def test_a_prediction_takes_a_kv_type_s_backend_cost_out_of_its_room():
+    from vllm_untwisted import choose as C
+    base = C.Base("fp8", 32768, 1.0, 64000, token_bytes=40_000.0)
+    plain = C.point(base, "nvfp4", 32768, max_slowdown=1.0)
+    costly = C.point(C.replace(base, backend={"fp8": 0.0, "nvfp4": 0.83}), "nvfp4", 32768,
+                     max_slowdown=1.0)
+    assert costly.kv_tokens < plain.kv_tokens
+    assert C.point(C.replace(base, backend={"fp8": 0.0, "nvfp4": 0.83}), "fp8", 32768,
+                   max_slowdown=1.0).kv_tokens == C.point(base, "fp8", 32768,
+                                                          max_slowdown=1.0).kv_tokens
+
+
+async def test_a_backend_cost_measured_in_one_fit_is_kept_for_the_next(box, monkeypatch):
+    c, store, app = box
+    monkeypatch.setenv("FAKE_BACKEND_GIB", "fp8=0.5")
+    await run_fit(c, app, slot="card0")              # auto short, fp8 held: both measured
+    model = store.get_intent("Coder").model_id
+    [scope] = store.observation(f"backend:{model}")["scopes"]
+    assert scope["costs"] == {"auto": 0.0, "fp8": 0.5}
