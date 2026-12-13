@@ -300,7 +300,8 @@ def summary(facts: dict, context: int = 32768) -> dict:
         "repo": facts["repo"], "revision": facts["revision"], "commit": facts["commit"],
         "architecture": (facts["config"].get("architectures") or ["?"])[0],
         "layers": layer_kinds(facts),
-        "experts": c.get("num_experts") or c.get("num_local_experts"),
+        # Under whichever name (Hy4-flash: `n_routed_experts`, read as dense until 2026-12-13).
+        "experts": routed_experts(facts),
         # Named differently by different families (Gemma 4: `top_k_experts`).
         "experts_per_token": next((c[k] for k in ("num_experts_per_tok", "top_k_experts",
                                                    "moe_top_k") if c.get(k)), None),

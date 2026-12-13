@@ -26,12 +26,17 @@ from importlib import metadata
 #: The shape of what this prints. A cached result of another shape is read as stale.
 #: 3: the token embedding's bytes.
 #: 4: an engram table's bytes, and parameter counts.
-SCHEMA = 4
+SCHEMA = 5
 
 #: Where an engram checkpoint keeps its n-gram table: outside the indexed shards, read from
 #: disk a step at a time and never loaded (the plugin's engram.py, hy4_engram.py).
 NGRAM_FILE = "ngram_embedding.safetensors"
 NGRAM = "ngram_embedding"
+#: An n-gram table's tensors, by family: Qwen4's `ngram_embedding`, Hy4-flash's
+#: `engram_layer.multi_head_embedding` -- 63.4B parameters in the base, 60 GiB in each EXL3
+#: quant's separate file, which the plugin's readers list with the shards. Unrecognized,
+#: Hy4-flash read as 76B active and 100 GiB of weights at 2.00bpw (2026-12-13).
+ENGRAM_TENSORS = (NGRAM, "engram_layer.multi_head_embedding")
 
 
 def complete(d: str) -> bool:
@@ -130,7 +135,7 @@ def gather(repo: str, revision: str, degrees: list[int]) -> dict:
     # In the shards' own headers -- a base model indexes its table, and the shards' sum
     # holds it already -- or, read remotely, the separate file a quant's index never names:
     # one or the other. Both, Qwen4-35B-A3B's base read 144 GiB for some 106 (2026-12-11).
-    indexed = bytes_where((NGRAM,))
+    indexed = bytes_where(ENGRAM_TENSORS)
     separate = remote_engram if local is None and not indexed else 0
     engram = indexed + separate
 
@@ -167,8 +172,9 @@ def gather(repo: str, revision: str, degrees: list[int]) -> dict:
                   "buckets": {k: v["bytes"] for k, v in survey["buckets"].items()}},
         # As stored: true parameter counts only for an unquantized checkpoint -- a quant's
         # tensors are packed -- which is why they are read from a catalogue's base model.
-        "params": {"total": params_where(but=(NGRAM,)), "vision": params_where(vision, (NGRAM,)),
-                   "experts": params_where((".experts.",)), "engram": params_where((NGRAM,))},
+        "params": {"total": params_where(but=ENGRAM_TENSORS),
+                   "vision": params_where(vision, ENGRAM_TENSORS),
+                   "experts": params_where((".experts.",)), "engram": params_where(ENGRAM_TENSORS)},
         "clean": survey["clean"],
         "unrecognized": survey["unrecognized_families"],
         # Empty when nothing is EXL3: the splitting rules judged here are EXL3's.

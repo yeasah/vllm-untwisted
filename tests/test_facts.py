@@ -255,6 +255,29 @@ def test_an_engram_table_the_index_never_names_is_added_from_the_listing(monkeyp
     assert (got["bytes"]["total"], got["bytes"]["engram"]) == (6000, 5000)
 
 
+def test_hy4_flash_s_engram_table_is_known_by_its_own_name(monkeypatch):
+    """Hy4-flash names its table `engram_layer.multi_head_embedding`, and the plugin lists
+    its quant's separate file with the shards: unrecognized, the 60 GiB table read as
+    weights -- twice from the hub, once as tensors and once from the listing -- and the
+    base's 63B parameters of it as active ones (2026-12-13)."""
+    table = "model.layers.1.engram_layer.multi_head_embedding.embedding.trellis"
+    tensors = {"model.layers.0.mlp.experts.gate_up_proj": ((80,), "BF16", 1000),
+               "model.layers.0.self_attn.o_proj.weight": ((20,), "BF16", 400),
+               table: ((50,), "BF16", 5000)}
+    got = _remote(monkeypatch, tensors, [("ngram_embedding.safetensors", 5000)])
+    assert (got["bytes"]["total"], got["bytes"]["engram"]) == (6400, 5000)
+    assert got["params"] == {"total": 100, "vision": 0, "experts": 80, "engram": 50}
+
+
+def test_an_expert_count_under_any_of_its_names_makes_a_mixture():
+    """Hy4-flash's `n_routed_experts`: read only as `num_experts`, it was dense, and the
+    guide offered nothing to set for its experts."""
+    f = {"repo": "tencent/Hy4-flash", "revision": "main", "commit": "c", "clean": True,
+         "config": {"n_routed_experts": 512, "num_experts_per_tok": 16, "num_hidden_layers": 1},
+         "bytes": {"total": 0, "vision": 0, "mtp": 0, "embedding": 0, "engram": 0, "experts": 0}}
+    assert facts.summary(f)["experts"] == 512
+
+
 async def test_facts_that_counted_an_indexed_engram_twice_are_read_again(store, probes):
     await facts.gather(store, "org/m", "r", ("vllm",), plugin="p1")
     stored = store.model_facts("org/m", "r")["facts"]
