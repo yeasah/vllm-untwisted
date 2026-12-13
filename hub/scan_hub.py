@@ -246,7 +246,7 @@ def base_templates(api, model, work_dir):
             first.setdefault(h, c.commit_id)
     return first
 
-def scan_adapters(api, model, configs, templates, weights, work_dir):
+def scan_adapters(api, model, configs, templates, weights, work_dir, local_only):
     """The adapters worth recording, closest to the root first: only the best few are
     downloaded, since some repos hold every epoch they ever saved."""
     dl_cache = os.path.join(work_dir, "adapter_cache")
@@ -262,7 +262,7 @@ def scan_adapters(api, model, configs, templates, weights, work_dir):
             parse_adapter_config(json.load(f), adapter)
         if dirname in templates:
             adapter["chat_template"] = templates[dirname]
-            local = api.hf_hub_download(repo_id=model.id, filename=templates[dirname], revision=model.sha, cache_dir=dl_cache)
+            local = api.hf_hub_download(repo_id=model.id, filename=templates[dirname], revision=model.sha, cache_dir=dl_cache, local_files_only=local_only)
             adapter["chat_template_sha256"] = template_hash(template_texts(local)[0])
         adapters.append(adapter)
     return adapters
@@ -270,7 +270,7 @@ def scan_adapters(api, model, configs, templates, weights, work_dir):
 def record_path(model_dir, repo):
     return os.path.join(model_dir, f"{repo.replace('/', '--')}.json")
 
-def process_model(model_dir, model_name, filter, work_dir, exclude=None):
+def process_model(model_dir, model_name, filter, work_dir, force_rescan, exclude=None):
     api = HfApi()
     base_tmpl = base_templates(api, model_name, work_dir)
     models = api.list_models(filter=filter, full=True, gated=False)
@@ -326,11 +326,11 @@ def process_model(model_dir, model_name, filter, work_dir, exclude=None):
         if has_safetensors and has_config:
             record["safetensors"] = True
 
-        if prev_valid:
+        if prev_valid and not force_rescan:
             adapters = prev["adapters"]
         else:
             try:
-                adapters = scan_adapters(api, model, configs, templates, weights, work_dir)
+                adapters = scan_adapters(api, model, configs, templates, weights, work_dir, prev_valid and force_rescan)
             except Exception as e:
                 tqdm.write(f"{model.id}: {e}; keeping what was known")
                 if prev is not None:
@@ -393,6 +393,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('-c', '--catalog', default='../vllm_untwisted/catalogue/models.yaml', type=Path)
     parser.add_argument('-w', '--work-dir', default='work', type=Path)
+    parser.add_argument('--force-rescan', action='store_true')
     args = parser.parse_args()
 
     cat = []
@@ -406,7 +407,7 @@ def main():
         model = m["model"]
         modeldir = os.path.join(args.work_dir, "models", model)
         os.makedirs(modeldir, exist_ok=True)
-        repos, upd = process_model(modeldir, model, [ f'base_model:{model}' ], args.work_dir)
+        repos, upd = process_model(modeldir, model, [ f'base_model:{model}' ], args.work_dir, args.force_rescan)
         updated = updated or upd
 
         model_index = {}
