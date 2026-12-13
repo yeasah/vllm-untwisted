@@ -225,10 +225,13 @@ def weight_bytes(facts: dict, *, vision: bool = True, mtp: bool = False,
                  embedding: bool = True) -> int:
     """Bytes of weights an engine loads into VRAM: all of them, less the vision tower when
     serving text only, less the MTP head unless it drafts, and less the token embedding
-    where it lives in host RAM instead."""
+    where it lives in host RAM instead -- unless the head is tied to it, and the head, which
+    a tied checkpoint does not store apart, is the embedding on the card."""
     b = facts["bytes"]
+    # Unsaid in the config, transformers' default is tied: the checkpoint says, by storing no head.
+    tied = bool(text_config(facts).get("tie_word_embeddings", b.get("head", 1) == 0))
     return (b["total"] - (0 if vision else b["vision"]) - (0 if mtp else b["mtp"])
-            - (0 if embedding else b.get("embedding", 0))
+            - (0 if embedding or tied else b.get("embedding", 0))
             # An engram table is read from disk a step at a time: never in VRAM.
             - b.get("engram", 0))
 
@@ -282,15 +285,15 @@ def sampling_defaults(facts: dict) -> dict:
 def _params(facts: dict, c: dict) -> dict | None:
     """Total and active parameters, from an unquantized checkpoint's own shapes: the language
     model, with what a token routes through -- every expert-free tensor, and top-k of each
-    layer's experts. The vision tower and an engram table are counted apart."""
+    layer's experts. The vision tower, a drafter and an engram table are counted apart."""
     p = facts.get("params")
     if not p or not p.get("total"):
         return None
-    language = p["total"] - p.get("vision", 0)
+    language = p["total"] - p.get("vision", 0) - p.get("drafter", 0)
     experts, k, n = p.get("experts", 0), top_k(facts), routed_experts(facts)
     active = language - experts * (1 - k / n) if experts and k and n else language
     return {"total": language, "active": int(active), "vision": p.get("vision", 0),
-            "engram": p.get("engram", 0)}
+            "engram": p.get("engram", 0), "drafter": p.get("drafter", 0)}
 
 
 def summary(facts: dict, context: int = 32768) -> dict:

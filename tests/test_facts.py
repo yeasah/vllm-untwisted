@@ -205,68 +205,98 @@ def test_a_snapshot_of_some_shards_is_not_a_download(tmp_path):
     assert facts_probe.complete(str(tmp_path))
 
 
-def _remote(monkeypatch, tensors, siblings):
-    """The probe reading from the hub, with the plugin's tools and the hub stood in."""
+def _remote(monkeypatch, tensors, kinds):
+    """The probe reading from the hub, with the plugin's tools and the hub stood in: `kinds`
+    names each tensor's part, as `vllm_exl3_plugin.parts` would."""
+    import enum
     import sys
     import types
     from vllm_untwisted import facts_probe
+
+    class Part(str, enum.Enum):
+        EXPERTS = "experts"; DRAFTER = "drafter"; VISION = "vision"; AUDIO = "audio"
+        ENGRAM = "engram"; EMBED = "embed"; HEAD = "head"; OTHER = "other"
+
+    def parts_of(t, config=None):
+        out = {}
+        for name, (shape, _d, nbytes) in t.items():
+            b, n = out.get(Part(kinds[name]), (0, 0))
+            out[Part(kinds[name])] = (b + nbytes, n + shape[0])
+        return out
+    parts = types.ModuleType("vllm_exl3_plugin.parts")
+    parts.Part, parts.parts_of = Part, parts_of
+    parts.part_of = lambda name, config=None: Part(kinds[name])
+    seen = {}
+
+    def preflight(shapes, degrees, config):
+        seen.setdefault("shapes", []).append(sorted(shapes))
+        return {"degrees": {d: {"usable": True, "blocked": [], "uneven": [], "busiest": 0,
+                                "provisional": False} for d in degrees}}
     tools = types.SimpleNamespace(
         _checkpoint=types.SimpleNamespace(remote_tensors=lambda r, v: tensors,
                                           remote_config=lambda r, v: {"num_hidden_layers": 1}),
         checkpoint_survey=types.SimpleNamespace(
-            NEVER_LOADED=("visual", "mtp"),
+            NEVER_LOADED=frozenset({Part.VISION, Part.AUDIO, Part.DRAFTER}),
             summarize=lambda t, c: {"bytes": sum(b for _s, _d, b in t.values()), "buckets": {},
                                     "clean": True, "unrecognized_families": {}}),
-        tp_preflight=types.SimpleNamespace(trellis_shapes=lambda t: {}))
+        tp_preflight=types.SimpleNamespace(trellis_shapes=lambda t: dict(t), preflight=preflight))
     pkg = types.ModuleType("vllm_exl3_plugin.tools")
     pkg.__dict__.update(vars(tools))
-    monkeypatch.setitem(sys.modules, "vllm_exl3_plugin", types.ModuleType("vllm_exl3_plugin"))
+    plugin = types.ModuleType("vllm_exl3_plugin")
+    plugin.parts = parts
+    monkeypatch.setitem(sys.modules, "vllm_exl3_plugin", plugin)
+    monkeypatch.setitem(sys.modules, "vllm_exl3_plugin.parts", parts)
     monkeypatch.setitem(sys.modules, "vllm_exl3_plugin.tools", pkg)
     hub = types.ModuleType("huggingface_hub")
 
     class Api:
         def model_info(self, repo, revision=None, files_metadata=False):
-            return types.SimpleNamespace(sha="c" * 40, siblings=[
-                types.SimpleNamespace(rfilename=n, size=s) for n, s in siblings])
+            return types.SimpleNamespace(sha="c" * 40, siblings=[])
     hub.HfApi = Api
     hub.hf_hub_download = lambda *a, **k: (_ for _ in ()).throw(OSError("offline"))
     monkeypatch.setitem(sys.modules, "huggingface_hub", hub)
     monkeypatch.setattr(facts_probe, "snapshot", lambda r, v: (None, None))
     monkeypatch.setattr(facts_probe.metadata, "version", lambda name: "p1")
-    return facts_probe.gather("org/m", "main", [1])
+    return facts_probe.gather("org/m", "main", [2]), seen
 
 
-def test_an_engram_table_the_shards_index_is_counted_once(monkeypatch):
-    """Qwen4-35B-A3B's base indexes its table in its shards, and the hub lists the file:
-    read remotely, its bytes were the shards' sum -- table and all -- plus the table again,
-    144 GiB for some 106 (2026-12-11)."""
-    tensors = {"model.layers.0.mlp.weight": ((10,), "BF16", 1000),
-               "model.ngram_embedding.weight": ((50,), "BF16", 5000)}
-    got = _remote(monkeypatch, tensors, [("ngram_embedding.safetensors", 5000)])
-    assert (got["bytes"]["total"], got["bytes"]["engram"]) == (6000, 5000)
-    assert got["engram_once"] is True
+def test_what_each_tensor_is_comes_from_the_plugin_s_parts(monkeypatch):
+    """Hy4-flash's names -- `vit.`, `dfly_layers.`, `engram_layer.multi_head_embedding.` --
+    were wrong here in four ways at once: the table read as weights and active parameters,
+    the tower and drafter as language model, and the split judged with the tower in it
+    (2026-12-13). The plugin says what each tensor is; the probe only adds up."""
+    tensors = {"x.experts.gate_up_proj": ((80,), "BF16", 1000), "x.o_proj": ((20,), "BF16", 400),
+               "x.embed_tokens": ((3,), "BF16", 30), "x.lm_head": ((3,), "BF16", 30),
+               "vit.q": ((4,), "BF16", 40), "x.audio": ((1,), "BF16", 10),
+               "dfly_layers.q": ((6,), "BF16", 60), "x.table": ((50,), "BF16", 5000)}
+    kinds = {"x.experts.gate_up_proj": "experts", "x.o_proj": "other", "x.embed_tokens": "embed",
+             "x.lm_head": "head", "vit.q": "vision", "x.audio": "audio",
+             "dfly_layers.q": "drafter", "x.table": "engram"}
+    got, seen = _remote(monkeypatch, tensors, kinds)
+    assert got["bytes"] | {"buckets": None} == {
+        "total": 6570, "vision": 50, "engram": 5000, "mtp": 60, "embedding": 30, "head": 30,
+        "experts": 1000, "buckets": None}
+    assert got["params"] == {"total": 117, "vision": 5, "drafter": 6, "experts": 80, "engram": 50}
+    # Split twice: whole, and text only -- without what serving text never loads.
+    assert seen["shapes"][1] == ["x.embed_tokens", "x.experts.gate_up_proj", "x.lm_head",
+                                 "x.o_proj", "x.table"]
+    f = {**got, "config": {"n_routed_experts": 8, "num_experts_per_tok": 2,
+                           "num_hidden_layers": 1}}
+    assert facts.summary(f)["params"] == {"total": 106, "active": 46, "vision": 5,
+                                          "engram": 50, "drafter": 6}
 
 
-def test_an_engram_table_the_index_never_names_is_added_from_the_listing(monkeypatch):
-    """An EXL3 quant keeps its table in a file of its own, outside the index: its size is
-    the hub's listing's."""
-    tensors = {"model.layers.0.mlp.weight": ((10,), "BF16", 1000)}
-    got = _remote(monkeypatch, tensors, [("ngram_embedding.safetensors", 5000)])
-    assert (got["bytes"]["total"], got["bytes"]["engram"]) == (6000, 5000)
-
-
-def test_hy4_flash_s_engram_table_is_known_by_its_own_name(monkeypatch):
-    """Hy4-flash names its table `engram_layer.multi_head_embedding`, and the plugin lists
-    its quant's separate file with the shards: unrecognized, the 60 GiB table read as
-    weights -- twice from the hub, once as tensors and once from the listing -- and the
-    base's 63B parameters of it as active ones (2026-12-13)."""
-    table = "model.layers.1.engram_layer.multi_head_embedding.embedding.trellis"
-    tensors = {"model.layers.0.mlp.experts.gate_up_proj": ((80,), "BF16", 1000),
-               "model.layers.0.self_attn.o_proj.weight": ((20,), "BF16", 400),
-               table: ((50,), "BF16", 5000)}
-    got = _remote(monkeypatch, tensors, [("ngram_embedding.safetensors", 5000)])
-    assert (got["bytes"]["total"], got["bytes"]["engram"]) == (6400, 5000)
-    assert got["params"] == {"total": 100, "vision": 0, "experts": 80, "engram": 50}
+def test_a_tied_head_is_the_embedding_on_the_card():
+    """The plugin keeps the token embedding in host RAM; a tied model's head is that
+    embedding, which the checkpoint stores once -- as the embedding -- and the card holds."""
+    b = {"total": 1000, "vision": 0, "mtp": 0, "embedding": 100, "engram": 0}
+    def vram(config, head):
+        return facts.weight_bytes({"config": config, "bytes": {**b, "head": head}},
+                                  embedding=False)
+    assert vram({"tie_word_embeddings": False}, 100) == 900
+    assert vram({"tie_word_embeddings": True}, 0) == 1000
+    assert vram({}, 0) == 1000          # unsaid: transformers' default, and no head stored
+    assert vram({}, 100) == 900
 
 
 def test_an_expert_count_under_any_of_its_names_makes_a_mixture():
