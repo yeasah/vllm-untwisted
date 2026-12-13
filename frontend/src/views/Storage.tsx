@@ -140,6 +140,14 @@ export function Storage() {
                 {r.kind !== "model" ? ` · ${r.kind}` : ""}
                 {r.incomplete_bytes ? ` · ${size(r.incomplete_bytes)} of downloads stopped part way` : ""}</span>
             </h2>
+            {r.incomplete_bytes > 0 && (
+              <p className="quiet">
+                {size(r.incomplete_bytes)} left by downloads stopped part way.{" "}
+                <Act className="add" title="take them out: a download of this repo later fetches again what they held"
+                     run={() => api.clearIncomplete(r.kind, r.repo).then(load).catch((e) => setError(e.message))}>
+                  clear them</Act>
+              </p>
+            )}
             {open.has(key) && (
               <table className="revs">
                 <thead><tr><th>revision</th><th>size</th><th>frees</th><th>came</th><th>used by</th><th /></tr></thead>

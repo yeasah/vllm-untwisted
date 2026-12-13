@@ -386,3 +386,9 @@ class SuiteItemIn(BaseModel):
 
 class SuiteIn(BaseModel):
     items: list[SuiteItemIn]
+
+
+class IncompleteIn(BaseModel):
+    #: A repo whose stopped downloads' leftovers to take out, and its kind.
+    repo: str
+    kind: str | None = "model"

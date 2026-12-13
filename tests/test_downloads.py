@@ -291,3 +291,37 @@ async def test_what_is_received_says_how_far_along_where_writing_trails(tmp_path
     progress = [e.data for e in seen if e.type == "download.progress"]
     assert max(p["bytes"] for p in progress) >= 5000          # received, not the 100 written
     store.close()
+
+
+async def test_a_resumed_download_counts_what_is_here_already(tmp_path, monkeypatch):
+    """Resumed, it read from nothing and ended short: what its snapshot holds is counted."""
+    import json
+    from vllm_untwisted.api import app as app_module
+    monkeypatch.setattr(app_module, "DOWNLOAD_SAMPLE_S", 0.05)
+    hub = tmp_path / "hub"
+    monkeypatch.setenv("HF_HUB_CACHE", str(hub))
+    snap = hub / "models--org--m" / "snapshots" / ("c" * 40)
+    snap.mkdir(parents=True)
+    (snap / "model-00001-of-00003.safetensors").write_bytes(b"x" * 1000)
+    (hub / "models--org--m" / "refs").mkdir()
+    (hub / "models--org--m" / "refs" / "4.0bpw").write_text("c" * 40)
+
+    async def hub_fetch(request, launcher, timeout=0):
+        if request["op"] == "size":
+            return {"bytes": 3000, "commit": "c" * 40}
+        for i in range(1, 3):
+            Path(request["progress"]).write_text(json.dumps({"transfer": 1000 * i, "written": 0}))
+            await asyncio.sleep(0.2)
+        return {"path": str(hub), "revision": "c" * 40}
+    monkeypatch.setattr(templates, "run", hub_fetch)
+    store = Store(tmp_path / "s.db")
+    app = create_app(store, Manager(store, fingerprint={}, reap_orphans=False, gpus=[]),
+                     require_login=False)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
+        async with app.state.events.subscribe() as queue:
+            await c.post("/api/downloads", json={"repo": "org/m", "revision": "4.0bpw"})
+            await app.state.downloads["org/m@4.0bpw"]["task"]
+            seen = [queue.get_nowait() for _ in range(queue.qsize())]
+    progress = [e.data["bytes"] for e in seen if e.type == "download.progress"]
+    assert progress[0] >= 1000 and max(progress) == 3000      # here already, then the rest
+    store.close()

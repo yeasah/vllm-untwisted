@@ -270,3 +270,12 @@ def test_a_version_past_a_release_is_said_as_the_release_it_is_built_from():
 async def test_the_box_says_what_the_engines_are_built_on(api):
     box = (await api.get("/api/box")).json()
     assert set(box["software"]) == {"vllm", "exllamav3"}
+
+
+async def test_what_stopped_downloads_left_is_cleared_on_asking(api, cache):
+    """A cache inside a container: the Storage page is the one way to reach its leftovers."""
+    m = cache / "models--org--m-exl3" / "blobs"
+    assert (m / "partial.incomplete").exists()
+    r = await api.post("/api/storage/incomplete", json={"repo": "org/m-exl3"})
+    assert r.json()["freed"] == 500 and not (m / "partial.incomplete").exists()
+    assert (m / "w4").exists()                                  # the weights stay

@@ -518,6 +518,8 @@ export const api = {
     call<{ id: string; name: string; content: string; fitted: boolean }>("GET", `/api/configs/${encodeURIComponent(ref)}/yaml`),
   putConfigYaml: (ref: string, content: string) =>
     call<unknown>("PUT", `/api/configs/${encodeURIComponent(ref)}/yaml`, { content }),
+  clearIncomplete: (kind: string, repo: string) =>
+    call<{ freed: number }>("POST", "/api/storage/incomplete", { kind, repo }),
   pauseDownload: (repo: string, revision: string) =>
     call<unknown>("POST", "/api/downloads/pause", { repo, revision }),
   me: async (): Promise<Me> => {

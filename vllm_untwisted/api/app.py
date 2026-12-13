@@ -56,6 +56,7 @@ from vllm_untwisted.api.models import (
     IntentOut,
     IntentPatch,
     SlotIn,
+    IncompleteIn,
     SuiteIn,
     YamlIn,
     SlotOut,
@@ -1868,6 +1869,10 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
             shared = hub_cache() / "blobs"
             xet = _xet_cache()
             start = _tree_bytes(blobs) + _tree_bytes(shared)
+            # Resumed -- or begun on a revision partly here: what is here already counts,
+            # rather than starting from nothing and ending short (the user, 2026-12-12).
+            # What a stopped file had fetched is not: it is fetched again.
+            job["bytes"] = min(there, job["total"])
             began = busy_at = time.monotonic()
             busy = _tree_bytes(xet) if xet else 0
             # The library's own count, where it keeps one (`hub_fetch._progress_class`):
@@ -1891,14 +1896,15 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                     # Xet reassembles in bulk, and what is written trails the network by
                     # minutes: 379 MiB written of 34.2 GiB while receiving 107 MiB/s, the
                     # time left reading an hour (the user, 2026-12-12).
-                    got = min(max(told["written"], told["transfer"]), job["total"])
+                    got = min(there + max(told["written"], told["transfer"]), job["total"])
                     if (told["transfer"], told["written"]) != seen:
                         seen, busy_at = (told["transfer"], told["written"]), now
                     if now > began:
                         job["net_rate"] = told["transfer"] / (now - began)
                     job["bytes"] = max(job["bytes"], got)
                 else:
-                    got = min(_tree_bytes(blobs) + _tree_bytes(shared) - start, job["total"])
+                    got = min(there + _tree_bytes(blobs) + _tree_bytes(shared) - start,
+                              job["total"])
                     if got > job["bytes"]:
                         job["bytes"], busy_at = got, now
                     elif xet and (moved := _tree_bytes(xet)) != busy:
@@ -3010,6 +3016,28 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         cleared = storage.clear_broken(cache)
         app.state.events.publish("storage.changed", freed=(shared or {}).get("freed", 0))
         return {"shared": shared, "links_removed": cleared, "broken": _broken_out(cache)}
+
+    @api.post("/storage/incomplete")
+    async def clear_incomplete(body: IncompleteIn) -> dict:
+        """Take out what downloads of a repo stopped part way left: its `.incomplete` blobs.
+        Not while a download of it runs, which is writing them. Resuming one later fetches
+        again what they held -- which a resume mostly does anyway. With a cache inside a
+        container, the Storage page is the one way to reach them."""
+        if any(j["repo"] == body.repo and j["state"] == "running"
+               for j in app.state.downloads.values()):
+            raise HTTPException(409, f"a download of {body.repo} is under way: pause or "
+                                "cancel it first")
+        kind = body.kind or "model"
+        blobs = hub_cache() / f"{kind}s--{body.repo.replace('/', '--')}" / "blobs"
+        freed = 0
+        for b in list(blobs.iterdir()) if blobs.is_dir() else []:
+            if b.name.endswith(".incomplete") and b.is_file():
+                with contextlib.suppress(OSError):
+                    size = b.stat().st_size
+                    b.unlink()
+                    freed += size
+        app.state.events.publish("storage.changed", repo=body.repo, freed=freed)
+        return {"freed": freed}
 
     @api.delete("/storage")
     async def remove_storage(kind: str, repo: str, commit: str) -> dict:
