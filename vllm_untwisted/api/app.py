@@ -2690,7 +2690,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                 continue
             # Every quant the rule allows, out of reach of this slot by its weights alone:
             # not a slot to spend starts on.
-            least = min(rendered, key=lambda r: min(c.estimate.weights - c.estimate.offloaded
+            least = min(rendered, key=lambda r: min(c.estimate.resident
                                                     for c in r[1]))
             far = render.out_of_reach(least[1], least[0].key)
             if far is not None:
@@ -3483,7 +3483,7 @@ def _candidate_out(c) -> dict:
             "options": c.config.options, "env": c.config.env,
             "estimate_gib": {k: round(v / 2**30, 2) for k, v in (
                 ("weights", e.weights), ("kv", e.kv), ("overhead", e.overhead),
-                ("offloaded", e.offloaded), ("needed", e.needed), ("budget", e.budget),
+                ("offloaded", e.offloaded), ("on_disk", e.on_disk), ("needed", e.needed), ("budget", e.budget),
                 ("headroom", e.headroom))}}
 
 

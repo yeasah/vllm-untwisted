@@ -86,10 +86,19 @@ class Estimate:
     overhead: float
     offloaded: float
     budget: float
+    #: Experts the expert cache leaves on disk: what neither the VRAM nor the host allowance
+    #: holds, read from the checkpoint as they are routed to -- slow, which is the decode
+    #: estimate's to say (`fit.predicted_slowdown`), not a reason the slot cannot hold it.
+    on_disk: float = 0.0
+
+    @property
+    def resident(self) -> float:
+        """Weights that must be on the GPU."""
+        return self.weights - self.offloaded - self.on_disk
 
     @property
     def needed(self) -> float:
-        return self.weights - self.offloaded + self.kv + self.overhead
+        return self.resident + self.kv + self.overhead
 
     @property
     def headroom(self) -> float:
@@ -121,12 +130,11 @@ def out_of_reach(candidates: Sequence[Candidate], what: str = "") -> str | None:
     here would only spend minutes saying so (a 27B fitted to half a 16 GiB card)."""
     if not candidates:
         return None
-    least = min(candidates, key=lambda c: c.estimate.weights - c.estimate.offloaded)
+    least = min(candidates, key=lambda c: c.estimate.resident)
     e = least.estimate
-    resident = e.weights - e.offloaded
-    if resident <= e.budget:
+    if e.resident <= e.budget:
         return None
-    return (f"its weights alone need {resident / GiB:.1f} GiB on the GPU"
+    return (f"its weights alone need {e.resident / GiB:.1f} GiB on the GPU"
             + (f" at the least ({what})" if what else "")
             + f", with as much offloaded as allowed -- more than the slot's "
             f"{e.budget / GiB:.1f} GiB")
@@ -189,9 +197,24 @@ def render(name: str, req: Requirements, model: CatalogueEntry, quant: Catalogue
                 # can actually be moved.
                 offloaded = min(math.ceil(short / GiB) * GiB, req.offload_gib * GiB,
                                 offloadable)
-        est = Estimate(weights, kv, overhead, offloaded, budget)
+        on_disk = 0.0
+        if cache and short > offloaded:
+            # Past the host allowance, the expert cache leaves experts on disk -- all but a
+            # token's worth a layer, its working set in VRAM. Hy4-flash at 2.00bpw on one
+            # 16 GiB card: 35 GiB of experts, 16 allowed the host, said out of reach while
+            # it serves (2026-12-13).
+            experts = facts["bytes"].get("experts", 0)
+            hosted = max(offloaded - (facts["bytes"]["vision"] if "vision" in req.offload
+                                      and vision else 0), 0)
+            k, n = F.top_k(facts), F.routed_experts(facts)
+            working = experts * k / n if k and n else experts
+            on_disk = min(short - offloaded, max(experts - hosted - working, 0.0))
+        est = Estimate(weights, kv, overhead, offloaded, budget, on_disk)
         config, notes = _config(name, req, model, quant, facts, slot, degree, vision,
                                 dtype, offloaded)
+        if on_disk:
+            notes.append(f"leaves {on_disk / GiB:.1f} GiB of experts on disk, read as they "
+                         f"are routed to: the decode estimate says how much slower")
         if dtype != "auto":
             notes.append(f"KV as {dtype}: " + _beside(dtype, candidates))
         if not est.fits:

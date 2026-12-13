@@ -328,3 +328,25 @@ def test_the_host_allowance_is_the_engines_and_divided_among_its_ranks():
     dual = Slot("slot_d", "dual", (0, 1), 15.5)
     assert R.render("n", want, MODEL, QUANT, f, CARD, TWO)[0].config.option("cpu_offload_gb") == 16
     assert R.render("n", want, MODEL, QUANT, f, dual, TWO)[0].config.option("cpu_offload_gb") == 8
+
+
+def test_experts_past_the_host_allowance_are_left_on_disk_not_out_of_reach():
+    """Hy4-flash at 2.00bpw on one 16 GiB card: 35 GiB of its 41 are experts, 16 allowed the
+    host. The expert cache reads the rest from disk as they are routed to, so the slot can
+    serve it -- slowly, which is for the decode estimate to say; it was called out of reach
+    (2026-12-13). A token's worth of experts a layer stays in VRAM, its working set."""
+    f = facts(weights=41.0, experts=35.0, layers=4)
+    f["config"].update(n_routed_experts=512, num_experts_per_tok=16)
+    cands = R.render("n", req(offload_gib=16, offload=("experts",)), MODEL, QUANT, f, CARD, TWO)
+    assert R.out_of_reach(cands) is None
+    c = cands[0]
+    assert c.fits and c.estimate.offloaded == 16 * GiB
+    assert 0 < c.estimate.on_disk <= (35 - 16 - 35 * 16 / 512) * GiB
+    assert c.estimate.needed <= c.estimate.budget
+    assert any("on disk" in n for n in c.notes)
+    # Without the expert cache, nothing goes to disk: out of reach, as it is.
+    plain = R.render("n", req(offload_gib=16, offload=("experts",)), MODEL, QUANT,
+                     {**f, "config": {**f["config"], "quantization_config": {"quant_method": "fp8"}}},
+                     CARD, TWO)
+    assert R.out_of_reach(plain) is not None
+    assert all(c.estimate.on_disk == 0 for c in plain)
