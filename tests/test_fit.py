@@ -2378,3 +2378,39 @@ def test_the_scanner_reads_an_adapter_s_largest_rank_and_what_it_carries_whole()
                                "target_modules": ["q_proj"], "modules_to_save": ["embed_tokens"]},
                               adapter)
     assert (adapter["max_rank"], adapter["embed"], adapter["whole"]) == (96, False, True)
+
+
+async def test_a_quant_whose_weights_do_not_fit_is_left_at_once(choosing, monkeypatch):
+    """gemma-4-12B on 6 GiB: out of memory at every KV type of 4.0bpw, of 3.5, of 3.0 --
+    nine starts, each before the weights had loaded. Out of memory there, the quant is
+    what does not fit: the next smaller, not the next KV type."""
+    c, store, app = choosing
+    monkeypatch.setenv("FAKE_WEIGHTS_OOM", "6.0bpw")
+    by_bits(store, context=160_000, prefer=("quality", "kv_precision"))
+    events = await run_fit(c, app, slot="card0")
+    six = {e.data["n"] for e in events if e.type == "fit.attempt"
+           and e.data["quant"] == "EXL3@6.0bpw" and e.data["outcome"] not in ("starting",)}
+    assert len(six) == 1
+    assert any("before its weights had loaded" in e.data["detail"] for e in events
+               if e.type == "fit.attempt" and e.data["quant"] == "EXL3@6.0bpw")
+    assert store.get("Coder @ card0").config.option("revision") != "6.0bpw"
+
+
+def test_a_sliding_model_s_shortfall_is_priced_past_the_window_by_its_full_layers():
+    """gemma-4-12B on 10 GiB: 5.00bpw held 12,800 of 32,768. Priced as if every layer held
+    every token, the 20K short came to more than any smaller quant saves, and the fit
+    stopped. Past the window only the full layers grow: 4.0bpw is small enough."""
+    from vllm_untwisted import choose as C
+    G = fit.GiB
+    opts = {k: fit.QuantOption(C.Variant(k, q, weights_gib=w), [], {})
+            for k, q, w in (("5.0", 5.0, 0.0), ("4.0", 4.0, -1.5), ("3.0", 3.0, -3.0))}
+    short = [fit.Attempt(1, "fp8", 0.0, outcome=fit.SHORT, could_hold=12_800, quant="5.0")]
+    req = Requirements(quant="q", context=32_768)
+    every_layer = lambda d: 48 * 4096                  # 48 layers' bytes a token  # noqa: E731
+    assert fit.smaller_quant(opts, "5.0", short, req, every_layer) is None
+
+    def shortfall(dtype, held, need):                  # 8 full layers, 40 sliding to 5K
+        reach = 1023 + 2 * 2048 + 128
+        return 8 * 4096 * (need - held) + 40 * 4096 * max(min(need, reach) - min(held, reach), 0)
+    nxt = fit.smaller_quant(opts, "5.0", short, req, every_layer, shortfall=shortfall)
+    assert nxt is not None and nxt.variant.key == "4.0"

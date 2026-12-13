@@ -275,6 +275,11 @@ def main() -> int:
         import signal
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
 
+    if args.revision and args.revision in os.environ.get("FAKE_WEIGHTS_OOM", "").split(","):
+        # Out of memory loading the weights: before vLLM says how long loading took.
+        print("(EngineCore pid=1) ERROR torch.OutOfMemoryError: CUDA out of memory. Tried to "
+              "allocate 1.00 GiB", flush=True)
+        return 1
     for line in BANNER:
         print(line, flush=True)
     auto = args.fake_kv_tokens

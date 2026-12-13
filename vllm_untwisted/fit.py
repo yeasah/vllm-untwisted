@@ -170,6 +170,10 @@ class Attempt:
     config_id: str | None = None
     #: Over the slowdown allowed by less than `SLOWDOWN_SLACK`, and let pass: why.
     lenient: str | None = None
+    #: Out of memory before its weights had loaded: the quant does not fit, whatever its KV
+    #: -- no other KV type of it is started (gemma-4-12B on 6 GiB tried all three, of three
+    #: quants, 2026-12-13).
+    weights_oom: bool = False
     #: Its weights would not load (`FailureKind.WEIGHTS`): the quant is what failed, for
     #: every KV type -- out of the fit, and learned (`refusals`).
     unloadable: bool = False
@@ -525,6 +529,9 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
             options, rep_key = rebased(options, first.variant), first.variant.key
             candidates = options[rep_key].candidates
     unloadable: set[str] = set(wont_load)
+    # Quants whose weights did not fit the slot, out of memory before they had loaded: out
+    # of this fit -- every KV type, every context -- though not learned, being the slot's.
+    too_big: set[str] = set()
     if skipped:
         def without(cands):
             return [c for c in cands if (c.config.option("kv_cache_dtype") or "auto") not in skipped]
@@ -675,6 +682,12 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
             if why is not None:
                 attempt.outcome, attempt.detail = HINDERED, f"{why}; {attempt.detail}"
         attempt.refused_kv = failure is not None and failure.kind == FailureKind.KV_UNSUPPORTED
+        attempt.weights_oom = (failure is not None and failure.kind == FailureKind.OOM
+                               and "weights_gib" not in facts)
+        if attempt.weights_oom:
+            attempt.detail = "out of memory before its weights had loaded: smaller weights, not a smaller KV"
+            if attempt.quant:
+                too_big.add(attempt.quant)
         attempt.unloadable = failure is not None and failure.kind == FailureKind.WEIGHTS
         if attempt.unloadable and attempt.quant:
             unloadable.add(attempt.quant)
@@ -781,6 +794,19 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
             trimmed.detail = f"{detail}; kept {allowed} GiB allowed: with {less}, {worse}"
         _publish_attempt(publish, intent, slot, trimmed, of)
 
+    def shortfall(dtype: str, held: int, need: int) -> float | None:
+        """Bytes of KV a start was short by: `need` tokens wanted, `held` had. With sliding
+        layers, past their reach only the full-attention layers grow -- priced as if every
+        layer held every token, gemma-4-12B's 20K short at 32K came to more than any smaller
+        quant saves, and its fit stopped after two starts (2026-12-13)."""
+        shape = kv_shape(dtype) if kv_shape else None
+        if shape is not None:
+            full, sliding, window = shape
+            reach = window - 1 + 2 * batched + SLIDING_BLOCK_SLACK
+            return (full * max(need - held, 0)
+                    + sliding * max(min(need, reach) - min(held, reach), 0))
+        return max(need - held, 0) * kv_bytes(dtype) if kv_bytes else None
+
     def recall(points: list[C.Point]) -> list[C.Point]:
         """What the slot's last fit measured and found wanting, where it still is: a start
         slower than the slowdown allowed now rules out its quant and KV type at that context
@@ -791,7 +817,9 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         last fit's starts still apply -- same slot, software and sizing -- is the caller's
         to say (`measured_before`)."""
         points = [replace(p, feasible=False, why="its weights do not load here")
-                  if p.quant in unloadable and p.feasible and not p.measured else p
+                  if p.quant in unloadable and p.feasible and not p.measured else
+                  replace(p, feasible=False, why="its weights did not fit the slot")
+                  if p.quant in too_big and p.feasible and not p.measured else p
                   for p in points]
         for a in measured_before:
             q, dtype, ctx = a.get("quant"), a.get("kv_cache_dtype"), a.get("context")
@@ -919,7 +947,8 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                     short.append((F.KV_DTYPE_BYTES[dtype], offloaded))
                 _publish_attempt(publish, intent, slot, attempt, of)
                 fetch_failed = len(unfetchable) > failing
-                if blocked is not None or fetch_failed or attempt.unloadable:
+                if blocked is not None or fetch_failed or attempt.unloadable \
+                        or attempt.weights_oom:
                     break       # the cards, or its weights: the same for every candidate
             if base is not None or blocked is not None:
                 break
@@ -955,7 +984,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                     slow = None if c is None else predicted_slowdown(c, o.experts_bytes, moe,
                                                                      prior)
                     return slow is not None and slow <= req.max_slowdown
-                nxt = smaller_quant(pool, rep_key, mine, req, kv_bytes, likely)
+                nxt = smaller_quant(pool, rep_key, mine, req, kv_bytes, likely, shortfall)
                 if nxt is None:
                     break
                 cascades += 1
@@ -1342,7 +1371,9 @@ def runs_as(config: EngineConfig, port: int = 8000) -> tuple[str, str]:
 
 def smaller_quant(options: dict[str, QuantOption], measured: str, attempts: list[Attempt],
                   req: Requirements, kv_bytes,
-                  likely: Callable[[QuantOption], bool] | None = None) -> QuantOption | None:
+                  likely: Callable[[QuantOption], bool] | None = None,
+                  shortfall: Callable[[str, int, int], float | None] | None = None
+                  ) -> QuantOption | None:
     """The quant to measure next, when `measured` held nothing at the floor: the best the
     rule allows whose weights are smaller by what the refusals said was missing -- the
     context short of what vLLM said it could hold, in the KV type that held the most, at
@@ -1352,9 +1383,11 @@ def smaller_quant(options: dict[str, QuantOption], measured: str, attempts: list
     need = math.ceil(req.context * req.kv_reserve)
     held = [a for a in attempts if a.could_hold]
     gap = 0.0
-    if held and kv_bytes is not None:
+    if held and (shortfall is not None or kv_bytes is not None):
         best = max(held, key=lambda a: a.could_hold)
-        gap = max(need - best.could_hold, 0) * kv_bytes(best.kv_cache_dtype) / GiB
+        short = (shortfall(best.kv_cache_dtype, best.could_hold, need) if shortfall is not None
+                 else max(need - best.could_hold, 0) * kv_bytes(best.kv_cache_dtype))
+        gap = (short or 0) / GiB
     here = options[measured].variant.weights_gib
     small = [o for key, o in options.items()    # best first, as the rule ranks them
              if key != measured and o.variant.weights_gib < here - max(gap, 0.01)]
