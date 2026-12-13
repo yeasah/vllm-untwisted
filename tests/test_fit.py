@@ -2512,3 +2512,26 @@ def test_a_resident_time_left_from_a_miss_heavy_decode_is_not_trusted():
     # A start trusted enough keeps its own; an assumed resident time replaces nothing.
     assert fit._estimate(attempt(), moe, link,
                          fit.Prior(13.07, 1.0, link, "x", assumed=True)).resident_ms < 1.0
+
+
+def test_spare_rows_come_out_of_the_allowance_not_the_experts():
+    """The expert cache's spare host rows are pinned with the rest: what it hosts is the
+    allowance less them (Gemma 4 26B on 8 GiB: 15.91 pinned, 1.63 spare, 14.28 hosted). With
+    the allowance larger than what VRAM leaves, nothing is on disk -- as the plugin placed
+    it -- not the spare's worth, priced at a tenth of the link."""
+    from vllm_untwisted.render import Candidate, Estimate
+    from vllm_untwisted.engine import EngineConfig
+    from vllm_untwisted import decode_cost as D
+    from vllm_untwisted.store import Slot
+    G = 2**30
+    slot = Slot("s", "card", (0,), 8.0)
+    def cand(allowance):
+        e = Estimate(weights=12 * G, kv=1 * G, overhead=1 * G, offloaded=allowance * G,
+                     budget=8 * G)
+        return Candidate(slot, EngineConfig(name="c", options={"model": "m"}), e, [])
+    prior = fit.Prior(13.0, 1.0, D.Link(24.0), "x", unplaced_gib=1.0)
+    roomy, tight = (fit.predicted_slowdown(cand(a), 9 * G, (8, 128), prior) for a in (16, 4))
+    hosted = fit.predicted_slowdown(cand(16), 9 * G, (8, 128),
+                                    fit.Prior(13.0, 1.0, D.Link(24.0, 24.0), "x", unplaced_gib=1.0))
+    assert roomy == pytest.approx(hosted)          # nothing on disk: its rate does not matter
+    assert tight > roomy                          # an allowance too small leaves some there

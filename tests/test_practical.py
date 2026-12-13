@@ -102,3 +102,18 @@ def test_kv_no_smaller_than_asked_and_none_its_engines_refused():
     none = P.work_out("m", 16, quants, None, None, LINK, P.Params(min_kv="auto"),
                       refused={"auto"})
     assert none.basis == "every KV type allowed was refused"
+
+
+def test_a_resident_time_not_a_start_s_own_lends_nothing():
+    """The least resident time of a model's one-card starts is its row's: one left from a
+    decode mostly misses -- Gemma 4 26B's 0.5 ms on 8 GiB -- or taken from another's, said
+    it needed 16 GB where it serves on 8 (2026-12-13)."""
+    from types import SimpleNamespace as NS
+    experts = {"experts_vram_gib": "2", "experts_host_gib": "8", "experts_disk_gib": "0"}
+    def start(ms, **kw):
+        return NS(intent_id="i", doc={"slot": {"gpus": [0]}, "attempts": [
+            {"resident_ms": ms, "experts": experts, "decode": {"warm_ms": 20.0}, **kw}]})
+    fits = [start(13.0), start(0.5, slowdown=0.98),
+            start(9.0, slowdown=0.5, resident_from="4.10bpw on 10GiB")]
+    store = NS(intents=lambda: [NS(id="i", model_id="m")], fits=lambda: fits)
+    assert P._resident_times(store)["m"][0] == 13.0

@@ -22,6 +22,7 @@ from dataclasses import asdict, dataclass
 
 from vllm_untwisted import decode_cost as D
 from vllm_untwisted import facts as F
+from vllm_untwisted import fit
 from vllm_untwisted import render
 
 GiB = 2**30
@@ -32,8 +33,6 @@ RUNGS = (4, 6, 8, 10, 12, 16, 20, 24, 32, 48, 64, 80, 96, 128)
 CARD_KEEPS_GIB = 0.5
 #: KV types, smallest first: the smallest allowed is taken.
 KV_ORDER = ("turboquant_4bit_nc", "nvfp4", "fp8", "auto")
-#: Host rows the expert cache keeps spare, a rank, at most (`fit.EXPERT_SPARE_GIB`).
-SPARE_GIB = 0.6
 
 
 @dataclass(frozen=True)
@@ -163,10 +162,11 @@ def work_out(name: str, current: int | None, quants: list[tuple[str, dict]],
         shape = D.Shape(1, top_k, experts * GiB / routed)
 
         def slowdown(vram_gib: float) -> float:
+            # The host unbounded: whatever VRAM does not hold is in host rows. The expert
+            # cache's spare rows come out of an allowance, not out of the experts -- put on
+            # disk, they priced Gemma 4 26B's 0.6 GiB at a tenth of the link (2026-12-13).
             vram = min(max(vram_gib - floor, 0.0), experts)
-            outside = experts - vram
-            spare = min(vram, SPARE_GIB, outside)
-            placement = D.Placement(vram, outside - spare, spare)
+            placement = D.Placement(vram, experts - vram, 0.0)
             return D.predict(D.Estimate(t0, 0, t0), shape, placement, slow_link,
                              calibration).slowdown
         lo, hi = floor, floor + experts
@@ -223,6 +223,11 @@ def _resident_times(store) -> dict[str, tuple[float, float]]:
             continue
         for a in f.doc.get("attempts") or []:
             if not (a.get("resident_ms") and a.get("experts") and a.get("decode")):
+                continue
+            # Too much of its token misses to tell its resident time, or taken from
+            # another's: the least of them all, Gemma 4 26B's 0.5 ms on 8 GiB said it needs
+            # a 16 GB card, where it serves on 8 (2026-12-13).
+            if a.get("resident_from") or (a.get("slowdown") or 0) > fit.TRUSTED_SLOWDOWN:
                 continue
             placement = D.Placement.of(a["experts"])
             if placement is None:

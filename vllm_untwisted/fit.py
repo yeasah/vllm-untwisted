@@ -274,7 +274,9 @@ def predicted_slowdown(cand: Candidate, experts_bytes: float | None,
     vram = min(max(e.budget - rest - e.kv - dense, 0.0), experts_bytes)
     outside = experts_bytes - vram
     spare = min(vram, EXPERT_SPARE_GIB * GiB * ranks)
-    host = max(min(outside, e.offloaded) - spare, 0.0)
+    # Spare rows come out of the allowance, not out of the experts: with an allowance to
+    # spare, none of them is on disk (8 GiB's start: 15.91 pinned, 1.63 spare, 14.28 hosted).
+    host = min(outside, max(e.offloaded - spare, 0.0))
     placement = D.Placement(vram / ranks / GiB, host / ranks / GiB,
                             (outside - host) / ranks / GiB)
     top_k, per_layer = moe
