@@ -316,7 +316,7 @@ models:
     repo: 'RedHatAI/gemma-4-12B-it-FP8-Dynamic'
   - name: 'EXL3-yeasah'
     repo: 'yeasah/gemma-4-12B-it-exl3'
-    revisions: '.*bpw'
+    revisions: '.*bpw.*'
   - name: 'EXL3-turboderp'
     repo: 'turboderp/gemma-4-12B-it-exl3'
     revisions: '.*bpw_mul1'
