@@ -528,6 +528,12 @@ describe("things started say so at once", () => {
     act(() => FakeSource.last!.emit("fit.attempt", { intent: "int_1", slot: "card0", n: 1, kv_cache_dtype: "auto",
                                                        context: 32768, outcome: "short", run_id: "run_9", detail: "too little" }));
     await vi.waitFor(() => expect(screen.queryByText(/its engine/)).toBeNull());
+    // Nothing met the bounds: what would is said where the fit was watched.
+    act(() => FakeSource.last!.emit("fit.slot", { intent: "int_1", name: "Coder", slot: "card0",
+      outcome: "nothing fits", detail: "#1 auto: short",
+      compromises: [{ bound: "offload", from: 16, to: 28, with: "auto",
+                      detail: "28 GiB of host RAM for experts, not 16 -- ~48% slower, with auto KV" }] }));
+    expect(await screen.findByText(/would fit with 28 GiB of host RAM for experts/)).toBeTruthy();
     // Nothing kept: what it asks is the next thing to change.
     act(() => FakeSource.last!.emit("fit.done", { intent: "int_1", name: "Coder", fitted: [] }));
     expect(await screen.findByRole("button", { name: "Edit the model" })).toBeTruthy();

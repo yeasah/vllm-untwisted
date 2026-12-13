@@ -224,6 +224,11 @@ function SlotProgress({ slot, events }: { slot: string; events: FitEvent[] }) {
     <div className="fit">
       <h3>{slot}{ended ? `: ${ended.outcome === "fits" ? `kept ${String(ended.config)}` : String(ended.outcome)}` : "…"}</h3>
       {ended?.detail && ended.outcome !== "fits" ? <p className="quiet">{String(ended.detail)}</p> : null}
+      {/* Nothing met the bounds: what would, said here too -- where the fit was watched, and
+          beside the way to change them -- not only in what fitting has found, below. */}
+      {((ended?.compromises as { detail: string }[] | undefined) ?? []).map((c) => (
+        <p key={c.detail} className="note">would fit with {c.detail}</p>
+      ))}
       <ol className="attempts">
         {[...attempts.values()].map((a) => <AttemptLine key={String(a.n)} a={a} />)}
       </ol>
