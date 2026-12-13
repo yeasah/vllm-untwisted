@@ -1977,6 +1977,27 @@ async def test_with_a_decode_measured_before_the_likeliest_kept_is_measured_firs
     assert done(events)[1]["quant"] == "EXL3@4.0bpw"
 
 
+async def test_a_decode_too_much_misses_to_tell_its_resident_time_lends_none(
+        outgrowing, tmp_path):
+    """The same start, but most of its token misses: the resident time left from it is no
+    one's to predict from -- the 0.72 ms of a Gemma start on 8 GiB was the least of its like
+    slots', and would have been taken for all of them (2026-12-13)."""
+    c, store, app = outgrowing
+    downloaded(tmp_path / "hub", "org/m-exl3", "6.0bpw")
+    slowdown_allowed(store, 0.05)
+    intent = store.get_intent("Coder")
+    card0 = next(s for s in app.state.manager.slots() if s.name == "card0")
+    store.put_fit(intent.id, card0.id, None, fit.TIER, {
+        "slot": {"name": "card0", "gpus": [0]},
+        "attempts": [{"quant": "EXL3@6.0bpw", "resident_ms": 10.0, "slowdown": 0.9,
+                      "experts": {"experts_vram_gib": "5", "experts_host_gib": "11",
+                                  "experts_disk_gib": "0"},
+                      "decode": {"hit_pct": 70.0, "warm_ms": 14.0}}]})
+    events = await run_fit(c, app, slot="card0")
+    said = [e.data["detail"] for e in events if e.type == "fit.planning"]
+    assert not any("from EXL3@6.0bpw on card0" in s for s in said), said
+
+
 def test_a_step_down_skips_what_is_predicted_too_slow():
     """Short of KV at 4.17bpw: 3.65bpw frees enough, but is predicted far over the slowdown
     allowed; 2.65bpw is predicted within it -- the step is to 2.65bpw (Qwen4 on half)."""
@@ -2451,3 +2472,43 @@ async def test_a_backend_cost_measured_in_one_fit_is_kept_for_the_next(box, monk
     model = store.get_intent("Coder").model_id
     [scope] = store.observation(f"backend:{model}")["scopes"]
     assert scope["costs"] == {"auto": 0.0, "fp8": 0.5}
+
+
+def test_a_resident_time_left_from_a_miss_heavy_decode_is_not_trusted():
+    """Gemma 4 26B at 6.10bpw on 8 GiB, 91% of its experts outside VRAM: 41.8 ms a token,
+    nearly all of it reckoned misses -- 0.5 ms left as resident -- and from that every
+    smaller quant was predicted over 90% slower, 3.10bpw among them, which held within 35%
+    (2026-12-13). The resident time is taken from a start with fewer misses instead, and
+    what the misses cost from this one."""
+    from vllm_untwisted import choose as C
+    from vllm_untwisted import decode_cost as D
+    from vllm_untwisted.requirements import Requirements
+    experts = {"experts_vram_gib": "1.63", "experts_host_gib": "14.28", "experts_disk_gib": "1.50",
+               "experts_pinned_gib": "15.91", "experts_spare_gib": "1.63", "moe_layers": "30",
+               "experts_per_layer": "128", "expert_kv_planned_gib": "0.81"}
+    def attempt():
+        return fit.Attempt(1, "fp8", 16.0, outcome=fit.FITS, tokens=32817, context=32768,
+                           experts=dict(experts), kv_gib=3.02,
+                           decode={"tokens": 512, "warm_ms": 41.77, "hit_pct": 40.4})
+    link, moe = D.Link(23.78, 4.48), (8, 128)
+    alone = fit._estimate(attempt(), moe, link)
+    assert alone.resident_ms < 1.0 and alone.slowdown > 0.95
+    prior = fit.Prior(13.07, 1.0, link, "4.10bpw on 10GiB")
+    a = attempt()
+    est = fit._estimate(a, moe, link, prior)
+    assert (est.token_ms, est.resident_ms) == (41.77, 13.07)
+    assert a.resident_from == "4.10bpw on 10GiB" and 0 < a.miss_scale < 1
+    # Predicted at its own placement, the base gives back the decode it measured.
+    req = Requirements(quant="q", revision="6.10bpw", context=32768, max_slowdown=0.35,
+                       offload_gib=16, offload=("experts",))
+    base = fit._base(a, est, moe, link, req, quant="6.10")
+    again = D.predict(base.experts.estimate, base.experts.shape, base.experts.placement,
+                      base.experts.link, base.experts.scale)
+    assert again.token_ms == pytest.approx(41.77, rel=1e-3)
+    # Half the experts' bytes and a little less dense: within the bound now, as it held.
+    half = C.Variant("3.10", None, True, 0.0, weights_gib=-9.6, dense_gib=-0.8,
+                     expert_ratio=0.51, cached=True)
+    assert C.point(C.rebase(base, half), "nvfp4", 32768, max_slowdown=0.35).feasible
+    # A start trusted enough keeps its own; an assumed resident time replaces nothing.
+    assert fit._estimate(attempt(), moe, link,
+                         fit.Prior(13.07, 1.0, link, "x", assumed=True)).resident_ms < 1.0

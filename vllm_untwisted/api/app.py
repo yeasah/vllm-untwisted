@@ -1547,6 +1547,10 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                 for a in f.doc.get("attempts") or []:
                     if not (a.get("resident_ms") and a.get("experts") and a.get("decode")):
                         continue
+                    # Its resident time not its own -- too much of its token misses to tell
+                    # (`fit.TRUSTED_SLOWDOWN`), or taken from another's: no source for one.
+                    if a.get("resident_from") or (a.get("slowdown") or 0) > fit.TRUSTED_SLOWDOWN:
+                        continue
                     hit = a["decode"].get("hit_pct")
                     placement = decode_cost.Placement.of(a["experts"])
                     if placement is None:

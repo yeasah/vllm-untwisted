@@ -159,6 +159,10 @@ class Attempt:
     #: With an expert cache, the estimate from that decode (`decode_cost.py`).
     slowdown: float | None = None
     resident_ms: float | None = None
+    #: Where its own resident time could not be told (`TRUSTED_SLOWDOWN`): a trusted one's
+    #: taken instead, and what the misses then cost against what the rates say they would.
+    resident_from: str | None = None
+    miss_scale: float | None = None
     #: The KV cache's memory as vLLM reported it, GiB: with `tokens`, its bytes a token.
     kv_gib: float | None = None
     #: Tokens a step schedules, as the engine said: what a sliding layer holds past its
@@ -723,7 +727,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
             return None
         if link is None:
             link = await bandwidth()   # with the trial stopped: the probe needs the card
-        est = _estimate(attempt, moe, link)
+        est = _estimate(attempt, moe, link, prior)
         if est is not None:
             attempt.slowdown = round(est.slowdown, 4)
             attempt.resident_ms = round(est.resident_ms, 2)
@@ -1503,7 +1507,8 @@ def _base(attempt: Attempt, est: D.Estimate | None, moe, link, req: Requirements
         if kv is not None and shape is not None:
             hit = (attempt.decode or {}).get("hit_pct")
             scale = D.calibrate(placement, None if hit is None else hit / 100)
-            experts = C.ExpertBase(shape, placement, link, est, scale, kv, rows)
+            experts = C.ExpertBase(shape, placement, effective_link(link, attempt.miss_scale),
+                                   est, scale, kv, rows)
     sliding = None
     if sliding_shape is not None:
         full, slid, window = sliding_shape
@@ -1604,16 +1609,44 @@ def _shape(experts: dict[str, str], moe: tuple[int, int]) -> D.Shape | None:
     return D.Shape(layers, top_k, placement.total * GiB / (layers * per_layer))
 
 
-def _estimate(attempt: Attempt, moe: tuple[int, int],
-              link: D.Link | None) -> D.Estimate | None:
-    """An attempt's decode slowdown, from its timed decode at its own placement."""
+#: Past this share of a measured token put down to misses, the resident time backed out of
+#: it -- what is left -- is a small remainder of a large estimate, and is not trusted: the
+#: misses are reckoned one after another, and a start reading most of its experts from
+#: outside VRAM overlaps them with its compute. Gemma 4 26B at 6.10bpw on 8 GiB, 91% of its
+#: experts outside: 41.8 ms a token, 41.05 of it reckoned misses, 0.72 ms left resident where
+#: the model's starts with fewer misses say 13 -- and from that, every smaller quant
+#: predicted over 90% slower, 3.10bpw among them, which held within 35% (2026-12-13).
+TRUSTED_SLOWDOWN = 0.6
+
+
+def _estimate(attempt: Attempt, moe: tuple[int, int], link: D.Link | None,
+              prior: Prior | None = None) -> D.Estimate | None:
+    """An attempt's decode slowdown, from its timed decode at its own placement. Where too
+    much of it is misses to tell its resident time (`TRUSTED_SLOWDOWN`), one measured with
+    fewer is taken (`prior`), and the misses are the rest: what they cost against what the
+    rates say is kept on the attempt (`miss_scale`), for what is predicted from it."""
     e = attempt.experts or {}
     placement, shape = D.Placement.of(e), _shape(e, moe)
     if placement is None or shape is None or link is None or not attempt.decode:
         return None
     hit = attempt.decode.get("hit_pct")
     scale = D.calibrate(placement, None if hit is None else hit / 100)
-    return D.from_measurement(shape, placement, link, attempt.decode["warm_ms"], scale)
+    est = D.from_measurement(shape, placement, link, attempt.decode["warm_ms"], scale)
+    if est.slowdown > TRUSTED_SLOWDOWN and prior is not None and not prior.assumed \
+            and est.resident_ms < prior.resident_ms < est.token_ms and est.miss_ms:
+        miss = est.token_ms - prior.resident_ms
+        attempt.miss_scale = round(miss / est.miss_ms, 4)
+        attempt.resident_from = prior.source
+        return D.Estimate(est.token_ms, miss, prior.resident_ms)
+    return est
+
+
+def effective_link(link: D.Link, miss_scale: float | None) -> D.Link:
+    """The rates a start's misses were measured at: what it read, as fast as it was read."""
+    if not miss_scale:
+        return link
+    return D.Link(link.host_gbps / miss_scale,
+                  link.disk_gbps / miss_scale if link.disk_gbps else None)
 
 
 async def _unless_accepted(start: Awaitable, accept: asyncio.Event | None, attempt: Attempt):
