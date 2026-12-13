@@ -520,6 +520,10 @@ export const api = {
     call<unknown>("PUT", `/api/configs/${encodeURIComponent(ref)}/yaml`, { content }),
   clearIncomplete: (kind: string, repo: string) =>
     call<{ freed: number }>("POST", "/api/storage/incomplete", { kind, repo }),
+  hfToken: () => call<{ set: boolean; from: "settings" | "environment" | null; hint: string | null }>("GET", "/api/settings/hf-token"),
+  putHfToken: (token: string | null) =>
+    call<{ set: boolean; from: "settings" | "environment" | null; hint: string | null; user?: string; check?: string }>(
+      "PUT", "/api/settings/hf-token", { token }),
   pauseDownload: (repo: string, revision: string) =>
     call<unknown>("POST", "/api/downloads/pause", { repo, revision }),
   me: async (): Promise<Me> => {

@@ -56,6 +56,7 @@ from vllm_untwisted.api.models import (
     IntentOut,
     IntentPatch,
     SlotIn,
+    HfTokenIn,
     IncompleteIn,
     SuiteIn,
     YamlIn,
@@ -2766,6 +2767,44 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
     @api.get("/settings")
     def get_settings() -> dict:
         return app.state.store.settings()
+
+    def _apply_hf_token() -> None:
+        token = app.state.store.secret("hf_token")
+        if token:
+            engine_env.EXTRA_ENV["HF_TOKEN"] = token
+        else:
+            engine_env.EXTRA_ENV.pop("HF_TOKEN", None)
+    _apply_hf_token()
+
+    def _hf_token_out() -> dict:
+        token = app.state.store.secret("hf_token")
+        ambient = os.environ.get("HF_TOKEN")
+        shown = token or ambient
+        return {"set": bool(shown), "from": "settings" if token else "environment" if ambient
+                else None, "hint": f"…{shown[-4:]}" if shown else None}
+
+    @api.get("/settings/hf-token")
+    def hf_token() -> dict:
+        """Whether downloads have a Hugging Face token, and where from -- never the token:
+        its last four characters, to tell one from another."""
+        return _hf_token_out()
+
+    @api.put("/settings/hf-token")
+    async def put_hf_token(body: HfTokenIn) -> dict:
+        """Give downloads a Hugging Face token, or take it away (`token` null) -- kept in the
+        store, over one the manager was started with: an env file is a poor place for a
+        secret, and a container's is worse. Checked with the hub, where it can be."""
+        token = (body.token or "").strip() or None
+        app.state.store.set_secret("hf_token", token)
+        _apply_hf_token()
+        out = _hf_token_out()
+        if token:
+            try:
+                out["user"] = (await templates.run({"op": "whoami"}, DEFAULT_LAUNCHER,
+                                                   timeout=30.0))["name"]
+            except Exception as exc:
+                out["check"] = str(exc)
+        return out
 
     @api.get("/settings/default")
     def default_status() -> dict:

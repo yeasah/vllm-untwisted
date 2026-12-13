@@ -221,6 +221,13 @@ CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+-- Secrets the appliance uses -- a Hugging Face token -- kept apart from settings and
+-- observations, which the API returns whole: nothing lists this table.
+CREATE TABLE IF NOT EXISTS secrets (
+    key        TEXT PRIMARY KEY,
+    value      TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 -- Engines that may still be running, written down the moment each is spawned and removed
 -- once it is stopped. What a manager starting after a crash reaps by, because nothing in
 -- a running engine can be relied on to identify it from outside (engine/session.py).
@@ -1289,6 +1296,19 @@ class Store:
     # -- settings ------------------------------------------------------------------
 
     @_locked
+    def secret(self, key: str) -> str | None:
+        row = self.db.execute("SELECT value FROM secrets WHERE key = ?", (key,)).fetchone()
+        return row["value"] if row else None
+
+    @_locked
+    def set_secret(self, key: str, value: str | None) -> None:
+        if value is None:
+            self.db.execute("DELETE FROM secrets WHERE key = ?", (key,))
+        else:
+            self.db.execute("INSERT OR REPLACE INTO secrets VALUES (?, ?, ?)",
+                            (key, value, _now()))
+        self.db.commit()
+
     def settings(self) -> dict[str, object]:
         out = dict(SETTINGS_DEFAULTS)
         for row in self.db.execute("SELECT * FROM settings").fetchall():

@@ -279,3 +279,39 @@ async def test_what_stopped_downloads_left_is_cleared_on_asking(api, cache):
     r = await api.post("/api/storage/incomplete", json={"repo": "org/m-exl3"})
     assert r.json()["freed"] == 500 and not (m / "partial.incomplete").exists()
     assert (m / "w4").exists()                                  # the weights stay
+
+
+async def test_a_hugging_face_token_is_kept_used_and_never_shown(api, monkeypatch):
+    from vllm_untwisted import engine_env, templates
+
+    async def hub(request, launcher, timeout=0):
+        assert request["op"] == "whoami"
+        assert engine_env.EXTRA_ENV.get("HF_TOKEN") == "hf_secretabcd"   # what it will run with
+        return {"name": "someone"}
+    monkeypatch.setattr(templates, "run", hub)
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    try:
+        assert (await api.get("/api/settings/hf-token")).json()["set"] is False
+        r = (await api.put("/api/settings/hf-token", json={"token": "hf_secretabcd"})).json()
+        assert (r["set"], r["from"], r["hint"], r["user"]) == (True, "settings", "…abcd", "someone")
+        for path in ("/api/settings", "/api/box", "/api/settings/hf-token"):
+            assert "hf_secretabcd" not in (await api.get(path)).text
+        r = (await api.put("/api/settings/hf-token", json={"token": None})).json()
+        assert r["set"] is False and "HF_TOKEN" not in engine_env.EXTRA_ENV
+    finally:
+        engine_env.EXTRA_ENV.pop("HF_TOKEN", None)
+
+
+async def test_what_runs_in_the_engine_s_environment_gets_the_token(tmp_path, monkeypatch):
+    import sys
+    from vllm_untwisted import engine_env
+    script = tmp_path / "show.py"
+    script.write_text("import json, os\nprint(json.dumps({'token': os.environ.get('HF_TOKEN')}))\n")
+    monkeypatch.setenv("HF_TOKEN", "hf_fromtheenvironment")
+    try:
+        engine_env.EXTRA_ENV["HF_TOKEN"] = "hf_fromsettings"
+        assert (await engine_env.run(str(script), {}, (sys.executable,)))["token"] == "hf_fromsettings"
+        engine_env.EXTRA_ENV.pop("HF_TOKEN")
+        assert (await engine_env.run(str(script), {}, (sys.executable,)))["token"] == "hf_fromtheenvironment"
+    finally:
+        engine_env.EXTRA_ENV.pop("HF_TOKEN", None)

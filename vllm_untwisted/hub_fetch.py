@@ -232,6 +232,15 @@ def _progress_class(path: str):
     return Progress
 
 
+def whoami(request: dict) -> dict:
+    """Whom the token in this environment (`HF_TOKEN`) belongs to, as the hub says."""
+    from huggingface_hub import HfApi
+    try:
+        return {"name": HfApi().whoami()["name"]}
+    except Exception as exc:
+        raise SystemExit(f"the hub would not say whose token it is: {_one_line(exc)}") from exc
+
+
 def snapshot(request: dict) -> dict:
     """Download a revision into the cache -- whole, as an engine serving it will read it, or
     only the files `allow` names (an eval set's one model, without its traces). With
@@ -364,6 +373,8 @@ def main(argv: list[str]) -> None:
         out = size(request)
     elif op == "snapshot":
         out = snapshot(request)
+    elif op == "whoami":
+        out = whoami(request)
     elif op == "weights_commit":
         out = weights_commit(request)
     elif op == "shared":

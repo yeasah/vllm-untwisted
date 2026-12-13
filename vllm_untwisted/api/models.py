@@ -392,3 +392,8 @@ class IncompleteIn(BaseModel):
     #: A repo whose stopped downloads' leftovers to take out, and its kind.
     repo: str
     kind: str | None = "model"
+
+
+class HfTokenIn(BaseModel):
+    #: A Hugging Face token for downloads; null or empty takes it away.
+    token: str | None = None

@@ -7,6 +7,40 @@ import { Act } from "../components/Act";
 
 const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : "never");
 
+type HfTokenState = { set: boolean; from: "settings" | "environment" | null; hint: string | null;
+                     user?: string; check?: string };
+
+/** The Hugging Face token downloads use: given here, kept in the store, never shown back --
+ * its last four characters, to tell one from another. An env file is a poor place for it. */
+function HfToken() {
+  const [state, setState] = useState<HfTokenState | null>(null);
+  const [text, setText] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => { api.hfToken().then(setState).catch((e) => setError(e.message)); }, []);
+  const put = (token: string | null) => api.putHfToken(token)
+    .then((s) => { setState(s); setText(""); }).catch((e) => setError(e.message));
+  return (
+    <section className="card">
+      <h2>Hugging Face</h2>
+      <p className="quiet">
+        The token downloads use, for gated models and higher rate limits.{" "}
+        {state?.set
+          ? `One is set (${state.hint}), ${state.from === "settings" ? "here" : "from the manager's environment"}.`
+          : "None is set."}
+        {state?.user && ` It is ${state.user}'s.`}
+        {state?.check && <span className="warn"> It could not be checked: {state.check}</span>}
+      </p>
+      <div className="row">
+        <input type="password" value={text} onChange={(e) => setText(e.target.value)} placeholder="hf_…"
+               autoComplete="off" aria-label="Hugging Face token" />
+        <Act disabled={!text.trim()} run={() => put(text)}>{state?.from === "settings" ? "Replace" : "Set"}</Act>
+        {state?.from === "settings" && <Act run={() => put(null)}>Remove</Act>}
+      </div>
+      {error && <p className="error">{error}</p>}
+    </section>
+  );
+}
+
 export function Settings() {
   const [settings, setSettings] = useState<Box | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -77,6 +111,8 @@ export function Settings() {
 
       <Keys />
       <Accounts />
+
+      <HfToken />
 
       <section className="card">
         <h2>Quality evals</h2>

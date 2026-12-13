@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from collections.abc import Sequence
 
 from vllm_untwisted.fingerprint import engine_python
@@ -21,6 +22,11 @@ class EngineEnvError(ValueError):
     """What the engine's environment could not provide, and why."""
 
 
+#: Set in the environment of what runs here besides the manager's own: a Hugging Face token
+#: given in Settings (`HF_TOKEN`), over one the manager was started with.
+EXTRA_ENV: dict[str, str] = {}
+
+
 async def run(script: str, request: dict, launcher: Sequence[str],
               timeout: float = 600.0) -> dict:
     python = engine_python(launcher)
@@ -28,7 +34,8 @@ async def run(script: str, request: dict, launcher: Sequence[str],
         raise EngineEnvError(f"no interpreter found for {launcher[0] if launcher else '?'}")
     proc = await asyncio.create_subprocess_exec(
         python, "-I", script, json.dumps(request),
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        env={**os.environ, **EXTRA_ENV} if EXTRA_ENV else None)
     try:
         out, err = await asyncio.wait_for(proc.communicate(), timeout)
     except TimeoutError:
