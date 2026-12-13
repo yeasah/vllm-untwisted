@@ -1999,7 +1999,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         return choose.evaluate(
             survey["base"], floor=floor, display_floor=body.display_floor or floor // 4,
             max_context=survey["max_context"], max_slowdown=body.at_most.slowdown,
-            reserve=body.at_least.kv_reserve,
+            reserve=body.at_least.kv_reserve, sequences=body.at_least.sequences,
             dtypes=[d for d in survey["dtypes"] if d not in excluded], excluded=excluded,
             failed=survey["failed"], prefer=body.prefer, variants=variants,
             variant_dtypes=survey.get("variant_dtypes"))

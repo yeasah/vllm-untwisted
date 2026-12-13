@@ -775,3 +775,23 @@ describe("guide, models by their practical card", () => {
     expect(listed()).toContain("Unrated");
   });
 });
+
+describe("guide, a sliding-window model's concurrency", () => {
+  it("starts at one request at once, and says what each more costs", async () => {
+    setup();
+    serve("/api/facts?repo=org%2Fm&revision=4.0bpw", { summary: {
+      architecture: "M", max_position_embeddings: 262144, weights_gib: 7.0, vram_gib: 6.2, vision_gib: 0,
+      request_window_gib: { auto: 0.8, fp8: 0.4 } } });
+    // The quant the rule chooses: whose facts say what the model is.
+    const previous = globalThis.fetch;
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => path === "/api/quants/select"
+      ? new Response(JSON.stringify({ choices: [choice("4.0bpw", 0.004)], left: [], why: null }))
+      : previous(path, init));
+    render(<Guide />);
+    await chooseModel();
+    fireEvent.click(screen.getByText(/· Concurrency$/));
+    const most = (await screen.findByText(/Most requests at once/)).closest("label")!;
+    await waitFor(() => expect(most.querySelector("input")!.value).toBe("1"));
+    expect(most.textContent).toMatch(/not free on this model.*about 0.4 GiB in 8-bit KV/);
+  });
+});

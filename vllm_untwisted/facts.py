@@ -13,6 +13,8 @@ real figure from the engine's own report, and that is what a fit stands on.
 
 from __future__ import annotations
 
+import math
+
 import json
 import time
 from collections.abc import Sequence
@@ -151,6 +153,49 @@ def kv_bytes(facts: dict, context: int, dtype: str = "auto") -> float:
     return full + sliding
 
 
+def _request_window(facts: dict) -> dict[str, float] | None:
+    out = {}
+    for dtype in ("auto", "fp8"):
+        shape = sliding_shape(facts, dtype)
+        if shape is None:
+            return None
+        _, sliding, window = shape
+        out[dtype] = round(sliding * (window - 1 + SLIDING_IN_FLIGHT) / 2**30, 2)
+    return out
+
+
+def window_share(full: float, sliding: float, reach: int, context: int) -> float:
+    """Of one request at `context`, the share its sliding layers take: their reach, beside
+    the full-attention layers' whole context."""
+    held = sliding * min(context, reach)
+    whole = full * context + held
+    return held / whole if whole else 0.0
+
+
+def effective_reserve(reserve: float, sequences: int, share: float) -> float:
+    """The KV an intent's promise takes, in requests at its context: `reserve` contexts'
+    worth of tokens in the full-attention layers, and a sliding share for each request that
+    may run at once -- its sequences, and at least as many as the reserve rounds up to.
+    Without sliding layers (`share` 0) it is the reserve. With them, the tokens of one
+    request are not what it costs: each costs its window too, whatever its length, so four
+    sequences at a reserve of 1 on Gemma 4 left four requests about 9K each beside one of
+    256K (the user, 2026-12-13). As much as promised, honestly: or the fit says it cannot."""
+    n = max(int(sequences), math.ceil(reserve))
+    return reserve * (1 - share) + n * share
+
+
+def sliding_reserve(facts: dict, dtype: str, context: int, reserve: float, sequences: int,
+                    in_flight: int = SLIDING_IN_FLIGHT) -> float:
+    """`effective_reserve` from a checkpoint's headers, with vLLM's default tokens in
+    flight: the reserve itself for a model without sliding layers."""
+    shape = sliding_shape(facts, dtype)
+    if shape is None:
+        return reserve
+    full, sliding, window = shape
+    return effective_reserve(reserve, sequences,
+                             window_share(full, sliding, window - 1 + in_flight, context))
+
+
 def sliding_shape(facts: dict, dtype: str = "auto") -> tuple[float, float, int] | None:
     """How a model with sliding-window layers grows its KV, as vLLM pages it: bytes a token
     of its full-attention layers, of its sliding ones, and the window -- or None without
@@ -277,6 +322,9 @@ def summary(facts: dict, context: int = 32768) -> dict:
         "kv_gib_estimate": {d: round(kv_bytes(facts, context, d) / 2**30, 2)
                             for d in ("auto", "fp8")},
         "kv_context": context,
+        # With sliding layers, what each request at once holds besides its tokens: its
+        # window and the tokens in flight, whatever its length (`effective_reserve`).
+        "request_window_gib": _request_window(facts),
         "tp": facts.get("tp", {}),
         "sampling_defaults": sampling_defaults(facts),
         "clean": facts["clean"],

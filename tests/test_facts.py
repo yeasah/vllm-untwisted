@@ -281,3 +281,19 @@ def test_without_an_index_only_the_model_s_shards_are_its_weights(tmp_path, file
         (tmp_path / f).write_bytes(b"")
     assert facts_probe.complete(str(tmp_path)) is whole
     assert adapters.weights_without_index(files) is whole
+
+
+def test_the_reserve_a_sliding_model_s_promise_takes_grows_with_its_sequences():
+    """Rendered for the plugin too (EXL3_KV_RESERVE): it plans whole requests at the
+    context, and each that may run at once pays its window."""
+    gemma = {"config": {"text_config": {
+        "num_hidden_layers": 30, "num_key_value_heads": 8, "head_dim": 256,
+        "num_global_key_value_heads": 2, "global_head_dim": 512, "sliding_window": 1024,
+        "layer_types": ["sliding_attention"] * 5 + ["full_attention"]
+                       + (["sliding_attention"] * 5 + ["full_attention"]) * 4}}}
+    one = facts.sliding_reserve(gemma, "auto", 32768, 1.0, 1)
+    four = facts.sliding_reserve(gemma, "auto", 32768, 1.0, 4)
+    assert one == 1.0 and 1.0 < four < 4.0
+    assert facts.sliding_reserve(gemma, "auto", 262144, 1.0, 4) < four   # a smaller share
+    flat = {"config": {"num_hidden_layers": 4, "num_key_value_heads": 8, "head_dim": 128}}
+    assert facts.sliding_reserve(flat, "auto", 32768, 1.0, 4) == 1.0

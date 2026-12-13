@@ -253,6 +253,8 @@ export interface Revisions {
 
 export interface FactsSummary {
   architecture: string;
+  /** With sliding-window layers: what each request at once holds besides its tokens. */
+  request_window_gib?: Record<string, number> | null;
   engram_gib?: number;
   vram_gib?: number;
   embedding_gib?: number;

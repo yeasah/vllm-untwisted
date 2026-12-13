@@ -377,3 +377,30 @@ def test_a_variant_says_whether_it_is_downloaded_on_every_point():
     v = C.Variant("q@4.50bpw", 0.0095, False, 0.001, cached=False)
     [p] = C.tagged([C.Point("fp8", 65536, True)], v)
     assert p.cached is False
+
+
+def test_on_a_sliding_model_each_request_at_once_pays_its_window():
+    """Gemma 4: one request at 64K fits where four at once -- each its window, besides the
+    tokens one reserve's worth of them hold -- do not. Four sequences at a reserve of 1
+    left four requests about 9K each (the user, 2026-12-13): the promise is kept, or not
+    made."""
+    per = 20480 * 8192 + 204800 * GEMMA.reach
+    one = C.Base("auto", 8192, 1.0, 4 * 8192, token_bytes=per / 8192, sliding=GEMMA)
+    four = C.replace(one, sequences=4)
+    alone = C.point(one, "auto", 65536, max_slowdown=1.0)
+    at_once = C.point(four, "auto", 65536, max_slowdown=1.0)
+    assert alone.feasible and not at_once.feasible
+    assert "with 4 requests' windows" in at_once.why
+    # Without sliding layers, the sequences share the reserve's tokens: no window to pay.
+    flat = C.Base("auto", 8192, 1.0, 4 * 8192, token_bytes=per / 8192, sequences=4)
+    assert C.point(flat, "auto", 8192, max_slowdown=1.0).feasible
+
+
+def test_the_reserve_a_promise_takes_on_a_sliding_model():
+    from vllm_untwisted import facts as F
+    assert F.effective_reserve(1.0, 1, 0.3) == 1.0              # one request: as it was
+    assert F.effective_reserve(1.0, 4, 0.08) == pytest.approx(1.24)
+    assert F.effective_reserve(1.5, 1, 0.1) == pytest.approx(1.5 * 0.9 + 2 * 0.1)  # 2 at once
+    assert F.effective_reserve(2.0, 4, 0.0) == 2.0             # no sliding layers
+    share = F.window_share(20480.0, 204800.0, GEMMA.reach, 262144)
+    assert 0 < share < F.window_share(20480.0, 204800.0, GEMMA.reach, 8192) < 1

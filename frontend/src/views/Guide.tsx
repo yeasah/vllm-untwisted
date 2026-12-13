@@ -323,6 +323,19 @@ export function Guide({ edit = false }: { edit?: boolean }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [quantMode, revision, sizes, top?.quant_id, top?.revision]);
 
+  // A sliding-window model, met with the sequences as they started: one, not four. Each
+  // request at once holds its window there, whatever its length; four at a reserve of one
+  // left four requests about 9K each (the user, 2026-12-13). Not an edit's, nor a count
+  // someone chose.
+  const windowed = !!facts?.request_window_gib;
+  useEffect(() => {
+    if (!windowed || draft.editing) return;
+    if (bounds.at_least.sequences === FRESH.bounds.at_least.sequences && bounds.at_least.kv_reserve === 1) {
+      set((b) => { b.at_least.sequences = 1; return b; });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [windowed]);
+
   // Every model's own checkpoint, a couple at a time: its parameters (a quant's are packed),
   // its vision tower, its experts -- what the list says of each before one is chosen.
   useEffect(() => {
@@ -861,8 +874,12 @@ export function Guide({ edit = false }: { edit?: boolean }) {
             <NumberField value={bounds.at_least.sequences} min={1}
                          onChange={(v) => set((b) => { b.at_least.sequences = v; return b; })} />
             <span className="hint">
-              several at once cost little on their own -- they share the model -- and an agent harness
-              often runs a few in parallel
+              {facts?.request_window_gib
+                ? `not free on this model: its sliding-window layers hold a window for each request at once, `
+                  + `about ${facts.request_window_gib.fp8} GiB in 8-bit KV (${facts.request_window_gib.auto} in 16-bit) `
+                  + `whatever its length -- besides the tokens the reserve below holds. A fit provides that, or says it cannot`
+                : `several at once cost little on their own -- they share the model -- and an agent harness
+              often runs a few in parallel`}
             </span>
           </label>
           <label>Of those, at full context together

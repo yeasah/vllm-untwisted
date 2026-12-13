@@ -168,7 +168,10 @@ def render(name: str, req: Requirements, model: CatalogueEntry, quant: Catalogue
     for dtype in KV_DTYPES:
         if not req.allows("kv_cache_dtype", dtype):
             continue   # ruled out by the intent, whatever it would win
-        kv = F.kv_bytes(facts, req.context, dtype) * req.kv_reserve
+        # The reserve as the promise takes it: with sliding layers, a window a request on
+        # top of the tokens (`facts.effective_reserve`).
+        reserve = F.sliding_reserve(facts, dtype, req.context, req.kv_reserve, req.concurrency)
+        kv = F.kv_bytes(facts, req.context, dtype) * reserve
         if degree > 1 and F.kv_replicated(facts):
             kv *= degree            # an MLA latent is every rank's whole, not its share
         short = weights + kv + overhead - budget
@@ -277,6 +280,8 @@ def _config(name: str, req: Requirements, model: CatalogueEntry, quant: Catalogu
     env = {}
     if F.exl3(facts):
         # The expert cache sizes itself from the KV it must leave room for.
-        env["EXL3_KV_RESERVE"] = f"{req.kv_reserve:g}"
+        # With sliding layers, the window a request too: the plugin plans whole requests.
+        reserve = F.sliding_reserve(facts, dtype, req.context, req.kv_reserve, req.concurrency)
+        env["EXL3_KV_RESERVE"] = f"{round(reserve, 3):g}"
     budget = "whole box" if slot.id == WHOLE_BOX else slot.name
     return EngineConfig(name=f"{name} @ {budget}", options=options, env=env), notes

@@ -645,10 +645,27 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
             # cancelled fit still stops what it started.
             with contextlib.suppress(Exception):
                 await asyncio.shield(stop(engine.id))
+        # With sliding layers, the promise in whole requests: vLLM's tokens are requests
+        # at this context times it, fractions of one included, and each request that may
+        # run at once pays its window besides (`facts.effective_reserve`).
+        promised = need
+        shape = kv_shape(attempt.kv_cache_dtype) if kv_shape else None
+        if shape is not None:
+            full, sliding, window = shape
+            in_flight = 2 * int(facts.get("max_num_batched_tokens")
+                                or (engine.launched.option("max_num_batched_tokens")
+                                    if engine.launched is not None else None) or batched)
+            share = F.window_share(full, sliding, window - 1 + in_flight + SLIDING_BLOCK_SLACK,
+                                   attempt.context or need.context)
+            promised = replace(need, kv_reserve=F.effective_reserve(
+                need.kv_reserve, need.concurrency, share))
         attempt.outcome, attempt.detail = judge(
-            need, ready=ready, facts=facts, compile_state=engine.supervisor.compile_state,
+            promised, ready=ready, facts=facts, compile_state=engine.supervisor.compile_state,
             failure_kind=failure.kind if failure else None,
             failure=(failure.summary if failure else engine.error))
+        if promised.kv_reserve > need.kv_reserve + 1e-9 and attempt.outcome == SHORT:
+            attempt.detail += (f" -- {max(need.concurrency, math.ceil(need.kv_reserve))} "
+                               f"requests at once, each with its sliding window")
         if attempt.outcome != FITS:
             # Short of memory something else took: nothing learned about the configuration.
             why = await held_by_others()
@@ -1410,7 +1427,7 @@ def _base(attempt: Attempt, est: D.Estimate | None, moe, link, req: Requirements
         # scheduling -- which it does not say it has on, and had on the measured start.
         sliding = C.Sliding(full, slid, window - 1 + 2 * batched + SLIDING_BLOCK_SLACK)
     return C.Base(attempt.kv_cache_dtype, req.context, req.kv_reserve, tokens, experts,
-                  token_bytes, floor or None, quant, sliding)
+                  token_bytes, floor or None, quant, sliding, req.concurrency)
 
 
 async def measure_decode(port: int, model: str, tokens: int | None = None) -> dict | None:

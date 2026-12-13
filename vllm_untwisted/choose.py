@@ -125,6 +125,9 @@ class Base:
     quant: str | None = None
     #: With sliding-window layers, how its KV grows: not with every token (`Sliding`).
     sliding: Sliding | None = None
+    #: Requests the intent may run at once: with sliding layers, each its window besides
+    #: the tokens (`facts.effective_reserve`).
+    sequences: int = 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -286,13 +289,22 @@ def point(base: Base, dtype: str, context: int, *, max_slowdown: float,
     """One point predicted from the base -- at the base's reserve, or another."""
     reserve = base.kv_reserve if reserve is None else reserve
     ratio = F.KV_DTYPE_BYTES[dtype] / F.KV_DTYPE_BYTES[base.kv_cache_dtype]
+    windows = ""
+    if _sliding(base):
+        # Each request that may run at once pays its window, whatever its length.
+        s = base.sliding
+        promised = F.effective_reserve(reserve, base.sequences, F.window_share(
+            s.full_bytes, s.sliding_bytes, s.reach, context))
+        if promised > reserve + 1e-9:
+            windows = f", with {max(base.sequences, math.ceil(reserve))} requests' windows"
+        reserve = promised
     if base.experts is None:
         capacity = (_held(base, ratio, context) if _sliding(base)
                     else int(base.tokens / ratio))
         need = math.ceil(context * reserve)
         ok = need <= capacity
         return Point(dtype, context, ok,
-                     None if ok else f"{capacity:,} tokens of KV, {need:,} needed",
+                     None if ok else f"{capacity:,} tokens of KV, {need:,} needed{windows}",
                      kv_tokens=capacity)
     e = base.experts
     if _sliding(base):
@@ -423,6 +435,7 @@ def columns(low: int, high: int, floor: int, n: int = COLUMNS) -> list[int]:
 
 def evaluate(base: Base, *, floor: int, display_floor: int, max_context: int | None,
              max_slowdown: float, reserve: float, dtypes: Sequence[str],
+             sequences: int | None = None,
              excluded: Sequence[str], failed: dict[str, str], prefer: Sequence[str],
              variants: Sequence[Variant] | None = None,
              variant_dtypes: Sequence[str] | None = None) -> dict:
@@ -436,7 +449,7 @@ def evaluate(base: Base, *, floor: int, display_floor: int, max_context: int | N
     steps = columns(min(display_floor, floor), top, floor)
 
     def grid(b: Base) -> list[Point]:
-        at = _at_reserve(b, reserve)
+        at = _at_reserve(b if sequences is None else replace(b, sequences=sequences), reserve)
         own = b.quant == base.quant
         mine = dtypes if own or variant_dtypes is None else [
             d for d in variant_dtypes if d not in excluded]
