@@ -404,3 +404,40 @@ def test_the_reserve_a_promise_takes_on_a_sliding_model():
     assert F.effective_reserve(2.0, 4, 0.0) == 2.0             # no sliding layers
     share = F.window_share(20480.0, 204800.0, GEMMA.reach, 262144)
     assert 0 < share < F.window_share(20480.0, 204800.0, GEMMA.reach, 8192) < 1
+
+
+def _on_disk(rows: float, kv=4.0) -> C.Base:
+    """15 GiB of experts a rank: 2 in VRAM, `rows` in host rows, the rest read from disk."""
+    shape = D.Shape(40, 8, 15 * D.GiB / (40 * 256))
+    placement = D.Placement(2.0, rows, 15.0 - 2.0 - rows)
+    link = D.Link(20.0, disk_gbps=2.0)
+    base = D.from_measurement(shape, placement, link, 10.0 + D.miss_ms(shape, placement, link))
+    return C.Base("auto", 32768, 1.0, 32768,
+                  C.ExpertBase(shape, placement, link, base, 1.0, kv, rows_gib=rows))
+
+
+def test_more_host_ram_is_offered_where_experts_on_disk_are_what_is_slow():
+    """Hy4-flash at 2.00bpw on one 16 GiB card: ~78% slower, 17 GiB of its experts on disk.
+    Not a smaller quant -- the fit would have tried one -- but the host allowance at which
+    it would decode within the bound: the remedy a person can act on, and how much."""
+    b = _on_disk(4.0)
+    now = C.point(b, "auto", 32768, max_slowdown=1.0).slowdown
+    all_host = C.point(_on_disk(13.0), "auto", 32768, max_slowdown=1.0).slowdown
+    bound = (now + all_host) / 2
+    out = C.compromises(b, floor=32768, max_slowdown=bound, dtypes=["auto"], excluded=[],
+                        allowance=8.0, ranks=2)
+    [more] = [c for c in out if c["bound"] == "offload"]
+    assert more["from"] == 8.0 and more["to"] > 8 and "GiB of host RAM" in more["detail"]
+    rows_at = lambda allowance: 4.0 + (allowance - 8.0) / 2      # noqa: E731 -- two ranks
+    assert C.point(_on_disk(rows_at(more["to"])), "auto", 32768, max_slowdown=bound).feasible
+    assert not C.point(_on_disk(rows_at(more["to"] - 1)), "auto", 32768,
+                       max_slowdown=bound).feasible
+    # Unasked -- no allowance given -- or nothing on disk to move: none offered.
+    assert all(c["bound"] != "offload" for c in C.compromises(
+        b, floor=32768, max_slowdown=bound, dtypes=["auto"], excluded=[]))
+    assert all(c["bound"] != "offload" for c in C.compromises(
+        moe(), floor=32768, max_slowdown=0.001, dtypes=["auto"], excluded=[], allowance=8.0))
+    # Even every expert in host RAM too slow: no allowance would do.
+    assert all(c["bound"] != "offload" for c in C.compromises(
+        b, floor=32768, max_slowdown=all_host / 2, dtypes=["auto"], excluded=[],
+        allowance=8.0))

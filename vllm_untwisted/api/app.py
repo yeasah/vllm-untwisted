@@ -2033,7 +2033,13 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
             reserve=body.at_least.kv_reserve, sequences=body.at_least.sequences,
             dtypes=[d for d in survey["dtypes"] if d not in excluded], excluded=excluded,
             failed=survey["failed"], prefer=body.prefer, variants=variants,
-            variant_dtypes=survey.get("variant_dtypes"))
+            variant_dtypes=survey.get("variant_dtypes"),
+            # The host allowance the survey measured under, and its slot's ranks: what a
+            # larger one would give experts read from disk.
+            allowance=(offload["gib"] if "experts" in (offload := (survey.get("requirements")
+                       or {}).get("offload") or {}).get("families", ()) else None),
+            ranks=next((1 if s.any_of else max(len(s.gpus), 1)
+                        for s in app.state.manager.slots() if s.name == survey["slot"]), 1))
 
     def _survey_or_404(sid: str) -> dict:
         survey = app.state.surveys.get(sid)

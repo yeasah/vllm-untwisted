@@ -1206,7 +1206,9 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
             result.compromises = C.compromises(
                 grid, floor=req.context, max_slowdown=req.max_slowdown,
                 dtypes=[d for d in by_dtype if d not in failed],
-                excluded=[d for d in req.exclude.get("kv_cache_dtype", ())])
+                excluded=[d for d in req.exclude.get("kv_cache_dtype", ())],
+                allowance=req.offload_gib if "experts" in req.offload else None,
+                ranks=1 if slot.any_of else max(len(slot.gpus), 1))
             return _settled(store, result)
         kept, name, config, cid, need = started[final.key]
         result.config_id, result.name = cid, name

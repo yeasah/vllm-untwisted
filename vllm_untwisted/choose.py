@@ -357,12 +357,18 @@ def predict(base: Base, *, floor: int, max_context: int | None, max_slowdown: fl
 
 
 def compromises(base: Base, *, floor: int, max_slowdown: float, dtypes: Sequence[str],
-                excluded: Sequence[str], reserve: float | None = None) -> list[dict]:
+                excluded: Sequence[str], reserve: float | None = None,
+                allowance: float | None = None, ranks: int = 1) -> list[dict]:
     """When nothing meets the bounds: for each bound, the least it would have to give for
-    some point to -- the others held where they are. What a guider offers a user."""
+    some point to -- the others held where they are. What a guider offers a user. With
+    the host allowance measured under (`allowance`, GiB, the engine's), also the least
+    allowance that would, where experts on disk are what is slow."""
     if reserve is not None and reserve != base.kv_reserve:
         base = _at_reserve(base, reserve)
     out = []
+    if allowance is not None and (more := _more_host(base, floor, max_slowdown, dtypes,
+                                                     allowance, ranks)) is not None:
+        out.append(more)
     at_floor = [point(base, d, floor, max_slowdown=1.0) for d in dtypes]
     slow = [p for p in at_floor if p.slowdown is not None]   # VRAM left: a ceiling apart
     if slow:
@@ -413,6 +419,41 @@ def compromises(base: Base, *, floor: int, max_slowdown: float, dtypes: Sequence
     return out
 
 
+#: How finely the host rows a compromise needs are searched, GiB a rank.
+HOST_STEP_GIB = 0.25
+
+
+def _more_host(base: Base, floor: int, max_slowdown: float, dtypes: Sequence[str],
+               allowance: float, ranks: int) -> dict | None:
+    """The least host allowance at which some KV type at the floor decodes within the
+    slowdown allowed: experts read from disk moved into host rows instead (Hy4-flash at
+    2.00bpw on one 16 GiB card, ~78% slower with 17 GiB of experts on disk, 2026-12-13).
+    None where nothing is on disk, or even every expert in host RAM is too slow."""
+    e = base.experts
+    if e is None or e.placement.disk <= 0:
+        return None
+
+    def ok(rows: float) -> Point | None:
+        b = replace(base, experts=replace(e, rows_gib=rows))
+        good = [p for p in (point(b, d, floor, max_slowdown=max_slowdown) for d in dtypes)
+                if p.feasible]
+        return min(good, key=lambda p: p.slowdown or 0.0) if good else None
+    lo, hi = e.rows_gib, e.placement.total
+    if ok(hi) is None:
+        return None
+    while hi - lo > HOST_STEP_GIB:
+        mid = (lo + hi) / 2
+        if ok(mid) is not None:
+            hi = mid
+        else:
+            lo = mid
+    at = ok(hi)
+    need = math.ceil(allowance + (hi - e.rows_gib) * ranks)
+    return {"bound": "offload", "from": allowance, "to": need, "with": at.kv_cache_dtype,
+            "detail": f"{need} GiB of host RAM for experts, not {allowance:g} -- "
+                      f"~{at.slowdown:.0%} slower, with {at.kv_cache_dtype} KV"}
+
+
 def _at_reserve(base: Base, reserve: float) -> Base:
     """The base as if measured at another reserve: the same KV per token, planned for more
     or fewer of them -- so its slots' VRAM moves the other way."""
@@ -446,7 +487,8 @@ def evaluate(base: Base, *, floor: int, display_floor: int, max_context: int | N
              sequences: int | None = None,
              excluded: Sequence[str], failed: dict[str, str], prefer: Sequence[str],
              variants: Sequence[Variant] | None = None,
-             variant_dtypes: Sequence[str] | None = None) -> dict:
+             variant_dtypes: Sequence[str] | None = None,
+             allowance: float | None = None, ranks: int = 1) -> dict:
     """The whole grid a slot offers, against a set of bounds: every point from
     `display_floor` to the model's limit, each feasible or why not -- for each variant, if
     a quant is chosen by a rule; the one the priorities choose; and, if none, what each
@@ -484,7 +526,7 @@ def evaluate(base: Base, *, floor: int, display_floor: int, max_context: int | N
         "choice": choice.to_doc() if choice else None,
         "compromises": [] if choice else compromises(
             base, floor=floor, max_slowdown=max_slowdown, dtypes=list(dtypes),
-            excluded=list(excluded), reserve=reserve),
+            excluded=list(excluded), reserve=reserve, allowance=allowance, ranks=ranks),
     }
 
 

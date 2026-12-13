@@ -533,7 +533,7 @@ export function Guide({ edit = false }: { edit?: boolean }) {
     });
   };
 
-  const apply = (c: Compromise) => set((b) => {
+  const apply = (c: Compromise) => c.bound === "offload" ? update({ offloadGib: Number(c.to) }) : set((b) => {
     if (c.bound === "slowdown") b.at_most.slowdown = Number(c.to);
     if (c.bound === "context") b.at_least.context = Number(c.to);
     if (c.bound === "kv_reserve") b.at_least.kv_reserve = Number(c.to);
@@ -652,6 +652,7 @@ export function Guide({ edit = false }: { edit?: boolean }) {
   // Where each bound a compromise would change is set.
   const paneOf: Record<string, string> = {
     context: "use", kv_reserve: "concurrency", slowdown: "performance", exclude: "advanced",
+    offload: "performance",
   };
   const pane = (id: string, body: React.ReactNode) => (
     <section key={id} className="card pane" hidden={PANES[at].id !== id} aria-label={id}>
@@ -1132,7 +1133,11 @@ export function Guide({ edit = false }: { edit?: boolean }) {
                   <p className="warn">Nothing in this slot meets these bounds. It would with:</p>
                   {evaluation.compromises.map((c) => (
                     <span key={c.detail} className="compromise">
-                      <button onClick={() => apply(c)}>{c.detail}</button>
+                      {/* More host RAM than the box has is no remedy to offer as one. */}
+                      <button onClick={() => apply(c)}
+                              disabled={c.bound === "offload" && hostCap != null && Number(c.to) > hostCap}
+                              title={c.bound === "offload" && hostCap != null && Number(c.to) > hostCap
+                                ? `more than the ${hostCap} GiB of host RAM there is` : undefined}>{c.detail}</button>
                       {paneOf[c.bound] && (
                         <button className="add" onClick={() => go(paneOf[c.bound])}>
                           see {PANES.find((p) => p.id === paneOf[c.bound])?.title}</button>
