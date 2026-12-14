@@ -682,7 +682,7 @@ models:
     repo: 'Qwen/Qwen3.8-27B-FP8'
 
 - model: 'google/gemma-4-26B-A4B-it'
-  min_vram: 8
+  min_vram: 10
   tool_parser: gemma4
   reasoning_parser: gemma4
   spec_models:
