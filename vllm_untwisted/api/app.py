@@ -1526,7 +1526,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         if not was or any(was.get(k) != software.get(k) for k in keys):
             return []
         return [a for a in doc.get("attempts") or []
-                if a.get("n", 0) > 0 and a.get("run_id") and a.get("outcome") in (fit.SLOW, fit.SHORT)]
+                if a.get("n", 0) > 0 and a.get("run_id")
+                and a.get("outcome") in (fit.SLOW, fit.SHORT, fit.FITS)]
 
     def _decode_prior(model_id: str | None, slot) -> "fit.Prior | None":
         """A decode of this base model measured before (`fit.Prior`): on this slot, the

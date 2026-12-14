@@ -2239,6 +2239,38 @@ async def test_a_refit_does_not_start_again_what_the_last_fit_measured_too_slow(
                                     if e.type == "fit.attempt" and e.data["outcome"] == "starting"}
 
 
+async def test_a_refit_measures_again_what_the_last_fit_held_within_the_bounds(trading, monkeypatch):
+    """Gemma 4 26B on 8 GiB: 3.10bpw with nvfp4 predicted ~29.8% slower against 30%, tried,
+    measured 27%, kept -- and with nvfp4's backend cost learned from that start, predicted
+    over and never tried again (the user, 2026-12-14). What held within the bounds on this
+    slot, software and sizing is measured again, not predicted away."""
+    from vllm_untwisted import fingerprint
+    c, store, app = trading
+    slowdown_allowed(store, 0.15)
+
+    async def probe(*a, **k):
+        return {"pkg.vllm": "0.35"}
+    monkeypatch.setattr(fingerprint, "software", probe)
+    intent = store.get_intent("Coder")
+    card0 = next(s for s in app.state.manager.slots() if s.name == "card0")
+    def last_fit(slowdown):
+        store.put_fit(intent.id, card0.id, None, fit.TIER, {
+            "requirements": intent.requirements.to_doc(), "software": {"pkg.vllm": "0.35"},
+            "slot": {"name": "card0", "gpus": [0], "vram_gib": card0.vram_gib},
+            "attempts": [{"n": 2, "run_id": "r", "quant": None, "kv_cache_dtype": "nvfp4",
+                          "context": intent.requirements.context, "outcome": fit.FITS,
+                          "slowdown": slowdown, "tokens": 250_000}]})
+
+    def started(events):
+        return {e.data["kv_cache_dtype"] for e in events if e.type == "fit.attempt"
+                and e.data["outcome"] == "starting"}
+    last_fit(0.14)
+    assert "nvfp4" in started(await run_fit(c, app, slot="card0"))     # predicted ~16%
+    # Held, but over the bounds as they stand: nothing to restore.
+    last_fit(0.2)
+    assert "nvfp4" not in started(await run_fit(c, app, slot="card0"))
+
+
 async def test_a_kv_type_refused_while_confirming_is_out_for_every_point(trading, monkeypatch):
     """gemma-4-26B: turboquant predicted best, refused at 99K -- "kv_cache_dtype not
     supported" -- then tried again at 79K, refused again, the confirms spent and nothing

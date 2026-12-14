@@ -829,9 +829,12 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         and above; one short of KV, every context whose need is past what it held. Not
         predicted again -- nor downloaded and started -- to fail the same: Qwen3.8-Flash-Next
         on single predicted 2.18bpw ~40% slower from 2.05bpw, fetched it, and measured 56%,
-        every refit (2026-12-11). Only failures: what held is measured again. Which of the
-        last fit's starts still apply -- same slot, software and sizing -- is the caller's
-        to say (`measured_before`)."""
+        every refit (2026-12-11). And what held within the bounds is not predicted away:
+        measured again, where now predicted too slow -- Gemma 4 26B's 3.10bpw with nvfp4
+        held 27% slower against 30% allowed, and once nvfp4's backend cost was learned, was
+        predicted over and never tried again (the user, 2026-12-14). Which of the last fit's
+        starts still apply -- same slot, software and sizing -- is the caller's to say
+        (`measured_before`)."""
         points = [replace(p, feasible=False, why="its weights do not load here")
                   if p.quant in unloadable and p.feasible and not p.measured else
                   replace(p, feasible=False, why="its weights did not fit the slot")
@@ -840,6 +843,18 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         for a in measured_before:
             q, dtype, ctx = a.get("quant"), a.get("kv_cache_dtype"), a.get("context")
             if not ctx:
+                continue
+            if a.get("outcome") == FITS:
+                slowdown, held = a.get("slowdown"), a.get("tokens")
+                if slowdown is None or slowdown > req.max_slowdown or not held:
+                    continue
+                points = [replace(p, feasible=True, why=None, slowdown=slowdown,
+                                  token_ms=(a.get("decode") or {}).get("warm_ms", p.token_ms))
+                          if (p.quant, p.kv_cache_dtype) == (q, dtype) and not p.feasible
+                          and not p.measured and p.slowdown is not None
+                          and p.slowdown > req.max_slowdown
+                          and math.ceil(p.context * req.kv_reserve) <= held else p
+                          for p in points]
                 continue
             if a.get("outcome") == SLOW and a.get("slowdown") is not None \
                     and a["slowdown"] > req.max_slowdown:
