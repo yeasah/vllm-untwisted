@@ -92,7 +92,7 @@ models:
 
 # recipe: disable-flashinfer-autotune, attention-config.indexer_kv_dtype fp8
 - model: 'Qwen/Qwen4-35B-A3B'
-  min_vram: 12
+  min_vram: 8
   use: 'agentic'
   tool_parser: qwen4
   reasoning_parser: qwen4
@@ -129,7 +129,7 @@ models:
     repo: 'Qwen/Qwen4-35B-A3B-FP8'
 
 - model: 'XHToken/Spark-X2.6-4B'
-  min_vram: 4
+  min_vram: 6
   tool_parser: spark25
   reasoning_parser: qwen3
   quants:
@@ -142,7 +142,7 @@ models:
     repo: 'peculiar-ragdoll/Sharp-Spark-X2.6-4B-GGUF'
 
 - model: 'Qwen/Qwen3.5-9B'
-  min_vram: 8
+  min_vram: 6
   tool_parser: qwen3_coder
   reasoning_parser: qwen3
   spec_models:
@@ -249,10 +249,10 @@ models:
   quants:
   - name: 'EXL3-yeasah'
     repo: 'yeasah/Qwen3.5-2B-exl3'
-    revisions: '[0-9.]*bpw'
+    revisions: '[0-9.]*bpw.*'
 
 - model: 'meta-models/Muse-Glimmer-30B'
-  min_vram: 24
+  min_vram: 16
   tool_parser: muse_glimmer
   reasoning_parser: muse_glimmer
   spec_models:
@@ -264,7 +264,7 @@ models:
     repo: 'RedHatAI/Muse-Glimmer-30B-FP8-block'
   - name: 'EXL3-yeasah'
     repo: 'yeasah/Muse-Glimmer-30B-exl3'
-    revisions: '[0-9.]*bpw'
+    revisions: '[0-9.]*bpw.*'
   - name: 'EXL3-turboderp-plain'
     repo: 'turboderp/Muse-Glimmer-30B-exl3'
     revisions: '[0-9.]*bpw'
@@ -296,7 +296,7 @@ models:
     revisions: '.*bpw_mul1'
 
 - model: 'google/gemma-4-12B-it'
-  min_vram: 12
+  min_vram: 10
   tool_parser: gemma4
   reasoning_parser: gemma4
   spec_models:
@@ -343,7 +343,7 @@ models:
     repo: 'poolside/Laguna-S-2.1-FP8'
 
 - model: 'poolside/Laguna-XS-2.1'
-  min_vram: 12
+  min_vram: 8
   use: 'agentic'
   tool_parser: 'poolside_v1'
   reasoning_parser: 'poolside_v1'
@@ -422,7 +422,7 @@ models:
     repo: 'Qwen/Qwen3.8-Flash-Next-FP8'
 
 - model: 'ornith-ai/Ornith-1.5-9B'
-  min_vram: 8
+  min_vram: 6
   use: 'agentic'
   tool_parser: qwen3_coder
   reasoning_parser: qwen3
@@ -480,7 +480,7 @@ models:
     revisions: '[0-9.]+bpw.*'
 
 - model: 'ornith-ai/Ornith-1.5-35B-A3B'
-  min_vram: 12
+  min_vram: 8
   use: 'agentic'
   tool_parser: qwen3_coder
   reasoning_parser: qwen3
@@ -513,7 +513,7 @@ models:
     revisions: '[0-9.]+bpw.*'
 
 - model: 'Qwen/Qwen3.6-35B-A3B'
-  min_vram: 12
+  min_vram: 8
   use: 'agentic'
   tool_parser: qwen3_coder
   reasoning_parser: qwen3
