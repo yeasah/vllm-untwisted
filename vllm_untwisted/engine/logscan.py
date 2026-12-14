@@ -188,6 +188,12 @@ EXPERTS: tuple[Pattern, ...] = (
 
 #: Failure signatures, most specific first -- the first match wins.
 FAILURES: tuple[tuple[Pattern, FailureKind], ...] = (
+    # A write to a full disk -- vLLM's compile cache, Triton's, a download -- before it was
+    # healthy: gemma-4-31B's fp8 and nvfp4 starts exited "with code 1", and were learned
+    # refused, where the box's disk had filled (the user, 2026-12-14). First: whatever else
+    # it set off is not what failed.
+    (_p("disk_full", r"No space left on device|\[Errno 28\]|ENOSPC", LIKELY),
+     FailureKind.DISK_FULL),
     # vLLM choosing an attention backend: "Selected backend AttentionBackendEnum.TRITON_ATTN
     # is not valid for this configuration. Reason: ['kv_cache_dtype not supported']" --
     # gemma-4-26B-A4B with turboquant on a 3060 (the user's log, 2026-12-12) -- and the

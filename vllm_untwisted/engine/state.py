@@ -36,6 +36,9 @@ class FailureKind(StrEnum):
     KV_UNSUPPORTED = "kv_unsupported"
     #: Its weights would not load: a file missing or cut short, or not of this model.
     WEIGHTS = "weights"
+    #: A disk it writes to is full -- a compile cache, a download: the box's state now,
+    #: nothing about the configuration.
+    DISK_FULL = "disk_full"
     #: Never became healthy within the deadline, and never exited either.
     START_TIMEOUT = "start_timeout"
     PORT_IN_USE = "port_in_use"

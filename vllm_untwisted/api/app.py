@@ -1440,7 +1440,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                     confirms=fit.CONFIRMS if body.confirms is None else body.confirms,
                     bandwidth=lambda slot=slot, repo=quant.doc["repo"], revision=revision:
                         fit.box_link(store, (slot.gpus or (0,))[0],
-                                     snapshot(repo, revision), DEFAULT_LAUNCHER))
+                                     snapshot(repo, revision), DEFAULT_LAUNCHER,
+                                     measured=lambda what: app.state.events.publish("box.measured", measured=what)))
                 if not result.measured:
                     bus.publish("fit.slot", intent=intent.id, name=intent.name,
                                 slot=slot.name, outcome="interrupted",
@@ -1604,7 +1605,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         gpu = (slot.gpus or (0,))[0]
         if app.state.store.observation(f"link:gpu{gpu}") is None:
             with contextlib.suppress(Exception):
-                await fit.box_link(app.state.store, gpu, None, DEFAULT_LAUNCHER)
+                await fit.box_link(app.state.store, gpu, None, DEFAULT_LAUNCHER,
+                                   measured=lambda what: app.state.events.publish("box.measured", measured=what))
         link = app.state.store.observation(f"link:gpu{gpu}")
         if link is None:
             return None
@@ -1682,6 +1684,61 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                 {"why": why, "software": tag, "hardware": hardware}]
             app.state.store.observe(key, {"kv": now})
         return before, learn
+
+    def _learned_model(model: str):
+        store = app.state.store
+        base = store.get_entry(model) or store.find_entry("model", model)
+        if base is None or base.kind != "model":
+            raise HTTPException(404, f"no base model {model!r} in the catalogue")
+        return base
+
+    @api.get("/learned")
+    def learned(model: str) -> dict:
+        """What fits learned of a base model, and believe now: KV types its engines refused
+        and quants whose weights would not load (`fit.refusals`), and what each KV type's
+        backend cost past the profile (`fit.backend_costs`) -- each on the software and kind
+        of card it was learned on, where it is used again."""
+        base = _learned_model(model)
+        store = app.state.store
+        refused = []
+        for what, scopes in ((store.observation(f"refused:{base.id}") or {}).get("kv") or {}).items():
+            for s in scopes if isinstance(scopes, list) else [scopes]:
+                quant = what.startswith(fit.QUANT_KEY)
+                refused.append({"what": what.removeprefix(fit.QUANT_KEY) if quant else what,
+                                "key": what, "kind": "quant" if quant else "kv",
+                                "why": s.get("why"), "software": s.get("software"),
+                                "hardware": s.get("hardware")})
+        backend = [{"software": s.get("software"), "hardware": s.get("hardware"),
+                    "costs": s.get("costs") or {}}
+                   for s in (store.observation(f"backend:{base.id}") or {}).get("scopes", [])]
+        return {"model": base.name, "refused": refused, "backend": backend}
+
+    @api.delete("/learned")
+    def forget_learned(model: str, key: str | None = None, kind: str | None = None) -> dict:
+        """Forget what fits learned of a base model -- one refusal (`key`, as listed), the
+        backend costs (`kind=backend`), or, with neither, all of it: an escape hatch for
+        something learned wrongly (gemma-4-31B's fp8 and nvfp4, refused where the disk had
+        filled, the user, 2026-12-14). The next fit finds out again."""
+        base = _learned_model(model)
+        store = app.state.store
+        rkey, bkey = f"refused:{base.id}", f"backend:{base.id}"
+        if key is not None:
+            kv = dict((store.observation(rkey) or {}).get("kv") or {})
+            if key not in kv:
+                raise HTTPException(404, f"nothing learned of {key!r} for {base.name}")
+            del kv[key]
+            if kv:
+                store.observe(rkey, {"kv": kv})
+            else:
+                store.unobserve(rkey)
+        elif kind == "backend":
+            store.unobserve(bkey)
+        elif kind is None:
+            store.unobserve(rkey)
+            store.unobserve(bkey)
+        else:
+            raise HTTPException(422, f"cannot forget {kind!r}: 'backend', or a refusal's key")
+        return learned(model)
 
     async def _plan(intent, slot_ref: str | None, say=lambda detail: None):
         """Each slot's candidates -- or with a quant chosen by a rule, its quants. `say`
@@ -1806,7 +1863,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                 backend_before=backend_before, learn_backend=learn_backend,
                 refused_before=refused_before, learn_refusal=learn_refusal,
                 occupied=lambda: _occupied(slot),
-                prior=_decode_prior(stand_in.model_id, slot),
+                prior=_decode_prior(stand_in.model_id, slot) or await _assumed_prior(slot),
                 store=store, manager=app.state.manager, intent=stand_in, slot=slot,
                 candidates=[] if quants else cands, launcher=app.state.launcher,
                 launch=lambda engine: launch(app, engine),
@@ -1817,7 +1874,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                 max_context=max_context,
                 bandwidth=lambda: fit.box_link(
                     store, (slot.gpus or (0,))[0], snapshot(quant.doc["repo"], revision),
-                    DEFAULT_LAUNCHER))
+                    DEFAULT_LAUNCHER, measured=lambda what: app.state.events.publish("box.measured", measured=what)))
             survey["attempts"] = [a.to_doc() for a in result.attempts]
             if result.interrupted:
                 raise ValueError(result.interrupted)

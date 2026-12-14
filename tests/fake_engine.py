@@ -320,6 +320,11 @@ def main() -> int:
               "Decrease GPU memory utilization or reduce GPU memory used by other "
               "processes.", flush=True)
         return 1
+    if os.environ.get("FAKE_DISK_FULL_DTYPE") == args.kv_cache_dtype:
+        # A compile cache written to a full disk, before it was healthy.
+        print("(EngineCore pid=1) ERROR OSError: [Errno 28] No space left on device: "
+              "'/root/.cache/vllm/torch_compile_cache/abc/rank_0_0'", flush=True)
+        return 1
     if args.kv_cache_dtype in args.fake_refuse_dtype:
         print(f"(EngineCore pid=1) ERROR NotImplementedError: no attention backend takes "
               f"kv_cache_dtype {args.kv_cache_dtype}", flush=True)

@@ -1665,6 +1665,21 @@ async def test_a_start_refused_for_memory_something_else_holds_teaches_nothing(b
     assert any("too little of the cards free" in h for h in kept.doc["hindered"])
 
 
+async def test_a_full_disk_teaches_nothing_of_the_kv_type(box, monkeypatch):
+    """gemma-4-31B's fp8 and nvfp4 starts exited "with code 1" where another KV type of the
+    quant had loaded, and both were learned refused -- the disk had filled, and vLLM could
+    not write its compile cache (the user, 2026-12-14). A full disk is the box's state: the
+    start is hindered, and nothing is learned or ruled out by it."""
+    c, store, app = box
+    monkeypatch.setenv("FAKE_DISK_FULL_DTYPE", "auto")
+    events = await run_fit(c, app, slot="card0")
+    assert ("auto", fit.HINDERED) in attempts(events)
+    model = store.get_intent("Coder").model_id
+    assert "auto" not in (store.observation(f"refused:{model}") or {}).get("kv", {})
+    kept = next(f for f in store.fits(store.get_intent("Coder").id) if f.config_id)
+    assert any("disk it writes to is full" in h for h in kept.doc["hindered"])
+
+
 async def test_cards_held_by_something_else_stop_the_fit_without_a_finding(box, monkeypatch):
     """Held, and still held after the wait: nothing is started, and the slot is not a
     finding -- no fit kept, "nothing fits" not said."""
@@ -2509,9 +2524,15 @@ def test_a_resident_time_left_from_a_miss_heavy_decode_is_not_trusted():
     half = C.Variant("3.10", None, True, 0.0, weights_gib=-9.6, dense_gib=-0.8,
                      expert_ratio=0.51, cached=True)
     assert C.point(C.rebase(base, half), "nvfp4", 32768, max_slowdown=0.35).feasible
-    # A start trusted enough keeps its own; an assumed resident time replaces nothing.
-    assert fit._estimate(attempt(), moe, link,
-                         fit.Prior(13.07, 1.0, link, "x", assumed=True)).resident_ms < 1.0
+    # With nothing measured before -- a fresh store -- the resident time assumed: a guess
+    # near the mark, where what is left of the decode is none (the user, 2026-12-14).
+    fresh = attempt()
+    assumed = fit._estimate(fresh, moe, link, fit.Prior(18.0, 1.0, link, "assumed", assumed=True))
+    assert assumed.resident_ms == 18.0 and fresh.resident_from == "assumed"
+    # A start with few enough misses keeps its own.
+    light = attempt()
+    light.decode = {"tokens": 512, "warm_ms": 200.0, "hit_pct": 40.4}
+    assert fit._estimate(light, moe, link, prior).resident_ms > 150
 
 
 def test_spare_rows_come_out_of_the_allowance_not_the_experts():
@@ -2535,3 +2556,50 @@ def test_spare_rows_come_out_of_the_allowance_not_the_experts():
                                     fit.Prior(13.0, 1.0, D.Link(24.0, 24.0), "x", unplaced_gib=1.0))
     assert roomy == pytest.approx(hosted)          # nothing on disk: its rate does not matter
     assert tight > roomy                          # an allowance too small leaves some there
+
+
+async def test_what_fits_learned_is_shown_and_can_be_forgotten(box, monkeypatch):
+    """An escape hatch for something learned wrongly: gemma-4-31B's fp8 and nvfp4 learned
+    refused where the disk had filled, with no way to unlearn it (the user, 2026-12-14).
+    What is believed is listed, each with why and where; forgotten, the next fit tries it."""
+    c, store, app = box
+    monkeypatch.setenv("FAKE_REFUSE_DTYPE", "auto")
+    await run_fit(c, app, slot="card0")
+    model = store.get_entry(store.get_intent("Coder").model_id).name
+    got = (await c.get("/api/learned", params={"model": model})).json()
+    [refusal] = got["refused"]
+    assert (refusal["what"], refusal["kind"]) == ("auto", "kv") and refusal["why"]
+    assert "software" in refusal and refusal["hardware"] is not None
+    left = (await c.request("DELETE", "/api/learned",
+                            params={"model": model, "key": refusal["key"]})).json()
+    assert left["refused"] == []
+    monkeypatch.delenv("FAKE_REFUSE_DTYPE")
+    second = await run_fit(c, app, slot="card0")
+    assert any(e.data["kv_cache_dtype"] == "auto" and e.data["outcome"] == "starting"
+               for e in second if e.type == "fit.attempt")
+    assert (await c.request("DELETE", "/api/learned",
+                            params={"model": model, "key": "nvfp4"})).status_code == 404
+    assert (await c.request("DELETE", "/api/learned", params={"model": model})).status_code == 200
+    assert (await c.get("/api/learned", params={"model": "no/such"})).status_code == 404
+
+
+async def test_the_box_s_rates_measured_by_a_fit_are_told(tmp_path, monkeypatch):
+    """A fit's first measure of a disk was not seen on the dashboard until a reload (the
+    user, 2026-12-14): what is measured anew is told, and what was known already is not."""
+    from vllm_untwisted import engine_env
+    from vllm_untwisted.store import Store
+
+    async def probe(script, request, launcher, timeout=0):
+        return {**({"link": {"uva_gbps": 20.0}} if "gpu" in request else {}),
+                **({"disk": {"gbps": 4.5}} if "files" in request else {})}
+    monkeypatch.setattr(engine_env, "run", probe)
+    snap = tmp_path / "snap"
+    snap.mkdir()
+    (snap / "model.safetensors").write_bytes(b"x")
+    store = Store(tmp_path / "s.db")
+    told = []
+    link = await fit.box_link(store, 0, snap, ["vllm"], measured=told.append)
+    assert told == [["link", "disk"]] and link.disk_gbps == 4.5
+    await fit.box_link(store, 0, snap, ["vllm"], measured=told.append)
+    assert told == [["link", "disk"]]
+    store.close()

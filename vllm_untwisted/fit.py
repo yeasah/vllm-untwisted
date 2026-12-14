@@ -690,6 +690,10 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
             if why is None and failure is not None and failure.kind == FailureKind.OCCUPIED:
                 why = "vLLM found too little of the cards free: something else held them"
                 hinder(why)     # and has let go since: the next start may get them
+            if why is None and failure is not None and failure.kind == FailureKind.DISK_FULL:
+                # The box's state, not the configuration's: nothing learned of it.
+                why = "a disk it writes to is full"
+                hinder(why)
             if why is not None:
                 attempt.outcome, attempt.detail = HINDERED, f"{why}; {attempt.detail}"
         attempt.memory = {k: float(facts[k]) for k in MEMORY_FACTS if k in facts} or None
@@ -1558,7 +1562,8 @@ PROBE = str(Path(__file__).with_name("bandwidth_probe.py"))
 
 
 async def box_link(store: Store, gpu: int | None, snapshot, launcher: Sequence[str],
-                   fresh: bool = False) -> D.Link | None:
+                   fresh: bool = False,
+                   measured: Callable[[list[str]], None] | None = None) -> D.Link | None:
     """This box's rates for expert misses: the link to `gpu`, and the disk the checkpoint
     at `snapshot` is on. Measured once each (`bandwidth_probe.py`), kept as observations,
     and measured again only if forgotten -- or `fresh`: asked for again, a disk changed or
@@ -1589,6 +1594,10 @@ async def box_link(store: Store, gpu: int | None, snapshot, launcher: Sequence[s
             store.observe(link_key, got["link"])
         if "disk" in got and disk_key:
             store.observe(disk_key, got["disk"])
+        # Told, for what shows the box's rates: a fit's first measure of a disk was not
+        # seen there until a reload (the user, 2026-12-14).
+        if measured is not None and (said := [k for k in ("link", "disk") if k in got]):
+            measured(said)
     link = store.observation(link_key) if link_key else None
     if link is None:
         return None
@@ -1625,7 +1634,8 @@ def _estimate(attempt: Attempt, moe: tuple[int, int], link: D.Link | None,
               prior: Prior | None = None) -> D.Estimate | None:
     """An attempt's decode slowdown, from its timed decode at its own placement. Where too
     much of it is misses to tell its resident time (`TRUSTED_SLOWDOWN`), one measured with
-    fewer is taken (`prior`), and the misses are the rest: what they cost against what the
+    fewer is taken (`prior`) -- or, with none measured, the one assumed -- and the misses
+    are the rest: what they cost against what the
     rates say is kept on the attempt (`miss_scale`), for what is predicted from it."""
     e = attempt.experts or {}
     placement, shape = D.Placement.of(e), _shape(e, moe)
@@ -1634,7 +1644,10 @@ def _estimate(attempt: Attempt, moe: tuple[int, int], link: D.Link | None,
     hit = attempt.decode.get("hit_pct")
     scale = D.calibrate(placement, None if hit is None else hit / 100)
     est = D.from_measurement(shape, placement, link, attempt.decode["warm_ms"], scale)
-    if est.slowdown > TRUSTED_SLOWDOWN and prior is not None and not prior.assumed \
+    # An assumed resident time too: a guess near the mark predicts better than what is left
+    # of 42 ms -- a fresh store's first start of Gemma 4 26B left 1.3 ms and gave up, as
+    # did Qwen3.8-Flash-Next's, 0.0 (the user, 2026-12-14).
+    if est.slowdown > TRUSTED_SLOWDOWN and prior is not None \
             and est.resident_ms < prior.resident_ms < est.token_ms and est.miss_ms:
         miss = est.token_ms - prior.resident_ms
         attempt.miss_scale = round(miss / est.miss_ms, 4)

@@ -1244,6 +1244,11 @@ class Store:
     # -- observations --------------------------------------------------------------
 
     @_locked
+    def unobserve(self, key: str) -> None:
+        self.db.execute("DELETE FROM observations WHERE key = ?", (key,))
+        self.db.commit()
+
+    @_locked
     def observe(self, key: str, value: dict) -> None:
         self.db.execute("INSERT OR REPLACE INTO observations VALUES (?, ?, ?)",
                         (key, json.dumps(value), _now()))
