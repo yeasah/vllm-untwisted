@@ -66,7 +66,11 @@ export function Engines() {
     const id = data.id as string;
     setEngines((prev) => {
       const next = new Map(prev);
-      if (data.state === "stopped" || data.state === "failed") next.delete(id);
+      // Failed, it stays -- apart from what runs -- until dismissed: its reason and its log
+      // are what someone needs to see (an engine dead while serving, 2026-12-14).
+      if (data.state === "stopped") next.delete(id);
+      // Dismissed, it is "stopping" to the manager: still a failure here until it is gone.
+      else if (data.state === "stopping" && prev.get(id)?.state === "failed") return prev;
       else next.set(id, { ...(prev.get(id) ?? {}), ...data } as Engine);
       return next;
     });
@@ -75,7 +79,7 @@ export function Engines() {
     // An engine the manager no longer has -- its end missed -- is not shown as if it ran.
     const live = data.live as string[] | undefined;
     if (live) setEngines((prev) => {
-      const gone = [...prev.keys()].filter((id) => !live.includes(id));
+      const gone = [...prev.keys()].filter((id) => !live.includes(id) && prev.get(id)!.state !== "failed");
       if (!gone.length) return prev;
       const next = new Map(prev);
       gone.forEach((id) => next.delete(id));
@@ -94,8 +98,9 @@ export function Engines() {
   });
 
   const stop = (id: string) => {
-    // Said at once, before the manager's own `stopping` event arrives.
-    setEngines((prev) => new Map(prev).set(id, { ...prev.get(id)!, state: "stopping" }));
+    // Said at once, before the manager's own `stopping` event arrives -- of one running.
+    setEngines((prev) => (prev.get(id)?.state === "failed" ? prev
+      : new Map(prev).set(id, { ...prev.get(id)!, state: "stopping" })));
     api.stopEngine(id).catch((x) => {
       // Gone already: nothing to stop, and nothing to show.
       if (x.status === 404) setEngines((prev) => { const n = new Map(prev); n.delete(id); return n; });
@@ -104,6 +109,8 @@ export function Engines() {
   };
 
   const ids = [...engines.keys()];
+  const running = [...engines.values()].filter((e) => e.state !== "failed");
+  const failed = [...engines.values()].filter((e) => e.state === "failed");
   return (
     <div className="engines">
       {error && <p className="error">{error} <button className="add" onClick={() => setError(null)}>×</button></p>}
@@ -125,15 +132,32 @@ export function Engines() {
                             onMeasured={setBox} onError={setError} />}
         </section>
       )}
+      {failed.length > 0 && (
+        <section className="card failedengines">
+          <h2 className="error">{failed.length === 1 ? "An engine failed" : `${failed.length} engines failed`}</h2>
+          <ul>
+            {failed.map((e) => (
+              <li key={e.id}>
+                <span className="mono">{e.id}</span> · {e.intent ?? e.config} · {e.slot}
+                {e.trial ? <span className="tag">fit trial</span> : null}
+                <span className="error"> -- {e.failure_summary ?? (e as { error?: string }).error ?? "failed"}</span>{" "}
+                <a className="quietlink" href={`#/engine/${encodeURIComponent(e.id)}`}>its log →</a>{" "}
+                {/* Not running: nothing to stop, only a record to put away. */}
+                <button className="add" onClick={() => stop(e.id)} title="put this record away: the engine is not running">dismiss</button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       <StartOne onError={setError} />
-      {!engines.size ? <p className="quiet">Nothing is running.</p> : (
+      {!running.length ? <p className="quiet">Nothing is running.</p> : (
         <table>
           <thead>
             <tr><th>engine</th><th>runs</th><th>slot</th><th>state</th>
               <th>started in</th><th>in flight</th><th /></tr>
           </thead>
           <tbody>
-            {[...engines.values()].map((e) => (
+            {running.map((e) => (
               <tr key={e.id}>
                 <td className="mono">
                   <i className="chip" style={{ background: colourOf(ids, e.id) }} />

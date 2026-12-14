@@ -499,6 +499,9 @@ def engine_event(engine: Engine, **extra) -> dict:
 async def launch(app: FastAPI, engine: Engine) -> Started | None:
     """Start a reserved engine, publishing as it goes. The one way an engine starts,
     whether a person asked for it or a request did."""
+    # Its process gone while it served: said, as its other ends are.
+    engine.supervisor.on_died = lambda: app.state.events.publish(
+        "engine.state", **engine_event(engine))
     app.state.events.publish("engine.state", **engine_event(engine, state="starting"))
     try:
         # What it reads, downloaded first: it starts offline (`Manager.launch`).

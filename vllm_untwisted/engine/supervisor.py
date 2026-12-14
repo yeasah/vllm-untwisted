@@ -74,6 +74,9 @@ class Supervisor:
         self.shm_root = shm_root
 
         self.record: EngineRecord | None = None
+        #: Called when a ready engine's process goes away by itself (`_watch_liveness`):
+        #: nothing else says so, and a client was left showing it ready (2026-12-14).
+        self.on_died: Callable[[], None] | None = None
         self._handle: EngineHandle | None = None
         self._stopping = asyncio.Lock()
         #: Called with each engine's handle the moment it is spawned -- before weight
@@ -284,6 +287,9 @@ class Supervisor:
                 exit_code=self._handle.returncode if self._handle else None,
                 log_tail=self.log_tail(),
             )
+            if self.on_died is not None:
+                with contextlib.suppress(Exception):
+                    self.on_died()
 
     async def _reap(self, grace: float = 10.0) -> None:
         if self._handle is not None:

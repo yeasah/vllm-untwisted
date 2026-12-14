@@ -25,6 +25,22 @@ describe("engines", () => {
   });
 });
 
+describe("an engine that dies", () => {
+  it("is said failed, apart from what runs, and dismissed rather than stopped", async () => {
+    serve("/api/engines", [{ ...engine, state: "ready" }]);
+    render(<Engines />);
+    expect(await screen.findByText("ready")).toBeTruthy();
+    act(() => FakeSource.last!.emit("engine.state", { ...engine, state: "failed",
+      failure_kind: "died_while_ready", failure_summary: "engine exited while serving" }));
+    expect(await screen.findByText("An engine failed")).toBeTruthy();
+    expect(screen.getByText(/engine exited while serving/)).toBeTruthy();
+    expect(screen.getByText("Nothing is running.")).toBeTruthy();    // not beside what runs
+    expect(screen.queryByRole("button", { name: "stop" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "dismiss" }));
+    await vi.waitFor(() => expect(screen.queryByText("An engine failed")).toBeNull());
+  });
+});
+
 describe("intents", () => {
   it("states the bounds, and a fit's grid and compromises when opened", async () => {
     serve("/api/intents", [{

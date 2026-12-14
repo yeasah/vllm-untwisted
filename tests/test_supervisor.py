@@ -90,11 +90,15 @@ async def test_a_start_that_times_out_does_not_leave_its_engine_running():
 
 
 async def test_dying_while_ready_is_a_failure_not_a_stop(sup):
+    told = []
+    sup.on_died = lambda: told.append(sup.state)
     await sup.start(cfg("--die-after-ready", "0.2"))
     assert sup.state is EngineState.READY
     await asyncio.sleep(1.0)
     assert sup.state is EngineState.FAILED
     assert sup.record.failure.kind is FailureKind.DIED_WHILE_READY
+    # Said, as it happens: a client otherwise showed it ready (2026-12-14).
+    assert told == [EngineState.FAILED]
     await sup.stop()
 
 
