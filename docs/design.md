@@ -37,6 +37,10 @@ ones made for a reason survive contact with the first refactor.
   - System knowledge: what is true of the stack
   - Most of tier 0 already exists
   - The transient characterizer
+- [Characterization: what the stack costs, measured offline](design/characterization.md)
+  - Why not the profiler
+  - The suite: sweeps, what is recorded, what is fitted
+  - Where results go, and as a gate for new software
 - [Identity: ids, names and handles](design/identity.md)
   - Identity: ids for the machine, names for people, handles for clients
 - [Configurations](design/configurations.md)
