@@ -31,7 +31,7 @@ import httpx
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 
-from vllm_untwisted import adapters, placement, probe, templates
+from vllm_untwisted import adapters, ngram_share, placement, probe, templates
 from vllm_untwisted import fingerprint as fp
 from vllm_untwisted.engine import EngineConfig, EngineState, Supervisor, orphans
 from vllm_untwisted.engine.session import Recorded
@@ -55,7 +55,12 @@ def needs(config: EngineConfig) -> list[tuple[str, str, bool]]:
     model = config.option("model")
     if isinstance(model, str) and model and not Path(model).is_dir():
         revision = str(config.option("revision") or "main")
+        table = config.env.get(ngram_share.ENV)
         if not adapters.weights_cached(model, revision):
+            out.append((model, revision, True))
+        elif table and ((snap := adapters.snapshot(model, table)) is None
+                        or not (snap / ngram_share.NGRAM_FILE).is_file()):
+            # Its n-gram tables another revision's, not here (`ngram_share`).
             out.append((model, revision, True))
     tokenizer = config.option("tokenizer")
     if isinstance(tokenizer, str) and tokenizer != model and not Path(tokenizer).is_dir():

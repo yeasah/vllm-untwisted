@@ -35,6 +35,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from vllm_untwisted import facts as F
+from vllm_untwisted import ngram_share
 from vllm_untwisted.engine.config import EngineConfig
 from vllm_untwisted.placement import WHOLE_BOX, Gpu
 from vllm_untwisted.requirements import KV_DTYPES as _ALL_KV_DTYPES
@@ -145,9 +146,11 @@ class Unrenderable(ValueError):
 
 
 def render(name: str, req: Requirements, model: CatalogueEntry, quant: CatalogueEntry,
-           facts: dict, slot: Slot, gpus: Sequence[Gpu]) -> list[Candidate]:
+           facts: dict, slot: Slot, gpus: Sequence[Gpu],
+           ngram_revision: str | None = None) -> list[Candidate]:
     """The candidates for one slot, ranked: those the estimate says fit first, the most
-    precise KV first, then the least offload."""
+    precise KV first, then the least offload. `ngram_revision`: another revision of the
+    quant's repo whose n-gram tables it loads instead of its own (`ngram_share`)."""
     cards = _cards(slot, gpus)
     degree = len(cards)
     vision = req.vision and F.multimodal(facts)
@@ -211,7 +214,7 @@ def render(name: str, req: Requirements, model: CatalogueEntry, quant: Catalogue
             on_disk = min(short - offloaded, max(experts - hosted - working, 0.0))
         est = Estimate(weights, kv, overhead, offloaded, budget, on_disk)
         config, notes = _config(name, req, model, quant, facts, slot, degree, vision,
-                                dtype, offloaded)
+                                dtype, offloaded, ngram_revision)
         if on_disk:
             notes.append(f"leaves {on_disk / GiB:.1f} GiB of experts on disk, read as they "
                          f"are routed to: the decode estimate says how much slower")
@@ -264,7 +267,8 @@ def _offloadable(req: Requirements, facts: dict, vision: bool) -> float:
 
 def _config(name: str, req: Requirements, model: CatalogueEntry, quant: CatalogueEntry,
             facts: dict, slot: Slot, degree: int, vision: bool, dtype: str,
-            offloaded: float) -> tuple[EngineConfig, list[str]]:
+            offloaded: float, ngram_revision: str | None = None
+            ) -> tuple[EngineConfig, list[str]]:
     notes: list[str] = []
     options: dict = {"model": quant.doc["repo"]}
     if req.revision != "main":
@@ -306,5 +310,8 @@ def _config(name: str, req: Requirements, model: CatalogueEntry, quant: Catalogu
         # With sliding layers, the window a request too: the plugin plans whole requests.
         reserve = F.sliding_reserve(facts, dtype, req.context, req.kv_reserve, req.concurrency)
         env["EXL3_KV_RESERVE"] = f"{round(reserve, 3):g}"
+        if ngram_revision:
+            env[ngram_share.ENV] = ngram_revision
+            notes.append(f"n-gram tables from {ngram_revision}, as every revision of the repo")
     budget = "whole box" if slot.id == WHOLE_BOX else slot.name
     return EngineConfig(name=f"{name} @ {budget}", options=options, env=env), notes

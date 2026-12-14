@@ -180,12 +180,31 @@ def size(request: dict) -> dict:
     """What a revision's files come to, as the hub lists them: what a download is out of."""
     from huggingface_hub import HfApi
 
-    try:
-        info = HfApi().model_info(request["repo"], revision=request.get("revision"),
-                                  files_metadata=True)
-    except Exception as exc:
-        raise SystemExit(f"cannot read {request['repo']}@{request.get('revision')}: {exc}") from exc
-    return {"bytes": sum(s.size or 0 for s in info.siblings or []), "commit": info.sha}
+    from fnmatch import fnmatch
+
+    total, commit = 0, None
+    for part in _parts(request):
+        try:
+            info = HfApi().model_info(part["repo"], revision=part.get("revision"),
+                                      files_metadata=True)
+        except Exception as exc:
+            raise SystemExit(f"cannot read {part['repo']}@{part.get('revision')}: {exc}") from exc
+        allow, ignore = part.get("allow"), part.get("ignore") or ()
+
+        def counted(name: str) -> bool:
+            return (allow is None or any(fnmatch(name, a) for a in allow)) and \
+                not any(fnmatch(name, i) for i in ignore)
+        total += sum(s.size or 0 for s in info.siblings or [] if counted(s.rfilename))
+        commit = commit or info.sha
+    return {"bytes": total, "commit": commit}
+
+
+def _parts(request: dict) -> list[dict]:
+    """The request, and what it says to fetch `then` -- of the same repo: a quant without
+    its n-gram tables, then another revision's (`ngram_share`)."""
+    keys = ("repo", "repo_type")
+    return [request, *({**{k: request.get(k) for k in keys}, **then}
+                       for then in request.get("then") or ())]
 
 
 def _progress_class(path: str):
@@ -243,7 +262,8 @@ def whoami(request: dict) -> dict:
 
 def snapshot(request: dict) -> dict:
     """Download a revision into the cache -- whole, as an engine serving it will read it, or
-    only the files `allow` names (an eval set's one model, without its traces). With
+    only the files `allow` names (an eval set's one model, without its traces), or all but
+    those `ignore` names (a quant without the n-gram tables it takes from another). With
     `progress`, a file to keep the bytes received and written in, as they come
     (`_progress_class`)."""
     from huggingface_hub import snapshot_download
@@ -252,9 +272,13 @@ def snapshot(request: dict) -> dict:
     if request.get("progress"):
         extra["tqdm_class"] = _progress_class(request["progress"])
     try:
-        local = Path(snapshot_download(request["repo"], revision=request.get("revision"),
-                                       repo_type=request.get("repo_type"),
-                                       allow_patterns=request.get("allow"), **extra))
+        local = None
+        for part in _parts(request):
+            got = Path(snapshot_download(part["repo"], revision=part.get("revision"),
+                                         repo_type=part.get("repo_type"),
+                                         allow_patterns=part.get("allow"),
+                                         ignore_patterns=part.get("ignore"), **extra))
+            local = local or got
         if extra:
             extra["tqdm_class"].flush(force=True)
     except Exception as exc:

@@ -35,6 +35,7 @@ from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 
 from vllm_untwisted.api import access
 from vllm_untwisted.api.events import CLOSED, EventBus
+from vllm_untwisted import ngram_share
 from vllm_untwisted import (adapters, choose, decode_cost, devices, engine_env, evals, facts, fit,
                             hub_index, placement, practical, probe, regress, render, selection,
                             storage, templates)
@@ -988,7 +989,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         for slot in slots:
             try:
                 cands = render.render(intent.name, req, model, quant, found, slot,
-                                      manager.as_vllm_sees())
+                                      manager.as_vllm_sees(),
+                                      _ngram_source(quant.doc["repo"], req.revision))
             except render.Unrenderable as exc:
                 out.append((slot, [], str(exc)))
                 continue
@@ -1937,7 +1939,13 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
 
     async def _download(job: dict) -> None:
         bus: EventBus = app.state.events
-        request = {"repo": job["repo"], "revision": job["revision"]}
+        request: dict = {"repo": job["repo"], "revision": job["revision"]}
+        table = job.get("table")
+        if table:
+            # Its own files without its tables, then the chosen tables if not here.
+            request["ignore"] = [ngram_share.NGRAM_FILE]
+            if not _table_here(job["repo"], table):
+                request["then"] = [{"revision": table, "allow": [ngram_share.NGRAM_FILE]}]
         blobs = hub_cache() / f"models--{job['repo'].replace('/', '--')}" / "blobs"
         try:
             size = await templates.run({"op": "size", **request}, DEFAULT_LAUNCHER,
@@ -1946,7 +1954,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
             # Room for it, before a byte is fetched: a download that fills the disk part
             # way leaves a snapshot of some shards, which reads as the revision until
             # something looks closely (2026-12-11).
-            there = _snapshot_bytes(job["repo"], job["revision"])
+            there = _snapshot_bytes(job["repo"], job["revision"],
+                                    without=ngram_share.NGRAM_FILE if table else None)
             on = hub_cache()
             while not on.exists() and on != on.parent:
                 on = on.parent                  # a cache not made yet is on its parent's disk
@@ -2379,7 +2388,31 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                                        "cached": _cached(repo, r)} for r in revisions]})
         return out
 
-    def _cached(repo: str, revision: str) -> bool:
+    def _ngram_source(repo: str, revision: str) -> str | None:
+        """The revision whose n-gram tables `revision` loads instead of its own, or None --
+        no tables, or its own the ones chosen (`ngram_share.choose`): of the revisions of the
+        repo whose facts are known, the most precise tables, downloaded where peers are."""
+        rows = app.state.store.db.execute(
+            "SELECT revision, facts FROM model_facts WHERE repo = ?", (repo,)).fetchall()
+        tables, mine = {}, False
+        for rev, doc in rows:
+            f = json.loads(doc)
+            if not facts.exl3(f) or not ngram_share.has_tables(f.get("config") or {}):
+                continue
+            # Read without its own tables -- downloaded without them -- its facts say none.
+            tables[rev] = (f.get("bytes") or {}).get("engram", 0)
+            mine = mine or rev == revision
+        if not mine:
+            return None
+        here = {r for r in tables if _table_here(repo, r)}
+        chosen = ngram_share.choose(tables, here)
+        return chosen if chosen != revision else None
+
+    def _table_here(repo: str, revision: str) -> bool:
+        snap = snapshot(repo, revision)
+        return snap is not None and (snap / ngram_share.NGRAM_FILE).is_file()
+
+    def _cached(repo: str, revision: str, table: str | None | type = ...) -> bool:
         """Whether a revision's weights are all here, to start an engine on: every file its
         index names (`weights_cached`), and besides -- that alone passed a download stopped
         part way, 36 MiB of a 27B's 2.20bpw beside 313 MiB of blobs never finished, and the
@@ -2388,11 +2421,19 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         - with no index to go by, no download of the repo stopped part way."""
         if not adapters.weights_cached(repo, revision):
             return False
+        # Its n-gram tables another revision's (`ngram_share`): those here, and its own
+        # files without them.
+        table = _ngram_source(repo, revision) if table is ... else table
+        if table is not None and not _table_here(repo, table):
+            return False
         known = app.state.store.model_facts(repo, revision)
         f = known["facts"] if known else None
         if f and (f.get("complete") or f.get("source") == "hub"):
-            total = (f.get("bytes") or {}).get("total") or 0
-            if total and _snapshot_bytes(repo, revision) < WHOLE_SHARE * total:
+            b = f.get("bytes") or {}
+            total = (b.get("total") or 0) - (b.get("engram", 0) if table else 0)
+            held = _snapshot_bytes(repo, revision,
+                                   without=ngram_share.NGRAM_FILE if table else None)
+            if total and held < WHOLE_SHARE * total:
                 return False
         snap = snapshot(repo, revision)
         if snap is not None and not (snap / "model.safetensors.index.json").is_file():
@@ -2415,7 +2456,12 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
             app.state.events.publish("engine.state", **engine_event(engine, state="starting"))
             try:
                 if weights:
-                    problem = await _fetch_weights(repo, revision)
+                    # The n-gram tables its configuration names, not as chosen now: the
+                    # engine reads those (`ngram_share`).
+                    config = engine.entry.config
+                    problem = await _fetch_weights(
+                        repo, revision, table=config.env.get(ngram_share.ENV)
+                        if repo == config.option("model") else None)
                 else:
                     job = _download_job(repo, revision)
                     await asyncio.shield(job["task"])
@@ -2429,14 +2475,17 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
 
     app.state.ensure_local = _ensure_local
 
-    def _download_job(repo: str, revision: str) -> dict:
+    def _download_job(repo: str, revision: str, table: str | None | type = ...) -> dict:
         """The download of a revision in progress, or a new one: one at a time per revision,
-        whoever asks -- the guide, or a fit about to start it."""
+        whoever asks -- the guide, or a fit about to start it. Without its n-gram tables
+        where it loads another revision's (`table`, as `_ngram_source` says unless given),
+        and those after, if they are not here."""
         key = f"{repo}@{revision}"
         job = app.state.downloads.get(key)
         if job is not None and job["state"] == "running":
             return job
-        job = {"key": key, "repo": repo, "revision": revision, "state": "running",
+        table = _ngram_source(repo, revision) if table is ... else table
+        job = {"key": key, "repo": repo, "revision": revision, "table": table, "state": "running",
                "bytes": 0, "total": None, "error": None, "waiting": 0,
                "rate": None, "eta_s": None, "stalled_s": 0.0}
         app.state.downloads[key] = job
@@ -2444,15 +2493,16 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         return job
 
     async def _fetch_weights(repo: str, revision: str,
-                             announce=lambda: None) -> str | None:
+                             announce=lambda: None, table: str | None | type = ...) -> str | None:
         """Download a revision before an engine is started on it, or say why it could not
         be: left to the engine, a download holds a slot for as long as it takes, and a long
         one ends in the start timing out. Shielded, so a fit cancelled meanwhile leaves the
         download to finish -- it is the same download next time."""
-        if _cached(repo, revision):
+        table = _ngram_source(repo, revision) if table is ... else table
+        if _cached(repo, revision, table):
             return None
         announce()
-        job = _download_job(repo, revision)
+        job = _download_job(repo, revision, table)
         # Counted while it waits: a download something waits on is not one to cancel.
         job["waiting"] += 1
         try:
@@ -2746,8 +2796,10 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                     continue
                 one = _replace(req, quant=c.quant_id, revision=c.revision, select=None)
                 try:
-                    cands = render.render(intent.name, one, model, store.get_entry(c.quant_id),
-                                          found[c.key], slot, manager.as_vllm_sees())
+                    entry = store.get_entry(c.quant_id)
+                    cands = render.render(intent.name, one, model, entry, found[c.key], slot,
+                                          manager.as_vllm_sees(),
+                                          _ngram_source(entry.doc["repo"], c.revision))
                 except render.Unrenderable:
                     continue
                 if cands:
@@ -3087,7 +3139,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
             if config.option("model") != repo:
                 return False
             asked = config.option("revision")
-            return (asked or "main") in names
+            # Or loads its n-gram tables, from another revision (`ngram_share`).
+            return (asked or "main") in names or config.env.get(ngram_share.ENV) in names
         run = {i.configuration_id for i in store.intents()} | \
             {f.config_id for f in store.fits() if f.config_id}
         naming = [e for e in store.list() if names_it(e.config)]
@@ -3488,16 +3541,16 @@ REGRESS_POLL_S = 5.0
 DISK_MARGIN = 2 * 2**30
 
 
-def _snapshot_bytes(repo: str, revision: str) -> int:
+def _snapshot_bytes(repo: str, revision: str, without: str | None = None) -> int:
     """What a revision's snapshot already holds, its links followed: what a download of it
-    need not fetch again."""
+    need not fetch again -- less the file `without` names, where it is not to be fetched."""
     snap = snapshot(repo, revision)
     if snap is None:
         return 0
     total = 0
     for f in snap.rglob("*"):
         try:
-            if f.is_file():
+            if f.is_file() and f.name != without:
                 total += f.stat().st_size
         except OSError:
             continue
