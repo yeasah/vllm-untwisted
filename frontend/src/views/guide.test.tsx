@@ -115,6 +115,15 @@ describe("guide", () => {
     expect(created[0]).toMatchObject({ handle: "coder", name: "coder" });
   });
 
+  it("starts the handle as the model's part of its name, and keeps one typed", async () => {
+    setup();
+    await surveyed();
+    const handle = screen.getByPlaceholderText("e.g. coder") as HTMLInputElement;
+    expect(handle.value).toBe("M");                           // Org/M: the model's part
+    fireEvent.change(handle, { target: { value: "M-chat" } });
+    expect(handle.value).toBe("M-chat");
+  });
+
   it("lets a number be cleared and retyped", async () => {
     setup();
     await surveyed();

@@ -4,7 +4,7 @@
 // as it happens -- read back whole for a page opened part way through (`GET /api/fit`) --
 // and what each slot's fit found.
 import { useCallback, useEffect, useState } from "react";
-import { api, type Bounds, type Intent, type Point, type SlotInfo, type QueuedFit } from "../api/client";
+import { api, type Bounds, type Intent, type Point, type SlotInfo, type QueuedFit, type Learned } from "../api/client";
 import { useEvents } from "../api/events";
 import { CancelFit } from "../components/CancelFit";
 import { RunsAs } from "../components/RunsAs";
@@ -41,12 +41,20 @@ export function FitView() {
   const [running, setRunning] = useState<{ intent: string; name: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [refresh, setRefresh] = useState(0);
+  // Its place in the queue, while it waits behind another fit.
+  const [queuedAt, setQueuedAt] = useState<number | null>(null);
 
   const load = useCallback(() => {
     if (!id) return;
     setError(null);
     api.intents().then((all) => setIntent(all.find((i) => i.id === id) ?? null)).catch((e) => setError(e.message));
     api.slotList().then((s) => setSlots(s.filter((x) => !x.unusable))).catch(() => {});
+    // This intent's place in the queue, as the manager has it: not another page's -- one
+    // queued there left every other intent's page unable to queue (the user, 2026-12-14).
+    api.fitQueue().then((q) => {
+      const at = q.findIndex((x) => x.intent === id);
+      setQueuedAt(at < 0 ? null : at + 1);
+    }).catch(() => setQueuedAt(null));
     api.currentFit().then((log) => {
       setRunning(log && log.state === "running" ? { intent: log.intent, name: log.name } : null);
       if (log && log.state === "running" && log.intent === id) setAsked(false);
@@ -77,8 +85,6 @@ export function FitView() {
 
   // Asked for and not yet begun -- or ended: the buttons say so until the stream does.
   const [asked, setAsked] = useState(false);
-  // Its place in the queue, while it waits behind another fit.
-  const [queuedAt, setQueuedAt] = useState<number | null>(null);
   useEvents("fit.queue", ({ data }) => {
     const at = (data.queue as QueuedFit[]).findIndex((q) => q.intent === id);
     setQueuedAt(at < 0 ? null : at + 1);
@@ -155,7 +161,8 @@ export function FitView() {
             <span className="quiet">Slots:</span>
             {slots.map((s) => (
               <label key={s.id} className="check">
-                <input type="checkbox" checked={!excluded.includes(s.name)} disabled={!!running}
+                {/* Fixed only for the fit under way: one to queue takes its own. */}
+                <input type="checkbox" checked={!excluded.includes(s.name)} disabled={mine || queuedAt !== null}
                        onChange={(e) => setExcluded(e.target.checked ? excluded.filter((x) => x !== s.name)
                                                                      : [...excluded, s.name])} />
                 {s.name}
@@ -208,7 +215,54 @@ export function FitView() {
         {mine && <p className="note">A fit is under way: this is what the last one found, until it finishes.</p>}
         <Fits key={refresh} intent={id} />
       </section>
+
+      {intent.model && <LearnedFacts key={`learned-${refresh}`} model={intent.model} />}
     </div>
+  );
+}
+
+/** What fits learned of the model and act on now -- KV types and quants ruled out, each
+ * backend's cost -- with a way to forget any of it: what was learned wrongly (a full disk
+ * read as two KV types refused) is otherwise believed until the software changes. */
+function LearnedFacts({ model }: { model: string }) {
+  const [known, setKnown] = useState<Learned | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => { api.learned(model).then(setKnown).catch((e) => setError(e.message)); }, [model]);
+  const forget = (what: { key?: string; kind?: "backend" }) =>
+    api.forgetLearned(model, what).then(setKnown).catch((e) => setError(e.message));
+  if (error) return <section className="card"><p className="error">{error}</p></section>;
+  if (!known) return null;
+  const where = (s: { software: string | null; hardware: string | null }) =>
+    [s.hardware, s.software].filter(Boolean).join(", ");
+  const nothing = !known.refused.length && !known.backend.length;
+  return (
+    <section className="card">
+      <h2>What fits have learned of {known.model}</h2>
+      {nothing ? <p className="quiet">Nothing: no KV type or quant ruled out, no backend's cost measured.</p> : <>
+        <p className="quiet">
+          Acted on by every fit of this model on the same software and kind of card. Forget what is wrong,
+          and the next fit finds out again.
+        </p>
+        <ul className="learned">
+          {known.refused.map((r) => (
+            <li key={`${r.key}-${where(r)}`}>
+              <b>{r.kind === "quant" ? `${r.what}: its weights do not load` : `${r.what} KV refused`}</b>
+              <span className="quiet"> -- {r.why} ({where(r)})</span>{" "}
+              <Act className="add" run={() => forget({ key: r.key })}>forget</Act>
+            </li>
+          ))}
+          {known.backend.map((b) => (
+            <li key={`backend-${where(b)}`}>
+              <b>backend costs</b>{" "}
+              {Object.entries(b.costs).map(([d, g]) => `${d} ${g} GiB`).join(", ")}
+              <span className="quiet"> ({where(b)})</span>{" "}
+              <Act className="add" run={() => forget({ kind: "backend" })}>forget</Act>
+            </li>
+          ))}
+        </ul>
+        <Act run={() => forget({})}>Forget all of it</Act>
+      </>}
+    </section>
   );
 }
 

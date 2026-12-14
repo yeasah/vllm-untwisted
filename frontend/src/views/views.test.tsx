@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { FakeSource, serve } from "../test-setup";
+import { FakeSource, responses, serve } from "../test-setup";
 import { Engines } from "./Engines";
 import { Intents } from "./Intents";
 
@@ -537,6 +537,49 @@ describe("things started say so at once", () => {
     // Nothing kept: what it asks is the next thing to change.
     act(() => FakeSource.last!.emit("fit.done", { intent: "int_1", name: "Coder", fitted: [] }));
     expect(await screen.findByRole("button", { name: "Edit the model" })).toBeTruthy();
+    window.location.hash = "";
+  });
+});
+
+describe("queueing a fit behind another", () => {
+  it("takes its own slots, and is not held back by another intent queued", async () => {
+    const { FitView } = await import("./FitView");
+    window.location.hash = "#/fit/int_1";
+    serve("/api/intents", [{ id: "int_1", name: "Coder", handle: "coder", model: "Org/M", modes: [], runs: [],
+      former_handles: [], requirements: { quant: "EXL3", revision: "4.0bpw", at_least: { context: 32768, sequences: 1 } } }]);
+    serve("/api/slots", [{ id: "slot_a", name: "card0", gpus: [0], vram_gib: 15, unusable: null }]);
+    serve("/api/intents/int_1/fits", []);
+    serve("/api/fit", { state: "running", intent: "int_2", name: "Other", events: [] });
+    serve("/api/fit/queue", [{ id: "q1", intent: "int_3", name: "Third" }]);
+    render(<FitView />);
+    const queue = await screen.findByRole("button", { name: "Queue the fit" });
+    expect((queue as HTMLButtonElement).disabled).toBe(false);
+    const box = (await screen.findByLabelText("card0")) as HTMLInputElement;
+    expect(box.disabled).toBe(false);
+    window.location.hash = "";
+  });
+});
+
+describe("what fits learned", () => {
+  it("lists what is believed of the model, and forgets it on asking", async () => {
+    const { FitView } = await import("./FitView");
+    window.location.hash = "#/fit/int_1";
+    serve("/api/intents", [{ id: "int_1", name: "Coder", handle: "coder", model: "Org/M", modes: [], runs: [],
+      former_handles: [], requirements: { quant: "EXL3", revision: "4.0bpw", at_least: { context: 32768, sequences: 1 } } }]);
+    serve("/api/slots", []);
+    serve("/api/intents/int_1/fits", []);
+    serve("/api/fit", null);
+    serve("/api/learned?model=Org%2FM", { model: "Org/M", backend: [], refused: [
+      { what: "fp8", key: "fp8", kind: "kv", why: "fp8 KV did not start: exited with code 1",
+        software: "0.35 0.0.1 abc", hardware: "sm_120" }] });
+    serve("/api/learned?model=Org%2FM&key=fp8", { model: "Org/M", backend: [], refused: [] });
+    // Whatever an earlier test left as fetch: the table, for a DELETE as for a GET.
+    vi.stubGlobal("fetch", async (path: string) => (path in responses
+      ? new Response(JSON.stringify(responses[path])) : new Response("{}", { status: 404 })));
+    render(<FitView />);
+    expect(await screen.findByText("fp8 KV refused")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "forget" }));
+    expect(await screen.findByText(/Nothing: no KV type or quant ruled out/)).toBeTruthy();
     window.location.hash = "";
   });
 });

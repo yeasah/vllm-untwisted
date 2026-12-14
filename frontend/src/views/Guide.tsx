@@ -723,6 +723,10 @@ export function Guide({ edit = false }: { edit?: boolean }) {
                     // positions it -- where the KLD mix starts.
                     setDraft((d) => ({
                       ...d, model: m.name, quant: "", revision: "", modes: [], lines: null,
+                      // The model's part of its name, as clients often want it -- or the
+                      // start of what they do. Not over one typed, nor an intent's own.
+                      handle: !d.editing && (!d.handle || d.handle === suggestedHandle(d.model))
+                        ? suggestedHandle(m.name) : d.handle,
                       minBits: 0, pinned: null, quantMode: "evals", chart: "kld",
                       rule: { family: "", use: m.use === "agentic" ? "agentic" : "chat", rank_by: "kld", limits: [] },
                       bounds: { ...d.bounds, prefer: d.bounds.prefer.includes("quality") ? d.bounds.prefer
@@ -1244,6 +1248,12 @@ function RungRange({ rungs, range, onChange }: {
 const billions = (n: number) => `${n >= 10e9 ? Math.round(n / 1e9) : (n / 1e9).toFixed(1)}B`;
 
 /** What makes a handle unusable, as the store would say (store/ids.py), or null. */
+/** A handle for a model: the part of its name after the publisher's -- gemma-4-26B-A4B-it
+ * for google/gemma-4-26B-A4B-it -- with anything a handle cannot hold made a '-'. */
+export function suggestedHandle(model: string): string {
+  return (model.split("/").pop() ?? "").replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64);
+}
+
 export function handleIssue(handle: string): string | null {
   if (!handle) return null;
   if (handle.length > 64) return "at most 64 characters";

@@ -11,3 +11,11 @@ describe("what a fit is fitting to, in words", () => {
     expect(priorities([])).toBe("none");
   });
 });
+
+describe("a model's handle", () => {
+  it("is its name after the publisher's, made a handle", async () => {
+    const { suggestedHandle } = await import("./views/Guide");
+    expect(suggestedHandle("google/gemma-4-26B-A4B-it")).toBe("gemma-4-26B-A4B-it");
+    expect(suggestedHandle("Org/M (beta)")).toBe("M-beta");
+  });
+});

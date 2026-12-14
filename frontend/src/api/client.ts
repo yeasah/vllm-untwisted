@@ -57,6 +57,14 @@ export class ApiError extends Error {
   }
 }
 
+/** What fits learned of a base model and believe now, each where it was learned. */
+export interface Learned {
+  model: string;
+  refused: { what: string; key: string; kind: "kv" | "quant"; why: string | null;
+             software: string | null; hardware: string | null }[];
+  backend: { software: string | null; hardware: string | null; costs: Record<string, number> }[];
+}
+
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
   const r = await send(method, path, body);
   return (r.status === 204 ? undefined : await r.json()) as T;
@@ -526,6 +534,10 @@ export const api = {
     call<{ id: string; name: string; content: string; fitted: boolean }>("GET", `/api/configs/${encodeURIComponent(ref)}/yaml`),
   putConfigYaml: (ref: string, content: string) =>
     call<unknown>("PUT", `/api/configs/${encodeURIComponent(ref)}/yaml`, { content }),
+  learned: (model: string) =>
+    call<Learned>("GET", `/api/learned?model=${encodeURIComponent(model)}`),
+  forgetLearned: (model: string, what: { key?: string; kind?: "backend" } = {}) =>
+    call<Learned>("DELETE", `/api/learned?${new URLSearchParams({ model, ...what })}`),
   clearIncomplete: (kind: string, repo: string) =>
     call<{ freed: number }>("POST", "/api/storage/incomplete", { kind, repo }),
   hfToken: () => call<{ set: boolean; from: "settings" | "environment" | null; hint: string | null }>("GET", "/api/settings/hf-token"),
