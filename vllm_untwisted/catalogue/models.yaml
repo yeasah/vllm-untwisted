@@ -63,19 +63,26 @@ models:
 #   - name: 'EXL3-turboderp-SC'
 #     repo: 'turboderp/Inkling-2-Mini-exl3'
 #     revisions: 'sc_[0-9.]+bpw.*'
-#   loras:
-#   - name: 'OpenUncensored'
-#     repo: 'OpenUncensored/Inkling-2-Mini-Uncensored-LoRA'
-#   - name: 'pi-adapted'
-#     repo: 'harness-hub/Inkling-2-Mini-pi-adapted'
-#   - name: 'hermes-adapted'
-#     repo: 'harness-hub/Inkling-2-Mini-hermes-adapted'
-#   - name: 'codex-adapted'
-#     repo: 'harness-hub/Inkling-2-Mini-codex-adapted'
-#   - name: 'Cyber'
-#     repo: 'sergiogmn/Inkling-2-Mini-Cyber-LoRA'
-#   - name: 'Prime'
-#     repo: 'nokeepai/Inkling-2-Mini-Prime-LoRA'
+
+- model: 'mistralai/Mistral-Small-4-119B-2603'
+  min_vram: 24
+  tool_parser: mistral
+  reasoning_parser: mistral
+  spec_models:
+  - method: 'eagle'
+    model: 'mistralai/Mistral-Small-4-119B-2603-eagle'
+    num_speculative_tokens: 3
+    max_model_len: 65536
+  - method: 'dspark'
+    model: 'RedHatAI/Mistral-Small-4-119B-2603-speculator.dspark'
+    num_speculative_tokens: 7
+  - method: 'dflash'
+    model: 'RedHatAI/Mistral-Small-4-119B-2603.dflash'
+    num_speculative_tokens: 7
+  quants:
+  - name: 'EXL3-turboderp'
+    repo: 'turboderp/Mistral-Small-4-119B-2603-exl3'
+    revisions: '[0-9.]+bpw'
 
 # recipe: attention-backend FLASHMLA_SPARSE
 - model: 'tencent/Hy4-flash'
@@ -778,6 +785,9 @@ models:
       type: 'hf_repo'
       repo: 'harness-hub/LFM3-1.7B-hermes'
   quants:
+  - name: 'EXL3-yeasah'
+    repo: 'yeasah/LFM3-1.7B-exl3'
+    revisions: '.*bpw.*'
   - name: 'EXL3-Trisert'
     repo: 'Trisert/LFM3-1.7B-exl3'
     revisions: '.*bpw.*'
