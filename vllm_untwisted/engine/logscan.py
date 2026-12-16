@@ -202,9 +202,12 @@ FAILURES: tuple[tuple[Pattern, FailureKind], ...] = (
     # Triton attention backend on NVIDIA GeForce RTX 3060 (compute capability 8.6); native
     # FP8 (fp8e4nv) requires SM89+" -- gemma-4-26B on a 3060, where Qwen4's backend takes
     # fp8 (the user, 2026-12-12): what a refusal is learned against, model and card.
+    # And vLLM's config validation, before any backend is chosen: "nvfp4 KV cache is not
+    # supported with MLA (Multi-head Latent Attention) backends" -- mistral-small-4
+    # (the user, 2026-12-16).
     (_p("kv_unsupported", r"kv_cache_dtype not supported|no attention backend takes "
-        r"kv_cache_dtype|KV cache is not supported by the \S+ attention backend", LIKELY),
-     FailureKind.KV_UNSUPPORTED),
+        r"kv_cache_dtype|KV cache is not supported (?:by the \S+ attention backend|with \S+)",
+        LIKELY), FailureKind.KV_UNSUPPORTED),
     # vLLM's check of free memory against the budget before it loads anything
     # (`v1/worker/utils.py`): not the configuration's fault. Read from its source.
     (_p("occupied", r"reduce GPU memory used by other processes", LIKELY),

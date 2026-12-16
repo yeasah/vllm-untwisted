@@ -237,7 +237,13 @@ def test_a_kv_type_refused_by_the_backend_on_this_card_is_a_kv_refusal():
         "['kv_cache_dtype not supported']",
         "(EngineCore pid=901) ERROR ValueError: FP8 KV cache is not supported by the Triton "
         "attention backend on NVIDIA GeForce RTX 3060 (compute capability 8.6); native FP8 "
-        "(fp8e4nv) requires SM89+. Re-run with --kv-cache-dtype bfloat16."):
+        "(fp8e4nv) requires SM89+. Re-run with --kv-cache-dtype bfloat16.",
+        # mistral-small-4, refused by vLLM's config validation (the user, 2026-12-16).
+        "  Value error, nvfp4 KV cache is not supported with MLA (Multi-head Latent Attention) "
+        "backends. Please use a different --kv-cache-dtype (e.g., 'fp8', 'auto', or "
+        "'nvfp4_ds_mla' with a sparse MLA backend) for MLA models such as DeepSeek. "
+        "[type=value_error, input_value=ArgsKwargs((), {'model_co... 'shutdown_timeout': 0}), "
+        "input_type=ArgsKwargs]"):
         s = LogScanner()
         s.feed(line)
         assert s.failure_kind == FailureKind.KV_UNSUPPORTED, line
