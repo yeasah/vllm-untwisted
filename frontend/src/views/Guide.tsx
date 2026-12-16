@@ -327,11 +327,21 @@ export function Guide({ edit = false }: { edit?: boolean }) {
   // request at once holds its window there, whatever its length; four at a reserve of one
   // left four requests about 9K each (the user, 2026-12-13). Not an edit's, nor a count
   // someone chose.
+  // And given back when the model changes to one without: concurrency is still worth having
+  // where it is cheap (the user, 2026-12-15) -- unless the one set here was changed since.
   const windowed = !!facts?.request_window_gib;
+  const oneForWindows = useRef(false);
   useEffect(() => {
-    if (!windowed || draft.editing) return;
-    if (bounds.at_least.sequences === FRESH.bounds.at_least.sequences && bounds.at_least.kv_reserve === 1) {
+    if (draft.editing) return;
+    if (windowed && bounds.at_least.sequences === FRESH.bounds.at_least.sequences
+        && bounds.at_least.kv_reserve === 1) {
+      oneForWindows.current = true;
       set((b) => { b.at_least.sequences = 1; return b; });
+    } else if (!windowed && oneForWindows.current) {
+      oneForWindows.current = false;
+      if (bounds.at_least.sequences === 1) {
+        set((b) => { b.at_least.sequences = FRESH.bounds.at_least.sequences; return b; });
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [windowed]);

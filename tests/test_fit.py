@@ -2635,3 +2635,31 @@ async def test_the_box_s_rates_measured_by_a_fit_are_told(tmp_path, monkeypatch)
     await fit.box_link(store, 0, snap, ["vllm"], measured=told.append)
     assert told == [["link", "disk"]]
     store.close()
+
+
+async def test_a_slot_out_of_the_intent_s_reach_is_not_stale_for_ever(box, monkeypatch):
+    """An intent changed so that it can no longer start in a slot kept that slot's old fit,
+    stale for ever: offered for every refit, and part of each (the user, 2026-12-15). The
+    slot is recorded as out of reach instead -- what was kept there goes -- and only a
+    change of the intent makes it worth fitting again."""
+    from vllm_untwisted import render
+    c, store, app = box
+    await run_fit(c, app, slot="card0")
+    intent = store.get_intent("Coder")
+    card0 = next(s for s in app.state.manager.slots() if s.name == "card0")
+    assert store.get_fit(intent.id, card0.id).config_id is not None
+    # Changed past the slot: a context its old fit does not provide -- stale.
+    store.update_intent("Coder", requirements=dataclasses.replace(
+        intent.requirements, context=intent.requirements.context + 16384))
+    assert any("card0" in n["slots"] for n in (await c.get("/api/fits/needed")).json())
+    monkeypatch.setattr(render, "out_of_reach", lambda cands, what="": "its weights alone need 40 GiB")
+    events = await run_fit(c, app, slot="card0")
+    assert [e.data["outcome"] for e in events if e.type == "fit.slot"] == ["unrenderable"]
+    now = store.get_fit(intent.id, card0.id)
+    assert now.config_id is None and "40 GiB" in now.doc["unrenderable"]
+    assert store.get("Coder @ card0") is None                 # what it kept there is gone
+    needed = (await c.get("/api/fits/needed")).json()
+    assert not any("card0" in n["slots"] for n in needed if n["intent"] == intent.id)
+    [shown] = [f for f in (await c.get(f"/api/intents/{intent.id}/fits")).json()
+               if f["slot"] == "card0"]
+    assert "40 GiB" in shown["unrenderable"]

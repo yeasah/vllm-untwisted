@@ -803,4 +803,34 @@ describe("guide, a sliding-window model's concurrency", () => {
     await waitFor(() => expect(most.querySelector("input")!.value).toBe("1"));
     expect(most.textContent).toMatch(/not free on this model.*about 0.4 GiB in 8-bit KV/);
   });
+
+  it("gives the four back when another model, without sliding windows, is chosen", async () => {
+    setup();
+    serve("/api/catalogue", [
+      { id: "cat_m", name: "Org/M", entries: { quant: [{ id: "cat_q", name: "EXL3", repo: "org/m" }] } },
+      { id: "cat_n", name: "Org/N", entries: { quant: [{ id: "cat_qn", name: "EXL3", repo: "org/n" }] } }]);
+    serve("/api/quants?model=Org%2FN", [{ id: "cat_qn", name: "EXL3", repo: "org/n", family: "exl3",
+      revisions: [{ revision: "4.0bpw", bits: 4, cached: true }] }]);
+    serve("/api/facts?repo=org%2Fm&revision=4.0bpw", { summary: {
+      architecture: "M", max_position_embeddings: 262144, weights_gib: 7.0, vram_gib: 6.2, vision_gib: 0,
+      request_window_gib: { auto: 0.8, fp8: 0.4 } } });
+    serve("/api/facts?repo=org%2Fn&revision=4.0bpw", { summary: {
+      architecture: "N", max_position_embeddings: 262144, weights_gib: 7.0, vram_gib: 6.2, vision_gib: 0 } });
+    const previous = globalThis.fetch;
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (path !== "/api/quants/select") return previous(path, init);
+      const n = String(init?.body).includes("Org/N");
+      return new Response(JSON.stringify({ choices: [n ? { ...choice("4.0bpw", 0.004), quant_id: "cat_qn" }
+                                                      : choice("4.0bpw", 0.004)], left: [], why: null }));
+    });
+    render(<Guide />);
+    await chooseModel();
+    fireEvent.click(screen.getByText(/· Concurrency$/));
+    const most = () => (screen.getByText(/Most requests at once/)).closest("label")!.querySelector("input")!;
+    await waitFor(() => expect(most().value).toBe("1"));
+    fireEvent.click(screen.getByText(/· Model$/));
+    await chooseModel("N");
+    fireEvent.click(screen.getByText(/· Concurrency$/));
+    await waitFor(() => expect(most().value).toBe("4"));
+  });
 });

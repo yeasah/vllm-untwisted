@@ -126,10 +126,14 @@ class EvalSet:
 
 def served_gib(sizes: dict | None) -> float | None:
     """The cards' size axis: language-model weights, without the input embedding, a vision
-    encoder or the MTP head."""
+    encoder or the MTP head -- unless the member stores no head of its own (`head` 0): a
+    tied checkpoint's head is its embedding, on the card all the same. LFM3-1.7B's GGUFs
+    store none, its EXL3 quants a quantized one; without the embedding the GGUFs read as if
+    they served with no head at all (the user, 2026-12-15)."""
     if not sizes or not sizes.get("total"):
         return None
-    return (sizes["total"] - sizes.get("embed", 0) - sizes.get("encoder", 0)
+    tied = "head" in sizes and not sizes["head"]
+    return (sizes["total"] - (0 if tied else sizes.get("embed", 0)) - sizes.get("encoder", 0)
             - sizes.get("mtp", 0)) / GiB
 
 

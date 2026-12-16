@@ -46,6 +46,8 @@ export interface Fit {
   attempts: Record<string, unknown>[];
   points: Point[];
   compromises: Compromise[];
+  /** Nothing of it can start in the slot as it stands, and why. */
+  unrenderable?: string | null;
   /** What it was measured with, which a change of modes is judged against. */
   lora_rank?: number | null;
   max_loras?: number | null;

@@ -424,6 +424,7 @@ export function Fits({ intent }: { intent: string }) {
           {f.stale.map((s) => <p key={s} className="warn">stale: {s}</p>)}
           {(f.degraded ?? []).map((s) => <p key={s} className="warn">degraded, still run: {s}</p>)}
           {f.improvable.map((s) => <p key={s} className="note">a refit might do better: {s}</p>)}
+          {f.unrenderable && <p className="note">out of its reach: {f.unrenderable}</p>}
           {f.compromises.map((c) => <p key={c.detail} className="note">would fit with {c.detail}</p>)}
           {f.points.length > 0 && <PointGrid points={f.points} />}
           {f.config && f.slot_id && <Preview intent={intent} slot={f.slot_id} />}

@@ -1756,6 +1756,21 @@ def _publish_attempt(publish, intent: Intent, slot: Slot, attempt: Attempt, of: 
             **attempt.to_doc())
 
 
+def unreachable(store: Store, intent: Intent, slot: Slot, why: str) -> None:
+    """Record that nothing of the intent can start in the slot as it stands -- its weights
+    alone more than the slot has, nothing its rule allows renderable there -- replacing what
+    an earlier fit kept. Left as it was, an intent changed past a slot kept that slot's old
+    fit, stale for ever: offered for every refit, and part of each (the user, 2026-12-15).
+    Judged by its requirements as any fit is: changed again, it is stale, and fitted again."""
+    store.drop_fit(intent.id, slot.id)
+    store.put_fit(intent.id, slot.id, None, TIER, {
+        "requirements": intent.requirements.to_doc(),
+        "need_tokens": need_tokens(intent.requirements),
+        "slot": {"name": slot.name, "gpus": list(slot.gpus), "vram_gib": slot.vram_gib,
+                 "devices": list(slot.devices), "any_of": slot.any_of},
+        "unrenderable": why, "attempts": [], "points": [], "compromises": []})
+
+
 def keep(store: Store, intent: Intent, result: SlotResult, *,
          software: dict[str, str] | None) -> None:
     """Record what a measured slot found, replacing an earlier fit of it. The intent runs

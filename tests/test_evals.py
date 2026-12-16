@@ -184,3 +184,17 @@ async def test_a_rule_by_evals_says_what_it_allows_and_what_it_left_out(api):
     r = (await c.post("/api/quants/select", json={"model": "Org/M", "select": rule})).json()
     assert [q["revision"] for q in r["choices"]] == ["4.0bpw"]
     assert [x["label"] for x in r["left"]] == ["ref:org/m-exl3@SC_4.0bpw_H5"]
+
+
+def test_a_tied_member_s_embedding_is_its_head_on_the_card():
+    """LFM3-1.7B: its EXL3 quants store a quantized head, its GGUFs none -- the embedding is
+    their head. Leaving the embedding out of both read the GGUFs as serving with no head
+    (the user, 2026-12-15)."""
+    G = 2**30
+    exl3 = {"total": 1066457148, "embed": 133124096, "encoder": 0, "head": 196868100, "mtp": 0}
+    gguf = {"total": 989056256, "embed": 180224000, "encoder": 0, "head": 0, "mtp": 0}
+    assert evals.served_gib(exl3) == pytest.approx((1066457148 - 133124096) / G)
+    assert evals.served_gib(gguf) == pytest.approx(989056256 / G)
+    # A set from before heads were counted says nothing of one: as it was.
+    old = {k: v for k, v in gguf.items() if k != "head"}
+    assert evals.served_gib(old) == pytest.approx((989056256 - 180224000) / G)

@@ -1410,6 +1410,9 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                                 slot=slot.name, outcome="skipped", detail=small)
                     continue
                 if why is not None:
+                    # Not a slot it can start in: what an earlier fit kept there goes, and
+                    # that is what is kept -- not a stale fit offered for every refit.
+                    fit.unreachable(store, intent, slot, why)
                     bus.publish("fit.slot", intent=intent.id, name=intent.name,
                                 slot=slot.name, outcome="unrenderable", detail=why)
                     continue
@@ -2212,7 +2215,9 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                         "max_loras": f.doc.get("max_loras"),
                         "attempts": f.doc.get("attempts", []),
                         "points": f.doc.get("points", []),
-                        "compromises": f.doc.get("compromises", [])})
+                        "compromises": f.doc.get("compromises", []),
+                        # Nothing of it can start there as the slot stands, and why.
+                        "unrenderable": f.doc.get("unrenderable")})
         return out
 
     async def _evalset(base: str) -> tuple[evals.EvalSet | None, str | None]:
