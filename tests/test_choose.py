@@ -42,7 +42,9 @@ def test_without_an_expert_cache_capacity_scales_with_the_dtype():
     assert by["auto"].feasible and by["fp8"].kv_tokens == 400_000
     tight = C.predict(dense(tokens=120_000), floor=150_000, max_context=None,
                       max_slowdown=0.1, dtypes=DTYPES, prefer_context=False)
-    assert [p.feasible for p in tight] == [False, True, True, True]
+    # turboquant's room, but its decode ~20% slower than fp8's: past the 10% allowed.
+    assert [p.feasible for p in tight] == [False, True, True, False]
+    assert "slower with turboquant_4bit_nc KV" in tight[3].why
 
 
 def test_preferring_context_offers_the_longest_each_dtype_holds_up_to_the_models_limit():
@@ -59,7 +61,11 @@ def test_with_an_expert_cache_a_smaller_kv_buys_residency_and_speed():
     by = {p.kv_cache_dtype: p for p in pts}
     assert by["auto"].vram_share == pytest.approx(6 / 15)
     assert by["fp8"].vram_share == pytest.approx(8 / 15)        # 2 GiB of KV to slots
-    assert by["turboquant_4bit_nc"].token_ms < by["fp8"].token_ms < by["auto"].token_ms
+    assert by["nvfp4"].token_ms < by["fp8"].token_ms < by["auto"].token_ms
+    # turboquant buys the most residency and pays its format's decode cost past it
+    # (docs/kv-formats.md: ~0.8x fp8's speed).
+    assert by["turboquant_4bit_nc"].vram_share > by["nvfp4"].vram_share
+    assert by["turboquant_4bit_nc"].token_ms > by["nvfp4"].token_ms
 
 
 def test_with_an_expert_cache_more_context_costs_residency_until_none_is_left():
@@ -72,9 +78,9 @@ def test_with_an_expert_cache_more_context_costs_residency_until_none_is_left():
 
 
 def test_the_slowdown_ceiling_is_a_bound():
-    pts = C.predict(moe(), floor=65536, max_context=None, max_slowdown=0.15,
+    pts = C.predict(moe(), floor=65536, max_context=None, max_slowdown=0.17,
                     dtypes=DTYPES, prefer_context=False)
-    assert [p.kv_cache_dtype for p in pts if p.feasible] == ["turboquant_4bit_nc"]
+    assert [p.kv_cache_dtype for p in pts if p.feasible] == ["nvfp4"]
     assert "allowed" in next(p.why for p in pts if p.kv_cache_dtype == "auto")
 
 
@@ -94,9 +100,11 @@ def test_performance_first_keeps_a_band_for_the_next_priority():
     assert C.best(far, ["performance", "kv_precision"]).kv_cache_dtype == "turboquant_4bit_nc"
 
 
-def test_the_two_4bit_caches_are_peers_settled_by_preference_order():
-    pts = [point("turboquant_4bit_nc", 1, ms=10.0), point("nvfp4", 1, ms=10.2)]
-    assert C.best(pts, ["kv_precision"]).kv_cache_dtype == "nvfp4"
+def test_turboquant_is_the_more_precise_4bit_cache():
+    """docs/kv-formats.md: turboquant holds retrieval, nvfp4 loses 2.5-6 points."""
+    pts = [point("nvfp4", 1, ms=10.0), point("turboquant_4bit_nc", 1, ms=12.0)]
+    assert C.best(pts, ["kv_precision"]).kv_cache_dtype == "turboquant_4bit_nc"
+    assert C.best(pts, ["performance"]).kv_cache_dtype == "nvfp4"
 
 
 def test_context_is_the_floor_unless_preferred():
@@ -129,8 +137,8 @@ def test_each_bound_says_the_least_it_would_have_to_give():
     found = by_bound(C.compromises(base, floor=65536, max_slowdown=0.12, dtypes=DTYPES,
                                    excluded=()))
     slow = found["slowdown"]
-    assert slow["with"] == "turboquant_4bit_nc" and 0.12 < slow["to"] <= 0.15
-    assert C.point(base, "turboquant_4bit_nc", 65536, max_slowdown=slow["to"]).feasible
+    assert slow["with"] == "nvfp4" and 0.12 < slow["to"] <= 0.17      # the fastest KV
+    assert C.point(base, "nvfp4", 65536, max_slowdown=slow["to"]).feasible
     ctx = found["context"]
     assert ctx["to"] < 65536 and ctx["to"] % 1024 == 0
     assert C.point(base, ctx["with"], ctx["to"], max_slowdown=0.12).feasible
@@ -186,10 +194,11 @@ def test_the_grid_spans_the_display_floor_to_the_models_limit_marking_the_bounds
 
 
 def test_moving_a_bound_moves_the_choice_without_another_start():
-    assert evaluated(max_slowdown=0.15)["choice"]["kv_cache_dtype"] == "turboquant_4bit_nc"
+    assert evaluated(max_slowdown=0.17)["choice"]["kv_cache_dtype"] == "nvfp4"
     assert evaluated(max_slowdown=0.30)["choice"]["kv_cache_dtype"] == "auto"
+    # nvfp4 the fastest, fp8 within the band of it: precision decides.
     assert evaluated(max_slowdown=0.30, prefer=["performance", "kv_precision"]
-                     )["choice"]["kv_cache_dtype"] == "nvfp4"
+                     )["choice"]["kv_cache_dtype"] == "fp8"
 
 
 def test_a_larger_reserve_costs_residency_and_speed():

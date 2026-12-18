@@ -38,7 +38,7 @@ from vllm_untwisted import facts as F
 from vllm_untwisted import ngram_share
 from vllm_untwisted.engine.config import EngineConfig
 from vllm_untwisted.placement import WHOLE_BOX, Gpu
-from vllm_untwisted.requirements import KV_DTYPES as _ALL_KV_DTYPES
+from vllm_untwisted.requirements import KV_DTYPES as _ALL_KV_DTYPES, PRECISION
 from vllm_untwisted.requirements import Requirements
 from vllm_untwisted.store import CatalogueEntry, Slot
 
@@ -59,18 +59,11 @@ TP_EXTRA_PER_GPU = 1.5 * GiB
 #: costs nearly nothing -- and a fit gives back the host RAM it did not use.
 EXPERT_CACHE_MARGIN = 0.10
 
-#: KV dtypes tried, most precise first. The two 4-bit caches are peers: neither is the more
-#: precise -- they differ numerically, in speed, in size (turboquant holds about a third
-#: more), and in which models they work with -- so their order is preference: nvfp4 first,
-#: for its long-context speed over turboquant (it works on pre-Blackwell cards too,
-#: computing differently). Which a model
-#: and backend take is system knowledge the estimate does not have -- Gemma 4's mixed head
-#: dimensions force a backend that takes fp8 and little else -- so tier 2 is where an
-#: unsupported pairing is found out.
+#: KV dtypes tried, most precise first (`requirements.KV_DTYPES`). Which a model and backend
+#: take is system knowledge the estimate does not have -- Gemma 4's mixed head dimensions
+#: force a backend that takes fp8 and little else -- so tier 2 is where an unsupported
+#: pairing is found out.
 KV_DTYPES = _ALL_KV_DTYPES
-
-#: Precision, which is not size: higher is more precise, equal is a peer.
-PRECISION = {"auto": 2, "fp8": 1, "nvfp4": 0, "turboquant_4bit_nc": 0}
 
 #: Past this many sequences, `performance_mode: throughput` -- beyond vLLM's own behaviour
 #: it changes an expert-cache behaviour that otherwise scales poorly past four requests.
@@ -228,16 +221,12 @@ def render(name: str, req: Requirements, model: CatalogueEntry, quant: Catalogue
 
 
 def _beside(dtype: str, earlier: list[Candidate]) -> str:
-    """How a KV dtype stands against the candidates before it that fit: more precise ones
-    are better; a peer is not a better or worse choice, only a different one."""
+    """How a KV dtype stands against the candidates before it that fit: a more precise one
+    that also fits is the better choice."""
     fitting = [(c.config.option("kv_cache_dtype") or "auto") for c in earlier if c.fits]
     better = [d for d in fitting if PRECISION[d] > PRECISION[dtype]]
-    peers = [d for d in fitting if PRECISION[d] == PRECISION[dtype]]
     if better:
         return f"less precise than {better[0]}, which also fits"
-    if peers:
-        return (f"a peer of {peers[0]}, which also fits; they differ numerically, in size "
-                f"and in which models take them, not in precision")
     return "nothing more precise fits by the estimate"
 
 

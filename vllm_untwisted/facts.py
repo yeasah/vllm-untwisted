@@ -30,6 +30,22 @@ from vllm_untwisted.adapters import hub_cache
 KV_DTYPE_BYTES = {"auto": 2.0, "bfloat16": 2.0, "fp8": 1.0, "fp8_e4m3": 1.0,
                   "fp8_e5m2": 1.0, "turboquant_4bit_nc": 0.6, "nvfp4": 0.8}
 
+#: A token's decode time with each KV type, against fp8's: turboquant ~0.8x fp8's speed at
+#: any depth with the grouped decode kernel (vllm#68834), nvfp4 and bf16 about fp8's
+#: (the plugin's docs/kv-formats.md, Ornith-1.5-9B on a 5060 Ti, 2026-12-17). Without the
+#: grouped kernel turboquant falls to ~0.5x by 128K; that is the software's, not priced here.
+KV_DECODE_TIME = {"turboquant_4bit_nc": 1.25}
+
+
+def kv_decode_time(dtype: str) -> float:
+    return KV_DECODE_TIME.get(dtype, 1.0)
+
+
+def kv_slowdown(dtype: str) -> float:
+    """The share of a token's time a KV type loses against the fastest: performance lost to
+    the cache's format, counted against the slowdown allowed as misses are."""
+    return 1.0 - 1.0 / kv_decode_time(dtype)
+
 
 async def gather(store, repo: str, revision: str, launcher: Sequence[str],
                  degrees: Sequence[int] = (1, 2, 4), plugin: str | None = None,

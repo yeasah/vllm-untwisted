@@ -117,8 +117,11 @@ def expert_cache(allowed: float, tokens: int, dtype: str = "auto",
         # FAKE_DTYPE_MS=dtype=ms: a KV dtype whose kernels are that much slower a token.
         slower = dict(kv.split("=") for kv in os.environ.get("FAKE_DTYPE_MS", "").split(",")
                       if "=" in kv)
-        DECODE = {"token_ms": float(os.environ["FAKE_T0_MS"]) + float(slower.get(dtype, 0))
-                  + D.miss_ms(shape, placement, link),
+        # And the cache's format, as it costs on the real thing (`facts.kv_decode_time`).
+        from vllm_untwisted.facts import kv_decode_time
+        kv_time = 1.0 if os.environ.get("FAKE_KV_TIME_NEUTRAL") else kv_decode_time(dtype)
+        DECODE = {"token_ms": float(os.environ["FAKE_T0_MS"]) * kv_time
+                  + float(slower.get(dtype, 0)) + D.miss_ms(shape, placement, link),
                   "hit_pct": 100 * D.hit_rate(placement.share)}
     return tokens
 

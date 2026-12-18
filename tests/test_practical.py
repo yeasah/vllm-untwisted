@@ -117,3 +117,14 @@ def test_a_resident_time_not_a_start_s_own_lends_nothing():
             start(9.0, slowdown=0.5, resident_from="4.10bpw on 10GiB")]
     store = NS(intents=lambda: [NS(id="i", model_id="m")], fits=lambda: fits)
     assert P._resident_times(store)["m"][0] == 13.0
+
+
+def test_an_moe_is_priced_at_the_kv_type_that_needs_least_its_decode_cost_counted():
+    """turboquant is the smallest KV but ~0.8x fp8's decode speed (the plugin's
+    docs/kv-formats.md): offloading, that costs more VRAM back than its size saves, and
+    nvfp4 is what a practical minimum is priced at. Resident, the smallest still wins."""
+    quants = [("3.0bpw", moe(14.0, 12.0))]
+    row = P.work_out("m", 12, quants, None, (16.0, 1.0), LINK, P.Params())
+    assert row.kv == "nvfp4" and row.basis.startswith("experts offloaded")
+    dense = P.work_out("d", 16, [("4.0bpw", facts(weights=12.0))], None, None, LINK, P.Params())
+    assert dense.kv == "turboquant_4bit_nc"

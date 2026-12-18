@@ -1,6 +1,8 @@
 // KV cache dtypes as a person choosing would read them; vLLM's names stay in tooltips.
 // `auto` is vLLM's word for "the model's own dtype" -- 16-bit, for everything served here.
-export const KV_DTYPES = ["auto", "fp8", "nvfp4", "turboquant_4bit_nc"] as const;
+// Most precise first, as the server orders them: turboquant the accurate 4-bit cache, nvfp4
+// the fast one (the plugin's docs/kv-formats.md).
+export const KV_DTYPES = ["auto", "fp8", "turboquant_4bit_nc", "nvfp4"] as const;
 
 const LABELS: Record<string, string> = {
   auto: "16-bit (model's own)",

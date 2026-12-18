@@ -264,8 +264,9 @@ def predicted_slowdown(cand: Candidate, experts_bytes: float | None,
     measured before (`Prior`). 0 for a candidate with nothing offloaded; None without a
     prior or what to place."""
     e = cand.estimate
+    kv = cand.config.option("kv_cache_dtype") or "auto"
     if not e.offloaded:
-        return 0.0
+        return F.kv_slowdown(kv)
     if prior is None or not experts_bytes or moe is None or not moe[1]:
         return None
     ranks = max(len(cand.slot.gpus), 1) if not cand.slot.any_of else 1
@@ -282,7 +283,9 @@ def predicted_slowdown(cand: Candidate, experts_bytes: float | None,
     top_k, per_layer = moe
     shape = D.Shape(1, top_k, experts_bytes / ranks / per_layer)
     base = D.Estimate(prior.resident_ms, 0.0, prior.resident_ms)
-    return D.predict(base, shape, placement, prior.link, prior.scale).slowdown
+    est = D.predict(base, shape, placement, prior.link, prior.scale)
+    token = est.token_ms + prior.resident_ms * (F.kv_decode_time(kv) - 1.0)
+    return (token - prior.resident_ms) / token if token else 0.0
 
 
 @dataclass
@@ -1659,6 +1662,11 @@ def _estimate(attempt: Attempt, moe: tuple[int, int], link: D.Link | None,
     hit = attempt.decode.get("hit_pct")
     scale = D.calibrate(placement, None if hit is None else hit / 100)
     est = D.from_measurement(shape, placement, link, attempt.decode["warm_ms"], scale)
+    if (kv := F.kv_decode_time(attempt.kv_cache_dtype)) != 1.0:
+        # Its resident time at the fastest KV's, as every other start's: what the cache's
+        # format costs is lost performance too, not the model's (`F.kv_slowdown`).
+        resident = est.resident_ms / kv
+        est = D.Estimate(est.token_ms, est.token_ms - resident, resident)
     # An assumed resident time too: a guess near the mark predicts better than what is left
     # of 42 ms -- a fresh store's first start of Gemma 4 26B left 1.3 ms and gave up, as
     # did Qwen3.8-Flash-Next's, 0.0 (the user, 2026-12-14).

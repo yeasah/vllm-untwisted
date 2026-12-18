@@ -29,8 +29,12 @@ from dataclasses import asdict, dataclass, field
 #: Parameter families an intent may allow to be offloaded to host RAM.
 OFFLOADABLE = ("experts", "vision")
 
-#: KV cache dtypes, most precise first: what the renderer tries, and what may be excluded.
-KV_DTYPES = ("auto", "fp8", "nvfp4", "turboquant_4bit_nc")
+#: KV types, most precise first: what the renderer tries, and what may be excluded. The two 4-bit ones are not peers: on the plugin's paired
+#: grid (docs/kv-formats.md, Qwen3-4B, 2026-12-17) turboquant holds retrieval within a point
+#: where nvfp4 loses 2.5-6 -- it is the accurate 4-bit cache, nvfp4 the fast one.
+KV_DTYPES = ("auto", "fp8", "turboquant_4bit_nc", "nvfp4")
+#: Precision, which is not size or speed: higher is more precise.
+PRECISION = {"auto": 3, "fp8": 2, "turboquant_4bit_nc": 1, "nvfp4": 0}
 
 #: What may be ruled out, and the values each may take.
 EXCLUDABLE = {"kv_cache_dtype": KV_DTYPES}

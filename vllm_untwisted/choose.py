@@ -38,7 +38,7 @@ from dataclasses import dataclass, field, replace
 
 from vllm_untwisted import decode_cost as D
 from vllm_untwisted import facts as F
-from vllm_untwisted.requirements import KV_DTYPES
+from vllm_untwisted.requirements import KV_DTYPES, PRECISION
 
 GiB = 2**30
 
@@ -50,8 +50,6 @@ CONTEXT_BAND = 0.10
 #: Contexts tried above the floor step up by this much, in whole KiB of tokens.
 CONTEXT_STEP = 1.25
 
-#: Precision, which is not size: higher is more precise, equal is a peer.
-PRECISION = {"auto": 2, "fp8": 1, "nvfp4": 0, "turboquant_4bit_nc": 0}
 
 
 @dataclass(frozen=True, slots=True)
@@ -311,9 +309,15 @@ def point(base: Base, dtype: str, context: int, *, max_slowdown: float,
             capacity = int(capacity * max(pool - extra * GiB, 0.0) / pool)
         need = math.ceil(context * reserve)
         ok = need <= capacity
+        # The cache's own decode cost, the only one a resident model has (`F.kv_slowdown`).
+        lost = F.kv_slowdown(dtype) or None
+        if ok and lost is not None and lost > max_slowdown:
+            return Point(dtype, context, False,
+                         f"decode ~{lost:.0%} slower with {dtype} KV, {max_slowdown:.0%} allowed",
+                         kv_tokens=capacity, slowdown=lost)
         return Point(dtype, context, ok,
                      None if ok else f"{capacity:,} tokens of KV, {need:,} needed{windows}",
-                     kv_tokens=capacity)
+                     kv_tokens=capacity, slowdown=lost)
     e = base.experts
     if _sliding(base):
         kv = seq_bytes(base, context) / GiB * ratio * reserve
@@ -326,10 +330,13 @@ def point(base: Base, dtype: str, context: int, *, max_slowdown: float,
                      f"{kv:.2f} GiB of KV leaves no VRAM for expert slots")
     placement = D.moved(e.placement, freed, e.rows_gib)
     est = D.predict(e.estimate, e.shape, placement, e.link, e.scale)
-    ok = est.slowdown <= max_slowdown
+    # And the cache's own decode cost: the base's resident time is at the fastest KV's.
+    token = est.token_ms + est.resident_ms * (F.kv_decode_time(dtype) - 1.0)
+    slowdown = (token - est.resident_ms) / token if token else 0.0
+    ok = slowdown <= max_slowdown
     return Point(dtype, context, ok, None if ok else
-                 f"decode ~{est.slowdown:.0%} slower than resident, {max_slowdown:.0%} allowed",
-                 token_ms=est.token_ms, slowdown=est.slowdown, vram_share=placement.share)
+                 f"decode ~{slowdown:.0%} slower than resident, {max_slowdown:.0%} allowed",
+                 token_ms=token, slowdown=slowdown, vram_share=placement.share)
 
 
 def predict(base: Base, *, floor: int, max_context: int | None, max_slowdown: float,

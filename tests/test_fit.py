@@ -77,6 +77,15 @@ def test_any_other_failure_says_nothing_about_room():
 # -- over the API --------------------------------------------------------------------------
 
 @pytest.fixture
+def kv_free(monkeypatch):
+    """Every KV type decoding as fast as fp8 -- for tests of a fit's mechanics, set up when
+    turboquant was priced so; what its real cost changes is tested apart."""
+    from vllm_untwisted import facts as F
+    monkeypatch.setattr(F, "KV_DECODE_TIME", {})
+    monkeypatch.setenv("FAKE_KV_TIME_NEUTRAL", "1")
+
+
+@pytest.fixture
 async def box(tmp_path, monkeypatch):
     from vllm_untwisted.api import create_app
     from vllm_untwisted.catalogue import load_shipped
@@ -205,21 +214,23 @@ async def test_a_backend_that_refuses_a_dtype_moves_on(box, monkeypatch):
     c, store, app = box
     monkeypatch.setenv("FAKE_REFUSE_DTYPE", "fp8")
     events = await run_fit(c, app, slot="card0")
-    assert attempts(events) == [("auto", "short"), ("fp8", "failed"), ("nvfp4", "fits")]
+    # The next most precise: turboquant, before nvfp4 (docs/kv-formats.md).
+    assert attempts(events) == [("auto", "short"), ("fp8", "failed"), ("turboquant_4bit_nc", "fits")]
 
 
-async def test_nothing_fitting_is_kept_as_a_finding(box, monkeypatch):
+async def test_nothing_fitting_is_kept_as_a_finding(box, monkeypatch, kv_free):
     c, store, app = box
     monkeypatch.setenv("FAKE_KV_TOKENS", "10000")
     events = await run_fit(c, app, slot="card0")
-    assert [o for _, o in attempts(events)] == ["short"] * 4
+    # turboquant short, nvfp4 -- wider -- is short too, not started.
+    assert [o for _, o in attempts(events)] == ["short"] * 3
     [f] = (await c.get("/api/intents/Coder/fits")).json()
-    assert f["config"] is None and f["measured"] is None and len(f["attempts"]) == 4
+    assert f["config"] is None and f["measured"] is None and len(f["attempts"]) == 3
     assert store.list() == [] and runs(app, store) == []
     # Nothing started: vLLM's could-hold is the basis -- turboquant held the most.
     [shown] = (await c.get("/api/intents/Coder/fits")).json()
     assert shown["compromises"][0]["detail"] == \
-        "at least 35,840 context, with nvfp4 KV"
+        "at least 35,840 context, with turboquant_4bit_nc KV"
     assert events[-1].data["fitted"] == []
 
 
@@ -548,7 +559,7 @@ async def test_decode_within_the_allowance_keeps_the_most_precise_kv(trading):
     assert store.get("Coder @ card0").config.option("kv_cache_dtype") == "fp8"
 
 
-async def test_a_ceiling_missed_trades_kv_precision_for_experts_in_vram(trading):
+async def test_a_ceiling_missed_trades_kv_precision_for_experts_in_vram(trading, kv_free):
     c, store, app = trading
     slowdown_allowed(store, 0.15)
     events = await run_fit(c, app, slot="card0")
@@ -568,7 +579,7 @@ async def test_a_ceiling_missed_trades_kv_precision_for_experts_in_vram(trading)
     assert "EXL3_CACHE_STATS" not in kept.config.env
 
 
-async def test_a_ceiling_nothing_meets_is_nothing_fitting(trading):
+async def test_a_ceiling_nothing_meets_is_nothing_fitting(trading, kv_free):
     """The slowdown allowed is a bound: nothing is kept past it, however close."""
     c, store, app = trading
     slowdown_allowed(store, 0.10)
@@ -584,7 +595,7 @@ async def test_a_ceiling_nothing_meets_is_nothing_fitting(trading):
     assert offered["slowdown"]["to"] > 0.10
 
 
-async def test_a_prediction_the_measurement_contradicts_is_not_kept(trading, monkeypatch):
+async def test_a_prediction_the_measurement_contradicts_is_not_kept(trading, monkeypatch, kv_free):
     """Performance first: the 4-bit caches are predicted fastest, from fp8's resident time.
     Their kernels here are slower; started, they measure so, and fp8 is kept."""
     c, store, app = trading
@@ -595,7 +606,8 @@ async def test_a_prediction_the_measurement_contradicts_is_not_kept(trading, mon
     await run_fit(c, app, slot="card0")
     [f] = (await c.get("/api/intents/Coder/fits")).json()
     confirmed = [(a["kv_cache_dtype"], a["outcome"]) for a in f["attempts"] if a["choice"]]
-    assert confirmed == [("nvfp4", "unchosen"), ("turboquant_4bit_nc", "unchosen")]
+    assert confirmed and confirmed[0] == ("turboquant_4bit_nc", "unchosen")
+    assert all(o == "unchosen" for _, o in confirmed)
     assert store.get("Coder @ card0").config.option("kv_cache_dtype") == "fp8"
 
 
@@ -668,7 +680,7 @@ async def test_a_fit_with_an_expert_cache_is_judged_on_slowdown_and_offload(trad
     assert stale == [] and better == ["more may be offloaded now"]
 
 
-async def test_a_dtype_refused_at_the_floor_is_not_tried_longer(box, monkeypatch):
+async def test_a_dtype_refused_at_the_floor_is_not_tried_longer(box, monkeypatch, kv_free):
     c, store, app = box
     monkeypatch.setenv("FAKE_REFUSE_DTYPE", "fp8")
     req = store.get_intent("Coder").requirements
@@ -676,7 +688,7 @@ async def test_a_dtype_refused_at_the_floor_is_not_tried_longer(box, monkeypatch
         req, prefer=("kv_precision", "context")))
     await run_fit(c, app, slot="card0")
     [f] = (await c.get("/api/intents/Coder/fits")).json()
-    assert [a["kv_cache_dtype"] for a in f["attempts"] if a["choice"]] == ["nvfp4"]
+    assert [a["kv_cache_dtype"] for a in f["attempts"] if a["choice"]] == ["turboquant_4bit_nc"]
     assert not any(p["feasible"] for p in f["points"] if p["kv_cache_dtype"] == "fp8")
 
 
@@ -720,7 +732,7 @@ async def test_a_survey_is_evaluated_against_any_bounds_without_another_start(bo
     assert store.intents() == [store.get_intent("Coder")] and store.list() == []
 
 
-async def test_a_survey_of_an_expert_cache_moves_with_the_ceiling(trading):
+async def test_a_survey_of_an_expert_cache_moves_with_the_ceiling(trading, kv_free):
     c, store, app = trading
     sid = await survey(c, app, at_least={"context": 200_000},
                        offload={"gib": 12, "families": ["experts"]})
@@ -730,7 +742,7 @@ async def test_a_survey_of_an_expert_cache_moves_with_the_ceiling(trading):
     r = await c.post(f"/api/surveys/{sid}/evaluate",
                      json={"at_least": {"context": 200_000}, "at_most": {"slowdown": 0.25},
                            "exclude": {"kv_cache_dtype": ["fp8"]}})
-    assert r.json()["choice"]["kv_cache_dtype"] == "nvfp4"
+    assert r.json()["choice"]["kv_cache_dtype"] == "turboquant_4bit_nc"    # the more precise
 
 
 async def test_an_unknown_survey_or_model_says_so(box):
@@ -930,13 +942,15 @@ async def test_a_survey_measures_whatever_the_floor_says(box):
     assert r.json()["choice"] is None and r.json()["compromises"]
 
 
-async def test_short_of_memory_rules_out_wider_kv_but_a_refusal_does_not(box, monkeypatch):
+async def test_short_of_memory_rules_out_wider_kv_but_a_refusal_does_not(box, monkeypatch, kv_free):
     """The narrowest KV first, as the estimate orders candidates when only it fits: short
     there, a wider one is short too -- refused there, a wider one may start."""
     c, store, app = box
     from vllm_untwisted import render
     real = render.render
-    monkeypatch.setattr(render, "render", lambda *a, **kw: real(*a, **kw)[::-1])
+    from vllm_untwisted import facts as F
+    monkeypatch.setattr(render, "render", lambda *a, **kw: sorted(
+        real(*a, **kw), key=lambda c: F.KV_DTYPE_BYTES[c.config.option("kv_cache_dtype") or "auto"]))
     monkeypatch.setenv("FAKE_KV_TOKENS", "50000")
     await run_fit(c, app, slot="card0")
     tried = [a["kv_cache_dtype"] for a in (await c.get("/api/intents/Coder/fits")).json()[0]["attempts"]]
@@ -2190,7 +2204,7 @@ def test_a_refit_leaves_its_last_choice_only_for_a_prediction_clear_of_the_bound
     assert fit.steady([edge], None, 0.50) == [edge]                     # a first fit
 
 
-async def test_a_refit_that_confirms_a_prediction_completes(trading):
+async def test_a_refit_that_confirms_a_prediction_completes(trading, kv_free):
     """Once a confirming start measured its KV, the anchor's name was reused for it -- a
     refit confirming anything crashed choosing the next point."""
     c, store, app = trading
@@ -2201,7 +2215,7 @@ async def test_a_refit_that_confirms_a_prediction_completes(trading):
     assert store.get("Coder @ card0") is not None
 
 
-async def test_a_refit_does_not_start_again_what_the_last_fit_measured_too_slow(trading, monkeypatch):
+async def test_a_refit_does_not_start_again_what_the_last_fit_measured_too_slow(trading, monkeypatch, kv_free):
     """Qwen3.8-Flash-Next on single: 2.18bpw predicted ~40% slower, fetched, measured 56%,
     every refit. What the last fit measured wanting, on this slot, software and sizing,
     is not started again -- and with the software changed, it is."""
@@ -2271,7 +2285,7 @@ async def test_a_refit_measures_again_what_the_last_fit_held_within_the_bounds(t
     assert "nvfp4" not in started(await run_fit(c, app, slot="card0"))
 
 
-async def test_a_kv_type_refused_while_confirming_is_out_for_every_point(trading, monkeypatch):
+async def test_a_kv_type_refused_while_confirming_is_out_for_every_point(trading, monkeypatch, kv_free):
     """gemma-4-26B: turboquant predicted best, refused at 99K -- "kv_cache_dtype not
     supported" -- then tried again at 79K, refused again, the confirms spent and nothing
     kept. A refusal rules the type out, does not spend a confirm, and is learned."""
@@ -2663,3 +2677,37 @@ async def test_a_slot_out_of_the_intent_s_reach_is_not_stale_for_ever(box, monke
     [shown] = [f for f in (await c.get(f"/api/intents/{intent.id}/fits")).json()
                if f["slot"] == "card0"]
     assert "40 GiB" in shown["unrenderable"]
+
+
+async def test_turboquant_s_decode_cost_counts_against_the_slowdown_allowed(trading):
+    """turboquant decodes ~0.8x fp8's speed, nvfp4 at about fp8's (the plugin's
+    docs/kv-formats.md, 2026-12-17). The most residency of any KV once bought turboquant the
+    fastest decode here; priced, at 17% allowed it is out, and nvfp4 -- the fast 4-bit
+    cache -- is kept."""
+    c, store, app = trading
+    slowdown_allowed(store, 0.17)
+    events = await run_fit(c, app, slot="card0")
+    assert store.get("Coder @ card0").config.option("kv_cache_dtype") == "nvfp4"
+    points = [e.data["points"] for e in events if e.type == "fit.points"][-1]
+    tq = next(p for p in points if p["kv_cache_dtype"] == "turboquant_4bit_nc"
+              and p["context"] == points[0]["context"])
+    assert not tq["feasible"] and tq["slowdown"] > 0.2
+
+
+def test_a_turboquant_start_s_resident_time_is_at_the_fastest_kv_s():
+    """Measured with turboquant, a start's resident time holds its format's cost: taken as
+    the model's, it predicts every other KV type too slow. At fp8's speed instead, and the
+    cost counted in its slowdown."""
+    from vllm_untwisted import decode_cost as D
+    experts = {"experts_vram_gib": "6", "experts_host_gib": "9", "experts_disk_gib": "0",
+               "experts_pinned_gib": "9.6", "experts_spare_gib": "0.6", "moe_layers": "40",
+               "experts_per_layer": "256", "expert_kv_planned_gib": "2"}
+
+    def start(dtype):
+        return fit.Attempt(1, dtype, 9.0, outcome=fit.FITS, experts=dict(experts),
+                           decode={"tokens": 512, "warm_ms": 20.0, "hit_pct": 70.0})
+    link, moe = D.Link(20.0), (8, 256)
+    fp8, tq = (fit._estimate(start(d), moe, link) for d in ("fp8", "turboquant_4bit_nc"))
+    assert tq.resident_ms == pytest.approx(fp8.resident_ms / 1.25)
+    assert tq.slowdown > fp8.slowdown
+    assert tq.token_ms == fp8.token_ms == 20.0

@@ -149,17 +149,23 @@ def work_out(name: str, current: int | None, quants: list[tuple[str, dict]],
     # The embedding in host RAM, as the plugin keeps an EXL3 checkpoint's (`render`).
     weights = F.weight_bytes(f, vision=False, embedding=False) * scale / GiB
     experts = f["bytes"].get("experts", 0) * scale / GiB
-    kv = F.kv_bytes(f, p.context, row.kv) / GiB
-    resident = weights + kv + render.OVERHEAD_PER_GPU / GiB
-    row.resident_gib = round(resident, 1)
-    row.needs_gib, row.basis = row.resident_gib, "resident"
     top_k, routed = F.top_k(f), F.routed_experts(f)
-    if top_k and routed and experts and link is not None:
-        t0, calibration = measured or (p.t0_assumed_ms, 1.0)
+    t0, calibration = measured or (p.t0_assumed_ms, 1.0)
+
+    def priced(kv_type: str) -> tuple[float | None, float, str]:
+        """(GiB needed, or None if no VRAM meets the cap; resident GiB; basis) at a KV type,
+        its decode cost counted: turboquant ~0.8x fp8's speed (`facts.kv_decode_time`)."""
+        kv = F.kv_bytes(f, p.context, kv_type) / GiB
+        resident = weights + kv + render.OVERHEAD_PER_GPU / GiB
+        lost = F.kv_slowdown(kv_type)
+        if not (top_k and routed and experts and link is not None):
+            if lost > p.max_slowdown:
+                return None, resident, f"{kv_type} KV decodes past the slowdown cap"
+            return resident, resident, "resident"
         slow_link = D.Link(link.host_gbps * (1 - p.derate), None)
-        dense = weights - experts
-        floor = dense + kv + p.unplaced_gib
+        floor = weights - experts + kv + p.unplaced_gib
         shape = D.Shape(1, top_k, experts * GiB / routed)
+        factor = F.kv_decode_time(kv_type)
 
         def slowdown(vram_gib: float) -> float:
             # The host unbounded: whatever VRAM does not hold is in host rows. The expert
@@ -167,20 +173,27 @@ def work_out(name: str, current: int | None, quants: list[tuple[str, dict]],
             # disk, they priced Gemma 4 26B's 0.6 GiB at a tenth of the link (2026-12-13).
             vram = min(max(vram_gib - floor, 0.0), experts)
             placement = D.Placement(vram, experts - vram, 0.0)
-            return D.predict(D.Estimate(t0, 0, t0), shape, placement, slow_link,
-                             calibration).slowdown
+            est = D.predict(D.Estimate(t0, 0, t0), shape, placement, slow_link, calibration)
+            token = est.token_ms + t0 * (factor - 1.0)
+            return (token - t0) / token
         lo, hi = floor, floor + experts
-        if slowdown(hi) <= p.max_slowdown:
-            if slowdown(lo) <= p.max_slowdown:
-                hi = lo
-            for _ in range(40):
-                mid = (lo + hi) / 2
-                (hi := mid) if slowdown(mid) <= p.max_slowdown else (lo := mid)
-            row.needs_gib = round(min(hi, resident), 1)
-            row.basis = (f"experts offloaded, {p.max_slowdown:.0%} slower at most; resident "
-                         + (f"{t0:.0f} ms, measured" if measured else f"{t0:.0f} ms, assumed"))
-        else:
-            row.basis = "experts offloaded: over the slowdown cap however much is resident"
+        if slowdown(hi) > p.max_slowdown:
+            return None, resident, "experts offloaded: over the slowdown cap however much is resident"
+        if slowdown(lo) <= p.max_slowdown:
+            hi = lo
+        for _ in range(40):
+            mid = (lo + hi) / 2
+            (hi := mid) if slowdown(mid) <= p.max_slowdown else (lo := mid)
+        return (min(hi, resident), resident,
+                f"experts offloaded, {p.max_slowdown:.0%} slower at most; resident "
+                + (f"{t0:.0f} ms, measured" if measured else f"{t0:.0f} ms, assumed"))
+    # Of the KV types allowed, the one needing least: the smallest, unless its decode cost
+    # takes more VRAM back than its size saves -- turboquant against nvfp4, offloading.
+    tried = [(kv_type, *priced(kv_type)) for kv_type in kvs]
+    fitting = [t for t in tried if t[1] is not None]
+    kv_type, needs, resident, basis = (min(fitting, key=lambda t: t[1]) if fitting else tried[0])
+    row.kv, row.resident_gib, row.basis = kv_type, round(resident, 1), basis
+    row.needs_gib = round(needs if needs is not None else resident, 1)
     row.card = card_for(row.needs_gib)
     return row
 

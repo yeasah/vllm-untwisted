@@ -70,23 +70,23 @@ def test_the_most_precise_kv_that_fits_comes_first():
     f = facts(weights=9.0, layers=32)
     cands = R.render("n", req(context=65536), MODEL, QUANT, f, CARD, TWO)
     assert [c.config.option("kv_cache_dtype") for c in cands] == \
-        ["fp8", "nvfp4", "turboquant_4bit_nc", None]
+        ["fp8", "turboquant_4bit_nc", "nvfp4", None]
     assert [c.fits for c in cands] == [True, True, True, False]
     assert "nothing more precise fits" in cands[0].notes[0]
     assert "less precise than fp8, which also fits" in cands[1].notes[0]
     assert "less precise than fp8" in cands[2].notes[0]
 
 
-def test_the_two_4bit_caches_are_peers_not_a_precision_order():
-    """Different numerics and sizes: neither is called less precise than the other."""
+def test_turboquant_is_the_more_precise_4bit_cache():
+    """Not peers: on the plugin's paired grid turboquant holds retrieval within a point where
+    nvfp4 loses 2.5-6 (docs/kv-formats.md, 2026-12-17) -- nvfp4 is the fast one."""
     f = facts(weights=11.0, layers=32)    # only the 4-bit caches fit
     cands = R.render("n", req(context=65536), MODEL, QUANT, f, CARD, TWO)
-    nvfp4, tq = cands[0], cands[1]
-    assert (nvfp4.config.option("kv_cache_dtype"), tq.config.option("kv_cache_dtype")) == \
-        ("nvfp4", "turboquant_4bit_nc")
-    assert nvfp4.fits and tq.fits
-    assert "a peer of nvfp4" in tq.notes[0]
-    assert "less precise" not in tq.notes[0]
+    tq, nvfp4 = cands[0], cands[1]
+    assert (tq.config.option("kv_cache_dtype"), nvfp4.config.option("kv_cache_dtype")) == \
+        ("turboquant_4bit_nc", "nvfp4")
+    assert tq.fits and nvfp4.fits
+    assert "less precise than turboquant_4bit_nc" in nvfp4.notes[0]
 
 
 def test_text_only_from_a_multimodal_checkpoint_leaves_the_tower_out():
