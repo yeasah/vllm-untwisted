@@ -2794,3 +2794,18 @@ async def test_no_room_for_any_kv_leaves_only_the_floor_of_that_quant_and_type(b
     assert len(long_fp8) == 1, [(a["kv_cache_dtype"], a["context"]) for a in f["attempts"]]
     assert any("only the floor" in (p["why"] or "") for p in f["points"])
     assert store.get("Coder @ card0") is not None            # something else was kept
+
+
+async def test_a_context_vllm_says_holds_is_started_whatever_the_confirms_left(box, monkeypatch):
+    """Muse-Glimmer's SC_4.00bpw_H5 with nvfp4 was refused at 128K but could hold 119,616
+    where 44,720 were needed -- and the confirms ran out before it was started at a context
+    that holds by vLLM's word (the user, 2026-12-18). That start is not a confirm spent."""
+    c, store, app = box
+    req = store.get_intent("Coder").requirements
+    store.update_intent("Coder", requirements=dataclasses.replace(
+        req, context=32768, prefer=("context", "kv_precision")))
+    monkeypatch.setenv("FAKE_KV_SCALE", "fp8=1.5")           # holds a quarter less than predicted
+    await run_fit(c, app, slot="card0", confirms=1)
+    kept = store.get("Coder @ card0")
+    assert (kept.config.option("kv_cache_dtype"), kept.config.option("max_model_len")) == \
+        ("fp8", 258048)

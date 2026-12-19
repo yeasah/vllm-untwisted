@@ -618,6 +618,11 @@ def ranked(points: Iterable[Point], prefer: Sequence[str]) -> list[Point]:
     return out
 
 
+#: Past this share short of its prediction, what a start held is a miss of room, not of its
+#: KV type's bytes: carried to every type (`recalibrated`). Muse-Glimmer's misses were 40-60%.
+ROOM_MISS = 0.2
+
+
 def recalibrated(points: list[Point], at: Point, tokens: int, *, reserve: float,
                  floor: int, max_context: int | None, prefer_context: bool,
                  base: Base | None = None) -> list[Point]:
@@ -638,15 +643,42 @@ def recalibrated(points: list[Point], at: Point, tokens: int, *, reserve: float,
 
     def needs(context: int) -> int:
         return math.ceil(context * (promised(base, context, reserve) if base else reserve))
+    # Short of the prediction, the miss is room too -- activations grown with context, which
+    # no start at the base's context saw: every other KV type has as many bytes less, in its
+    # own tokens, by how far its context is past the base's. Muse-Glimmer's 4.00bpw with
+    # nvfp4 could hold 75,968 at 128K, and SC_4.00bpw_H5 at 16-bit was then predicted to
+    # hold 99K -- it held 48,896 (the user, 2026-12-18). On a model whose 100K tokens are
+    # 100 MiB, a third of a GiB is everything.
+    # Only a miss that large: one of a few per cent is the type's own -- its scales, its
+    # paging (nvfp4 on Qwen3.8-27B, 7%) -- and stays with it.
+    room_miss = tokens < at.kv_tokens * (1 - ROOM_MISS)
+    short_by = (max(at.kv_tokens - tokens, 0) * F.KV_DTYPE_BYTES[at.kv_cache_dtype]
+                if room_miss else 0)
+    since = base.context if base is not None else floor
+    span = at.context - since
+
+    def room_lost(p: Point) -> int:
+        if not short_by or span <= 0 or p.context <= since:
+            return 0
+        return int(short_by * (p.context - since) / span / F.KV_DTYPE_BYTES[p.kv_cache_dtype])
     out = []
     for p in points:
         if p.key == at.key:
             out.append(replace(p, kv_tokens=tokens))
             continue
         judged = p.feasible or (p.why or "").endswith("needed")   # capacity, not a refusal
-        if p.kv_cache_dtype != at.kv_cache_dtype or p.measured or p.kv_tokens is None \
-                or not judged:
+        if p.measured or p.kv_tokens is None or not judged:
             out.append(p)
+            continue
+        if p.kv_cache_dtype != at.kv_cache_dtype:
+            if not (lost := room_lost(p)):
+                out.append(p)
+                continue
+            held = max(p.kv_tokens - lost, 0)
+            need = needs(p.context)
+            ok = need <= held
+            out.append(replace(p, kv_tokens=held, feasible=ok,
+                               why=None if ok else f"{held:,} tokens of KV, {need:,} needed"))
             continue
         held = int(p.kv_tokens * factor)
         need = needs(p.context)

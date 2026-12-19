@@ -475,3 +475,26 @@ def test_a_correction_judges_a_sliding_model_s_contexts_with_their_windows():
     [offered] = [p for p in out if not p.measured and p.feasible and p.kv_tokens == held]
     assert math.ceil(offered.context * C.promised(base, offered.context, 1.0)) <= held
     assert offered.context < held                           # not the reserve alone's 1x
+
+
+def test_a_large_miss_is_room_every_kv_type_lost_past_the_base_s_context():
+    """Muse-Glimmer: 4.00bpw with nvfp4 could hold 75,968 at 128K, and SC_4.00bpw_H5 at
+    16-bit was then predicted to hold 99K -- it held 48,896 (the user, 2026-12-18). Missing by
+    that much, the miss is room -- activations grown past the base's context -- which every
+    KV type lost, in its own tokens; missing by a few per cent, it is the type's own."""
+    base = C.Base("auto", 16384, 1.0, 200_000, quant="q")
+    pts = C.predict(base, floor=16384, max_context=262144, max_slowdown=0.1,
+                    dtypes=("auto", "nvfp4"), prefer_context=True,
+                    variants=[C.Variant("q", 3.5)])
+    top = max((p for p in pts if p.kv_cache_dtype == "nvfp4"), key=lambda p: p.context)
+    auto = {p.context: p for p in pts if p.kv_cache_dtype == "auto"}
+    out = C.recalibrated(pts, top, top.kv_tokens // 2, reserve=1.0, floor=16384,
+                         max_context=262144, prefer_context=True, base=base)
+    after = {p.context: p for p in out if p.kv_cache_dtype == "auto"}
+    assert after[16384].kv_tokens == auto[16384].kv_tokens          # at the base's context: none
+    longer = max(c for c in after if c > 16384)
+    assert after[longer].kv_tokens < auto[longer].kv_tokens         # past it: room lost
+    near = C.recalibrated(pts, top, int(top.kv_tokens * 0.95), reserve=1.0, floor=16384,
+                          max_context=262144, prefer_context=True, base=base)
+    assert {p.kv_tokens for p in near if p.kv_cache_dtype == "auto"} == \
+        {p.kv_tokens for p in auto.values()}                       # a few per cent: its own

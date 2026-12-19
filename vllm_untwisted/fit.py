@@ -1183,6 +1183,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
 
         # 3. The best, confirmed by starting it, until a measured point is best.
         spent = 0
+        refunded: set[tuple] = set()
         while top is not None and not top.measured and spent < confirms:
             spent += 1
             cand = by_quant[top.quant][top.kv_cache_dtype]
@@ -1270,6 +1271,17 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
             started[top.key] = (chosen, cand.config.name, config, ccid, need)
             points = recall(points)
             top = C.best(steady(points, anchor_was, req.max_slowdown, req.steady_slowdown), req.prefer)
+            pair = (chosen.quant, chosen.kv_cache_dtype)
+            if chosen.outcome == SHORT and chosen.could_hold and top is not None \
+                    and (top.quant, top.kv_cache_dtype) == pair and pair not in refunded \
+                    and top.kv_tokens is not None and top.kv_tokens <= chosen.could_hold:
+                # Refused, but vLLM said what it could hold, and the next is the same quant
+                # and type at a context that holds by its word, not a prediction's: not a
+                # confirm spent -- once a pair. Muse-Glimmer's SC_4.00bpw_H5 with nvfp4 could
+                # hold 119,616 where 44,720 were needed, and the confirms ran out before it
+                # was started at any context that did (the user, 2026-12-18).
+                refunded.add(pair)
+                spent -= 1
             _publish_attempt(publish, intent, slot, chosen, of)
         result.points = [p.to_doc() for p in points]
 
