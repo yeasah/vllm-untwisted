@@ -333,6 +333,16 @@ def main() -> int:
               f"kv_cache_dtype {args.kv_cache_dtype}", flush=True)
         return 1
     wanted = args.max_model_len
+    # FAKE_NO_ROOM=dtype:context -- no room for any KV at that context and above: what was
+    # left went to activations and a backend's workspaces (Muse-Glimmer, 2026-12-18).
+    no_room = os.environ.get("FAKE_NO_ROOM", "")
+    if no_room and wanted not in (None, "auto"):
+        dtype_, _, from_ = no_room.partition(":")
+        if args.kv_cache_dtype == dtype_ and int(wanted) >= int(from_):
+            print("(EngineCore pid=1) ERROR ValueError: No available memory for the cache "
+                  "blocks. The KV cache gets what is left after the model, its activations, "
+                  "CUDA graphs and warmup within `gpu_memory_utilization`=0.973", flush=True)
+            return 1
     if wanted not in (None, "auto") and int(wanted) > tokens:
         # vLLM 0.34's refusal, as kv_cache_planning.py words it.
         print(f"(EngineCore pid=1) ERROR ValueError: To serve at least one request with "

@@ -1235,6 +1235,16 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                                   + over(chosen))
             points = _replace(points, C.measured(top, feasible=why is None, why=why,
                                                  estimate=cest))
+            if chosen.outcome == SHORT and not chosen.tokens and not chosen.could_hold:
+                # No room for any KV at all -- 0 blocks: a step down in context frees next to
+                # nothing of what took it, and only the floor is worth a start of the quant
+                # and type. Muse-Glimmer's 4.00bpw with nvfp4 had none at 128K, and was tried
+                # at 124K, none again (the user, 2026-12-18).
+                none = f"no room for any KV at {top.context:,}: only the floor is worth a start"
+                points = [replace(p, feasible=False, why=none)
+                          if (p.quant, p.kv_cache_dtype) == (top.quant, top.kv_cache_dtype)
+                          and not p.measured and p.feasible and p.context > req.context else p
+                          for p in points]
             # What it held -- started, or as vLLM said when it refused -- corrects every
             # prediction of its KV type, so the next start is not the next step down.
             held = chosen.tokens if chosen.outcome == FITS else chosen.could_hold
@@ -1321,8 +1331,9 @@ def backend_costs(attempts: list[Attempt], known: dict[str, float] | None = None
     fit's starts -- one slot, one budget. What vLLM's profile accounts for -- memory consumed
     (weights and what is not torch's), peak activation, graphs -- and what is free after
     warmup come to the same total in every start whatever its weights, but for what the
-    profile does not see: FlashInfer's workspaces. Muse-Glimmer on 16 GiB: 15.96-15.97 GiB at
-    16-bit on three quants, 15.20-15.21 at fp8 (2026-12-18); gemma-4-12B 5.00bpw on 10 GiB,
+    profile does not see: FlashInfer's workspaces. Muse-Glimmer on 16 GiB, memory consumed,
+    graphs and free after warmup: 15.26-15.27 GiB at 16-bit on three quants and two contexts,
+    14.51 at fp8 and nvfp4 (2026-12-18); gemma-4-12B 5.00bpw on 10 GiB,
     7.46 GiB free after warmup at fp8 and 6.63 at nvfp4 on the same summary (2026-12-13).
     Measured, not inferred from a prediction missed.
 
@@ -1335,7 +1346,10 @@ def backend_costs(attempts: list[Attempt], known: dict[str, float] | None = None
     for a in attempts:
         m = a.memory or {}
         if a.n > 0 and all(k in m for k in MEMORY_FACTS):
-            total = sum(m[k] for k in MEMORY_FACTS)
+            # Not the peak activation: what is free after warmup does not move with it --
+            # 0.32 GiB at 32K, 0.70 at 128K, the same 3.75 GiB free, and counted it halved
+            # FlashInfer's 0.76 GiB (the user, 2026-12-18).
+            total = sum(m[k] for k in MEMORY_FACTS if k != "peak_activation_gib")
             totals[a.kv_cache_dtype] = max(totals.get(a.kv_cache_dtype, 0.0), total)
     if len(totals) < 2:
         return {}

@@ -2503,10 +2503,15 @@ def test_a_kv_type_s_backend_cost_is_measured_against_16_bit_on_any_quant():
     slot, whatever the weights, but for what the profile misses: Muse-Glimmer on 16 GiB,
     15.96-15.97 GiB at 16-bit on three quants, 15.20-15.21 at fp8 and nvfp4 -- FlashInfer's
     0.76 GiB (2026-12-18)."""
-    def start(n, dtype, quant, consumed, free):
+    def start(n, dtype, quant, consumed, free, peak=0.7):
         return fit.Attempt(n, dtype, 0.0, quant=quant, memory={
-            "consumed_memory_gib": consumed, "peak_activation_gib": 0.7,
+            "consumed_memory_gib": consumed, "peak_activation_gib": peak,
             "cudagraph_memory_gib": 0.05, "warmup_free_gib": free})
+    # And whatever its peak activation: 0.32 GiB at 32K, 0.70 at 128K, the same free after
+    # warmup -- counted, it halved the cost (the user, 2026-12-18).
+    small = start(4, "auto", "q@3.5", 11.48, 3.75, peak=0.32)
+    assert fit.backend_costs([small, start(5, "nvfp4", "q@4.0", 12.95, 1.52)]) == \
+        pytest.approx({"auto": 0.0, "nvfp4": 0.76}, abs=0.02)
     auto = start(1, "auto", "q@4.0", 12.95, 2.27)
     fp8 = start(2, "fp8", "q@4.0", 12.95, 1.51)
     nvfp4 = start(3, "nvfp4", "q@SC4.0", 12.79, 1.66)        # another quant, its weights less
@@ -2770,3 +2775,22 @@ async def test_a_kv_type_refused_in_a_fit_is_not_started_on_its_next_quant(choos
     assert len({a["quant"] for a in started}) > 1, started    # more than one quant measured
     refused = [a for a in started if a["kv_cache_dtype"] == "turboquant_4bit_nc"]
     assert len(refused) == 1
+
+
+async def test_no_room_for_any_kv_leaves_only_the_floor_of_that_quant_and_type(box, monkeypatch):
+    """Muse-Glimmer's 4.00bpw with nvfp4 had no room for any KV at 128K -- what was left went
+    to activations and FlashInfer's workspaces -- and was tried again at 124K, none again
+    (the user, 2026-12-18). A step down in context frees next to nothing of that: only the
+    floor is worth a start of the quant and type."""
+    c, store, app = box
+    req = store.get_intent("Coder").requirements
+    store.update_intent("Coder", requirements=dataclasses.replace(
+        req, context=32768, prefer=("context", "kv_precision")))
+    monkeypatch.setenv("FAKE_NO_ROOM", "fp8:200000")
+    await run_fit(c, app, slot="card0")
+    [f] = (await c.get("/api/intents/Coder/fits")).json()
+    long_fp8 = [a for a in f["attempts"] if a["n"] > 0 and a["kv_cache_dtype"] == "fp8"
+                and a["context"] > 32768]
+    assert len(long_fp8) == 1, [(a["kv_cache_dtype"], a["context"]) for a in f["attempts"]]
+    assert any("only the floor" in (p["why"] or "") for p in f["points"])
+    assert store.get("Coder @ card0") is not None            # something else was kept
