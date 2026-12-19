@@ -2711,3 +2711,54 @@ def test_a_turboquant_start_s_resident_time_is_at_the_fastest_kv_s():
     assert tq.resident_ms == pytest.approx(fp8.resident_ms / 1.25)
     assert tq.slowdown > fp8.slowdown
     assert tq.token_ms == fp8.token_ms == 20.0
+
+
+async def test_a_narrower_kv_predicted_short_by_what_a_start_held_is_not_started(box, monkeypatch):
+    """Muse-Glimmer's 16-bit start held 33,951 tokens of 68,623 needed: fp8, holding about
+    twice that, is short too -- started anyway, as was each type on the next quant (the
+    user, 2026-12-18). What a start held, at another type's bytes a token, says so first."""
+    c, store, app = box
+    req = store.get_intent("Coder").requirements
+    store.update_intent("Coder", requirements=dataclasses.replace(
+        req, concurrency=4, kv_reserve=2.5))                 # 500,000 tokens at 200K
+    monkeypatch.setenv("FAKE_KV_TOKENS", "210000")
+    events = await run_fit(c, app, slot="card0")
+    [f] = (await c.get("/api/intents/Coder/fits")).json()
+    started = [a["kv_cache_dtype"] for a in f["attempts"] if a["n"] > 0]
+    assert started[0] == "auto" and "fp8" not in started
+    [note] = [a for a in f["attempts"] if a["n"] < 0 and a["kv_cache_dtype"] == "fp8"]
+    assert "auto held 210,000 tokens" in note["detail"] and "500,000 needed" in note["detail"]
+    assert "turboquant_4bit_nc" in started                  # about 700,000: worth a start
+
+
+def test_a_step_down_goes_by_what_a_short_start_held_and_needed():
+    """Muse-Glimmer: 16-bit at 4.00bpw started, holding 33,951 tokens of 68,623 needed --
+    four requests' windows besides the context. With nothing vLLM said to go by, the step
+    was to a quant barely smaller, short again; the shortfall is what the start held against
+    what it needed, not against the context alone."""
+    from vllm_untwisted import choose as C
+    opts = {k: fit.QuantOption(C.Variant(k, q, weights_gib=w), [], {})
+            for k, q, w in (("4.00", 4.0, 0.0), ("SC_4.00_H5", 3.99, -0.2), ("3.50", 3.5, -1.6))}
+    short = [fit.Attempt(1, "auto", 0.0, outcome=fit.SHORT, tokens=33_951, need=68_623,
+                         quant="4.00")]
+    req = Requirements(quant="q", context=32_768, concurrency=4)
+    kv = lambda dtype: 40_000     # bytes a token  # noqa: E731
+    assert fit.smaller_quant(opts, "4.00", short, req, kv).variant.key == "3.50"
+    # As before, with no need recorded: the context's -- held past it, no gap to go by.
+    short[0].need = None
+    assert fit.smaller_quant(opts, "4.00", short, req, kv).variant.key == "SC_4.00_H5"
+
+
+async def test_a_kv_type_refused_in_a_fit_is_not_started_on_its_next_quant(choosing, monkeypatch):
+    """turboquant refused on the first quant measured -- no backend takes it -- is the type's
+    refusal, not the quant's: not started on the next one too (Muse-Glimmer, 2026-12-18)."""
+    c, store, app = choosing
+    by_bits(store, context=160_000, prefer=("quality", "kv_precision"), min_bits=3.0)
+    monkeypatch.setenv("FAKE_REFUSE_DTYPE", "turboquant_4bit_nc")
+    monkeypatch.setenv("FAKE_KV_TOKENS", "10000")            # short everywhere: it steps down
+    await run_fit(c, app, slot="card0")
+    [f] = (await c.get("/api/intents/Coder/fits")).json()
+    started = [a for a in f["attempts"] if a["n"] > 0]
+    assert len({a["quant"] for a in started}) > 1, started    # more than one quant measured
+    refused = [a for a in started if a["kv_cache_dtype"] == "turboquant_4bit_nc"]
+    assert len(refused) == 1

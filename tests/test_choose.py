@@ -1,6 +1,8 @@
 """Predicting every point a fit could start from one it did, and ranking them by priority --
 pure, so the rules are checked here and the fit only has to use them."""
 
+import math
+
 import pytest
 
 from vllm_untwisted import choose as C
@@ -450,3 +452,26 @@ def test_more_host_ram_is_offered_where_experts_on_disk_are_what_is_slow():
     assert all(c["bound"] != "offload" for c in C.compromises(
         b, floor=32768, max_slowdown=all_host / 2, dtypes=["auto"], excluded=[],
         allowance=8.0))
+
+
+def test_a_correction_judges_a_sliding_model_s_contexts_with_their_windows():
+    """Muse-Glimmer at 128K, four requests at once: 163K tokens held where 180K were needed
+    -- each request's window besides its tokens. Judged by the reserve alone, the correction
+    called 128K good and offered 124K, both short (the user, 2026-12-18)."""
+    per = 20480 * 8192 + 204800 * GEMMA.reach
+    base = C.Base("auto", 8192, 1.0, 4 * 8192, token_bytes=per / 8192, sliding=GEMMA,
+                  sequences=4)
+    at = C.point(base, "auto", 131072, max_slowdown=1.0)
+    need = math.ceil(131072 * C.promised(base, 131072, 1.0))
+    assert need > 131072                                   # the windows' share
+    held = (need + 131072) // 2                            # more than the context, short of it
+    other = C.point(base, "auto", 120 * 1024, max_slowdown=1.0)
+    out = C.recalibrated([at, other], at, held, reserve=1.0, floor=32768, max_context=262144,
+                         prefer_context=True, base=base)
+    judged = next(p for p in out if p.context == other.context)
+    windowed = math.ceil(other.context * C.promised(base, other.context, 1.0))
+    assert judged.feasible == (windowed <= judged.kv_tokens)
+    assert windowed > other.context                        # judged by the windows' need
+    [offered] = [p for p in out if not p.measured and p.feasible and p.kv_tokens == held]
+    assert math.ceil(offered.context * C.promised(base, offered.context, 1.0)) <= held
+    assert offered.context < held                           # not the reserve alone's 1x

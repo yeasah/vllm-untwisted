@@ -163,6 +163,8 @@ class Attempt:
     #: taken instead, and what the misses then cost against what the rates say they would.
     resident_from: str | None = None
     miss_scale: float | None = None
+    #: Tokens of KV it needed, as judged: with sliding layers, each request's window too.
+    need: int | None = None
     #: The KV cache's memory as vLLM reported it, GiB: with `tokens`, its bytes a token.
     kv_gib: float | None = None
     #: Tokens a step schedules, as the engine said: what a sliding layer holds past its
@@ -684,6 +686,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
             promised, ready=ready, facts=facts, compile_state=engine.supervisor.compile_state,
             failure_kind=failure.kind if failure else None,
             failure=(failure.summary if failure else engine.error))
+        attempt.need = need_tokens(promised)
         if promised.kv_reserve > need.kv_reserve + 1e-9 and attempt.outcome == SHORT:
             attempt.detail += (f" -- {max(need.concurrency, math.ceil(need.kv_reserve))} "
                                f"requests at once, each with its sliding window")
@@ -825,6 +828,30 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
             return (full * max(need - held, 0)
                     + sliding * max(min(need, reach) - min(held, reach), 0))
         return max(need - held, 0) * kv_bytes(dtype) if kv_bytes else None
+
+    def predicted_short(dtype: str, offloaded: float) -> str | None:
+        """Why a KV type need not be started on the quant being measured, or None: a start
+        of it with another type, offloading as much, was short, and what that held, at this
+        type's bytes a token less what its backend is known to cost past the profile, is
+        still short of what it needed. Muse-Glimmer's 16-bit start held 33,951 tokens of
+        68,623: fp8 at twice that is short, and nvfp4 behind FlashInfer's 0.76 GiB holds a
+        tenth of it -- both started, on two quants (the user, 2026-12-18)."""
+        costs = {**(backend_before or {}), **backend_costs(result.attempts)}
+        for a in result.attempts:
+            if not (a.n > 0 and a.quant == rep_key and a.outcome == SHORT and a.tokens
+                    and a.need and a.kv_cache_dtype != dtype
+                    and a.offload_gib >= round(offloaded / GiB, 2) - 1e-6):
+                continue
+            held = a.tokens * F.KV_DTYPE_BYTES[a.kv_cache_dtype] / F.KV_DTYPE_BYTES[dtype]
+            extra = max(costs.get(dtype, 0.0) - costs.get(a.kv_cache_dtype, 0.0), 0.0)
+            if extra and a.kv_gib:
+                held *= max(a.kv_gib - extra, 0.0) / a.kv_gib
+            if held < a.need:
+                return (f"not started: {a.kv_cache_dtype} held {a.tokens:,} tokens of KV, so "
+                        f"{dtype} would hold about {int(held):,}"
+                        + (f" behind its backend's {extra:g} GiB" if extra else "")
+                        + f", {a.need:,} needed")
+        return None
 
     def recall(points: list[C.Point]) -> list[C.Point]:
         """What the slot's last fit measured and found wanting, where it still is: a start
@@ -968,6 +995,17 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                 offloaded = cand.estimate.offloaded
                 if any(F.KV_DTYPE_BYTES[dtype] >= width and offloaded <= off
                        for width, off in short):
+                    continue
+                # Refused by a start of this fit -- another quant's: the type, not the quant,
+                # is what failed (`refusals`). Muse-Glimmer tried turboquant on two quants,
+                # refused both times (the user, 2026-12-18).
+                if any(a.refused_kv and a.kv_cache_dtype == dtype for a in result.attempts):
+                    continue
+                if (why := predicted_short(dtype, offloaded)) is not None:
+                    note = Attempt(-300 - len(result.attempts), dtype, round(offloaded / GiB, 2), outcome=SHORT,
+                                   context=req.context, quant=rep_key, detail=why)
+                    result.attempts.append(note)
+                    _publish_attempt(publish, intent, slot, note, of)
                     continue
                 n += 1
                 attempt = Attempt(n, dtype, round(offloaded / GiB, 2), context=req.context,
@@ -1205,7 +1243,8 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                 points = C.recalibrated([p for p in points if p.quant not in offloaded],
                                         top, held, reserve=req.kv_reserve,
                                         floor=req.context, max_context=max_context,
-                                        prefer_context="context" in req.prefer) + \
+                                        prefer_context="context" in req.prefer,
+                                        base=grid) + \
                     [p for p in points if p.quant in offloaded]
             elif held and chosen.outcome != FITS:
                 # Predicted from an expert cache's start, whose KV trades with its slots, the
@@ -1460,13 +1499,19 @@ def smaller_quant(options: dict[str, QuantOption], measured: str, attempts: list
     the headers' bytes a token (more, so a smaller quant, than the real cost on a hybrid
     model: the safer error). Without a refusal to go by -- out of memory at load -- the
     best that is smaller at all. None if none is."""
-    need = math.ceil(req.context * req.kv_reserve)
-    held = [a for a in attempts if a.could_hold]
+    # What a start held: what vLLM said it could, refusing -- or, started and short, its
+    # cache. Not only the first: Muse-Glimmer's 16-bit start held 33,951 tokens of 68,623, and
+    # with nothing said to go by the next quant was one barely smaller (the user, 2026-12-18).
+    def held_by(a: Attempt) -> int | None:
+        return a.could_hold or (a.tokens if a.outcome == SHORT else None)
+    held = [a for a in attempts if held_by(a)]
     gap = 0.0
     if held and (shortfall is not None or kv_bytes is not None):
-        best = max(held, key=lambda a: a.could_hold)
-        short = (shortfall(best.kv_cache_dtype, best.could_hold, need) if shortfall is not None
-                 else max(need - best.could_hold, 0) * kv_bytes(best.kv_cache_dtype))
+        best = max(held, key=held_by)
+        # What it needed as judged -- each request's window too, with sliding layers.
+        need = best.need or math.ceil(req.context * req.kv_reserve)
+        short = (shortfall(best.kv_cache_dtype, held_by(best), need) if shortfall is not None
+                 else max(need - held_by(best), 0) * kv_bytes(best.kv_cache_dtype))
         gap = (short or 0) / GiB
     here = options[measured].variant.weights_gib
     small = [o for key, o in options.items()    # best first, as the rule ranks them
