@@ -2809,3 +2809,14 @@ async def test_a_context_vllm_says_holds_is_started_whatever_the_confirms_left(b
     kept = store.get("Coder @ card0")
     assert (kept.config.option("kv_cache_dtype"), kept.config.option("max_model_len")) == \
         ("fp8", 258048)
+
+
+async def test_a_start_s_kv_is_the_cache_its_tokens_are(box, monkeypatch):
+    """The extensible cache re-sizes itself after warmup: Muse-Glimmer's 3.50bpw had 3.3 GiB
+    available in the profile run and a cache of 2.56 GiB, which its 131,888 tokens are --
+    every prediction from the first was 0.74 GiB too generous (2026-12-18)."""
+    c, store, app = box
+    monkeypatch.setenv("FAKE_EXTENDED_GIB", "2.56")
+    await run_fit(c, app, slot="card0")
+    [f] = (await c.get("/api/intents/Coder/fits")).json()
+    assert {a["kv_gib"] for a in f["attempts"] if a["n"] > 0 and a.get("tokens")} == {2.56}

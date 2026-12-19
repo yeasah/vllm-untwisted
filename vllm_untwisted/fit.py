@@ -725,8 +725,13 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         attempt.compile_state = engine.supervisor.compile_state
         attempt.startup_seconds = record.startup_seconds if record else None
         attempt.experts = {k: facts[k] for k in EXPERT_FACTS if k in facts} or None
-        if facts.get("available_kv_cache_gib"):
-            attempt.kv_gib = float(facts["available_kv_cache_gib"])
+        # The cache its tokens are, not the profile run's first figure: the extensible
+        # cache re-sizes itself after warmup. Muse-Glimmer's 3.50bpw: 3.3 GiB available,
+        # 2.56 GiB the cache -- and every prediction from it 0.74 GiB too generous, all of
+        # a larger quant's room on a model whose 100K tokens are 100 MiB (2026-12-18).
+        kv = facts.get("kv_extended_gib") or facts.get("available_kv_cache_gib")
+        if kv:
+            attempt.kv_gib = float(kv)
         if facts.get("max_num_batched_tokens"):         # what the engine settled on
             attempt.batched_tokens = int(facts["max_num_batched_tokens"])
         return cid

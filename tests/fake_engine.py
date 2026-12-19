@@ -358,6 +358,11 @@ def main() -> int:
     print(f"(EngineCore pid=1) INFO [kv_cache_utils.py:1883] GPU KV cache size: "
           f"{tokens:,} tokens, Maximum concurrency for {tokens:,} tokens per request: "
           f"1.00x", flush=True)
+    # FAKE_EXTENDED_GIB: the extensible cache re-sized after warmup, as 0.34 does --
+    # smaller than the profile run's figure above.
+    if os.environ.get("FAKE_EXTENDED_GIB"):
+        print(f"(EngineCore pid=1) INFO [extensible_kv_cache.py:604] Extended KV cache to "
+              f"{tokens // 64} blocks ({os.environ['FAKE_EXTENDED_GIB']} GiB).", flush=True)
 
     if args.spawn_child:
         # Deliberately not tracked by the supervisor: the point is that killing only
