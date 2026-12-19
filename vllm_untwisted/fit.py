@@ -836,7 +836,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         still short of what it needed. Muse-Glimmer's 16-bit start held 33,951 tokens of
         68,623: fp8 at twice that is short, and nvfp4 behind FlashInfer's 0.76 GiB holds a
         tenth of it -- both started, on two quants (the user, 2026-12-18)."""
-        costs = {**(backend_before or {}), **backend_costs(result.attempts)}
+        costs = {**(backend_before or {}), **backend_costs(result.attempts, backend_before)}
         for a in result.attempts:
             if not (a.n > 0 and a.quant == rep_key and a.outcome == SHORT and a.tokens
                     and a.need and a.kv_cache_dtype != dtype
@@ -959,7 +959,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                       floor=kv_bytes(dtype) if kv_bytes else None,
                       sliding_shape=kv_shape(dtype) if kv_shape else None, batched=batched)
         grid2 = replace(grid2, backend={**(backend_before or {}),
-                                        **backend_costs(result.attempts)})
+                                        **backend_costs(result.attempts, backend_before)})
         if grid2.experts is None:
             return _replace(points, C.measured(tag2(C.Point(dtype, req.context, missed is None,
                                                             missed)),
@@ -1109,7 +1109,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                      batched=batched)
         # What each KV type's backend costs, as this fit's starts measured it or an earlier
         # fit's did: out of the KV's room, before predicting it (`backend_costs`).
-        grid = replace(grid, backend={**(backend_before or {}), **backend_costs(result.attempts)})
+        grid = replace(grid, backend={**(backend_before or {}), **backend_costs(result.attempts, backend_before)})
         # Short at the floor is short for the quant measured; another's weights may leave
         # room. Refused is refused for every quant.
         refused = [d for d, a in failed.items() if a.outcome == FAILED]
@@ -1299,7 +1299,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         if learn_refusal is not None:
             for dtype, why in refusals(result.attempts).items():
                 learn_refusal(dtype, why)
-        if learn_backend is not None and (costs := backend_costs(result.attempts)):
+        if learn_backend is not None and (costs := backend_costs(result.attempts, backend_before)):
             learn_backend(costs)
         for cid in trials:
             if cid != result.config_id:
@@ -1313,39 +1313,39 @@ QUANT_KEY = "quant:"
 #: vLLM's account of a start's memory: its profile summary, and what was free after warmup.
 MEMORY_FACTS = ("consumed_memory_gib", "peak_activation_gib", "cudagraph_memory_gib",
                 "warmup_free_gib")
-#: How near two profile summaries must be to call the starts alike but for their KV type.
-ALIKE_GIB = 0.02
 
 
-def backend_costs(attempts: list[Attempt]) -> dict[str, float]:
-    """What a KV type's attention backend costs past the profile run, GiB, by type: from
-    starts of one quant alike in all vLLM's profile summary says -- weights, activations,
-    graphs -- whose free memory after warmup differs only by their KV type. nvfp4 brings
-    FlashInfer, whose workspaces the profile does not see: gemma-4-12B 5.00bpw on 10 GiB,
-    the same summary at fp8 and nvfp4, 7.46 GiB free after warmup against 6.63 -- 0.83
-    GiB, and nvfp4 held 384 tokens where fp8 held 12,800 (the user, 2026-12-13). Measured,
-    not inferred from a prediction missed: a gap in any one start alone could be anything.
-    Relative to the KV type with the most free, which costs 0."""
-    by_quant: dict[str | None, list[Attempt]] = {}
+def backend_costs(attempts: list[Attempt], known: dict[str, float] | None = None
+                  ) -> dict[str, float]:
+    """What a KV type's attention backend costs past the profile run, GiB, by type, from a
+    fit's starts -- one slot, one budget. What vLLM's profile accounts for -- memory consumed
+    (weights and what is not torch's), peak activation, graphs -- and what is free after
+    warmup come to the same total in every start whatever its weights, but for what the
+    profile does not see: FlashInfer's workspaces. Muse-Glimmer on 16 GiB: 15.96-15.97 GiB at
+    16-bit on three quants, 15.20-15.21 at fp8 (2026-12-18); gemma-4-12B 5.00bpw on 10 GiB,
+    7.46 GiB free after warmup at fp8 and 6.63 at nvfp4 on the same summary (2026-12-13).
+    Measured, not inferred from a prediction missed.
+
+    A gap is only a difference, so it is anchored: against 16-bit (`auto`), the profile's
+    own, which costs 0 -- or against a type among them whose cost is `known`. Unanchored it
+    says nothing: a refit that started fp8 and nvfp4 only, both FlashInfer's, learned both
+    free, where each costs 0.76 GiB (the user, 2026-12-18)."""
+    known = known or {}
+    totals: dict[str, float] = {}
     for a in attempts:
         m = a.memory or {}
-        if a.n > 0 and "warmup_free_gib" in m and "consumed_memory_gib" in m:
-            by_quant.setdefault(a.quant, []).append(a)
-    out: dict[str, float] = {}
-    for starts in by_quant.values():
-        first = starts[0].memory
-        alike = [a for a in starts
-                 if all(abs(a.memory.get(k, 0) - first.get(k, 0)) <= ALIKE_GIB
-                        for k in MEMORY_FACTS[:3])]
-        free = {}
-        for a in alike:
-            free[a.kv_cache_dtype] = max(free.get(a.kv_cache_dtype, 0.0), a.memory["warmup_free_gib"])
-        if len(free) < 2:
-            continue
-        most = max(free.values())
-        for dtype, f in free.items():
-            out[dtype] = round(max(most - f, 0.0), 2)
-    return out
+        if a.n > 0 and all(k in m for k in MEMORY_FACTS):
+            total = sum(m[k] for k in MEMORY_FACTS)
+            totals[a.kv_cache_dtype] = max(totals.get(a.kv_cache_dtype, 0.0), total)
+    if len(totals) < 2:
+        return {}
+    if "auto" in totals:
+        anchor, cost = "auto", 0.0
+    elif (anchor := next((d for d in totals if d in known), None)) is not None:
+        cost = known[anchor]
+    else:
+        return {}
+    return {d: round(max(cost + totals[anchor] - t, 0.0), 2) for d, t in totals.items()}
 
 
 def refusals(attempts: list[Attempt]) -> dict[str, str]:

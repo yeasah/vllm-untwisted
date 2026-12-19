@@ -2498,20 +2498,28 @@ def test_a_sliding_model_s_shortfall_is_priced_past_the_window_by_its_full_layer
     assert nxt is not None and nxt.variant.key == "4.0"
 
 
-def test_a_kv_type_s_backend_cost_is_measured_between_alike_starts():
-    """gemma-4-12B 5.00bpw on 10 GiB: the same profile summary at fp8 and nvfp4, 7.46 GiB
-    free after warmup against 6.63 -- FlashInfer's workspaces, which the profile does not
-    see. Only between starts alike in all the summary says: a gap in one start alone, or
-    between unlike ones, could be anything."""
-    summary = {"consumed_memory_gib": 7.76, "peak_activation_gib": 0.24, "cudagraph_memory_gib": 0.05}
-    fp8 = fit.Attempt(1, "fp8", 0.0, quant="q@5.0", memory={**summary, "warmup_free_gib": 7.46})
-    nvfp4 = fit.Attempt(2, "nvfp4", 0.0, quant="q@5.0", memory={**summary, "warmup_free_gib": 6.63})
-    assert fit.backend_costs([fp8, nvfp4]) == {"fp8": 0.0, "nvfp4": 0.83}
-    unlike = fit.Attempt(2, "nvfp4", 0.0, quant="q@5.0",
-                         memory={**summary, "consumed_memory_gib": 7.0, "warmup_free_gib": 6.63})
-    assert fit.backend_costs([fp8, unlike]) == {}
-    other_quant = fit.Attempt(2, "nvfp4", 0.0, quant="q@4.0", memory={**summary, "warmup_free_gib": 6.63})
-    assert fit.backend_costs([fp8, other_quant]) == {}
+def test_a_kv_type_s_backend_cost_is_measured_against_16_bit_on_any_quant():
+    """What the profile accounts for and what is free after warmup come to one total on a
+    slot, whatever the weights, but for what the profile misses: Muse-Glimmer on 16 GiB,
+    15.96-15.97 GiB at 16-bit on three quants, 15.20-15.21 at fp8 and nvfp4 -- FlashInfer's
+    0.76 GiB (2026-12-18)."""
+    def start(n, dtype, quant, consumed, free):
+        return fit.Attempt(n, dtype, 0.0, quant=quant, memory={
+            "consumed_memory_gib": consumed, "peak_activation_gib": 0.7,
+            "cudagraph_memory_gib": 0.05, "warmup_free_gib": free})
+    auto = start(1, "auto", "q@4.0", 12.95, 2.27)
+    fp8 = start(2, "fp8", "q@4.0", 12.95, 1.51)
+    nvfp4 = start(3, "nvfp4", "q@SC4.0", 12.79, 1.66)        # another quant, its weights less
+    assert fit.backend_costs([auto, fp8, nvfp4]) == pytest.approx(
+        {"auto": 0.0, "fp8": 0.76, "nvfp4": 0.76}, abs=0.02)      # a hundredth between quants
+    # Two FlashInfer types alone: a difference of nothing, anchored to nothing -- not "free",
+    # as a refit that started only those learned (the user, 2026-12-18).
+    assert fit.backend_costs([fp8, nvfp4]) == {}
+    # Anchored by a cost known: the other's follows.
+    assert fit.backend_costs([fp8, nvfp4], {"fp8": 0.76}) == pytest.approx(
+        {"fp8": 0.76, "nvfp4": 0.76}, abs=0.02)
+    # One type alone says nothing either.
+    assert fit.backend_costs([auto]) == {}
 
 
 def test_a_prediction_takes_a_kv_type_s_backend_cost_out_of_its_room():
