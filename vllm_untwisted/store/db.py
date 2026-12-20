@@ -1214,6 +1214,18 @@ class Store:
     # -- fits ----------------------------------------------------------------------
 
     @_locked
+    def mark_fit(self, intent_id: str, slot_id: str, **marks) -> None:
+        """Add to what a fit records, keeping when it was fitted."""
+        row = self.db.execute("SELECT doc FROM fits WHERE intent_id = ? AND slot_id = ?",
+                              (intent_id, slot_id)).fetchone()
+        if row is None:
+            return
+        doc = {**json.loads(row["doc"]), **marks}
+        self.db.execute("UPDATE fits SET doc = ? WHERE intent_id = ? AND slot_id = ?",
+                        (json.dumps(doc), intent_id, slot_id))
+        self.db.commit()
+
+    @_locked
     def put_fit(self, intent_id: str, slot_id: str, config_id: str | None, tier: int,
                 doc: dict) -> None:
         self.db.execute("INSERT OR REPLACE INTO fits VALUES (?,?,?,?,?,?)",

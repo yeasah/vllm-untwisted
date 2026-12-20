@@ -344,6 +344,47 @@ def _one_line(exc: Exception) -> str:
     return " ".join(str(exc).split())
 
 
+def files(request: dict) -> dict:
+    """A revision's files as the hub has them now, each by the name the cache gives its blob
+    -- an LFS file's sha256, any other's git blob id -- and the commit the branch is at: what
+    the cache's snapshot is compared with, file by file (`cache-freshness`)."""
+    from huggingface_hub import HfApi
+
+    api, repo, revision = HfApi(), request["repo"], request.get("revision") or "main"
+    try:
+        info = api.model_info(repo, revision=revision)
+        tree = api.list_repo_tree(repo, revision=revision, recursive=True)
+        out = {}
+        for entry in tree:
+            if getattr(entry, "type", "file") != "file" and not hasattr(entry, "blob_id"):
+                continue
+            lfs = getattr(entry, "lfs", None)
+            etag = (getattr(lfs, "sha256", None) or (lfs or {}).get("sha256")
+                    if lfs is not None else None) or getattr(entry, "blob_id", None)
+            if etag:
+                out[entry.path] = etag
+    except Exception as exc:
+        raise SystemExit(f"cannot read {repo}@{revision}: {_one_line(exc)}") from exc
+    return {"commit": info.sha, "files": out}
+
+
+def bucket_hash(request: dict) -> dict:
+    """A bucket file's hash on the hub now, and the one the copy kept here was fetched at
+    (`bucket_file`): whether a fresh read would bring anything new."""
+    from huggingface_hub import HfApi, constants
+
+    bucket, path = request["bucket"], request["path"]
+    local = Path(constants.HF_HOME) / "untwisted" / "buckets" / bucket / path
+    stamp = local.with_name(local.name + ".hash")
+    try:
+        meta = HfApi().get_bucket_file_metadata(bucket, path)
+    except Exception as exc:
+        raise SystemExit(f"cannot read {path} from the bucket {bucket}: {_one_line(exc)}") from exc
+    xet = getattr(meta, "xet_file_data", None)
+    return {"hub": getattr(xet, "file_hash", None) or f"size:{meta.size}",
+            "here": stamp.read_text() if stamp.is_file() else None}
+
+
 def bucket_file(request: dict) -> dict:
     """A file published to a bucket on the hub -- the LoRA index, or one repo's record in it
     (`docs/design/catalogue.md`, "LoRAs come from an index of the hub") -- kept under
@@ -405,6 +446,10 @@ def main(argv: list[str]) -> None:
         out = shared(request)
     elif op == "bucket_file":
         out = bucket_file(request)
+    elif op == "files":
+        out = files(request)
+    elif op == "bucket_hash":
+        out = bucket_hash(request)
     else:
         raise SystemExit(f"no operation {op!r}")
     json.dump(out, sys.stdout)

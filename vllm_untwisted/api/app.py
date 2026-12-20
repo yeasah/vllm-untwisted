@@ -614,6 +614,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
     app.state.keeper_retry = 0.0
     #: Downloads by repo@revision: in progress, and how each ended.
     app.state.downloads = {}
+    # What the last check for updates found (`check_updates`).
+    app.state.updates = None
     # Quants a plan passed over, by (intent, slot), and why (`_quant_plan`).
     app.state.passed_over = {}
     #: Eval sets fetched, by base model: when, and where.
@@ -3222,6 +3224,162 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         found = storage.broken(cache)
         return {"lost": [{"repo": b.repo, "link": b.link} for b in found if b.used],
                 "unused": sum(1 for b in found if not b.used)}
+
+    # -- updates: what is in use, against the hub (`cache-freshness`) -----------------------
+
+    def _in_use() -> dict[tuple[str, str], list[str]]:
+        """Each (repo, revision) a configuration that runs reads -- an intent's linked by
+        hand, or one a fit keeps -- and the n-gram tables it loads from another revision; with
+        what names it."""
+        store = app.state.store
+        run = {i.configuration_id for i in store.intents()} | \
+            {f.config_id for f in store.fits() if f.config_id}
+        out: dict[tuple[str, str], list[str]] = {}
+        for entry in store.list():
+            if entry.id not in run:
+                continue
+            model = entry.config.option("model")
+            if not isinstance(model, str) or Path(model).is_dir():
+                continue
+            revision = str(entry.config.option("revision") or "main")
+            out.setdefault((model, revision), []).append(entry.name)
+            if table := entry.config.env.get(ngram_share.ENV):
+                out.setdefault((model, table), []).append(f"{entry.name} (its n-gram tables)")
+        return out
+
+    def _snapshot_files(repo: str, revision: str) -> tuple[str | None, dict[str, str]]:
+        """The cached snapshot's commit, and each file by its blob's name."""
+        snap = snapshot(repo, revision)
+        if snap is None:
+            return None, {}
+        out = {}
+        for f in snap.rglob("*"):
+            if f.is_symlink() or f.is_file():
+                out[str(f.relative_to(snap))] = (Path(os.readlink(f)).name if f.is_symlink()
+                                                 else "")
+        return snap.name, out
+
+    #: What a change to which is no change to what an engine serves.
+    UPDATE_IGNORED = re.compile(r"(?:^|/)(?:README[^/]*|LICENSE[^/]*|\.gitattributes)$|\.(?:md|png|jpe?g|gif)$",
+                                re.I)
+
+    async def _check_revision(repo: str, revision: str, names: list[str]) -> dict:
+        commit, here = _snapshot_files(repo, revision)
+        row = {"repo": repo, "revision": revision, "used_by": names, "cached": commit,
+               "hub": None, "changed": [], "error": None}
+        try:
+            got = await templates.run({"op": "files", "repo": repo, "revision": revision},
+                                      DEFAULT_LAUNCHER, timeout=120.0)
+        except engine_env.EngineEnvError as exc:
+            row["error"] = str(exc)
+            return row
+        row["hub"] = got["commit"]
+        hub = got["files"]
+        # What the cache holds and the hub now has otherwise -- and weights the hub has that
+        # it lacks, but n-gram tables taken from another revision.
+        changed = [path for path, blob in here.items()
+                   if path in hub and hub[path] != blob and not UPDATE_IGNORED.search(path)]
+        changed += [path for path in hub if path not in here and path.endswith(".safetensors")
+                    and path != ngram_share.NGRAM_FILE]
+        row["changed"] = sorted(changed)
+        return row
+
+    async def _check_buckets() -> list[dict]:
+        settings = app.state.store.settings()
+        out = []
+        if settings.get("loras_bucket") and not settings.get("loras_dir"):
+            row = {"name": "LoRA index", "source": settings["loras_bucket"], "changed": False,
+                   "error": None}
+            try:
+                got = await templates.run({"op": "bucket_hash", "bucket": settings["loras_bucket"],
+                                           "path": "lora_index.json.gz"}, DEFAULT_LAUNCHER,
+                                          timeout=120.0)
+                row["changed"] = got["hub"] != got["here"]
+            except engine_env.EngineEnvError as exc:
+                row["error"] = str(exc)
+            out.append(row)
+        if settings.get("evals_repo") and not settings.get("evals_dir"):
+            repo = settings["evals_repo"]
+            row = {"name": "eval sets", "source": repo, "changed": False, "error": None}
+            try:
+                got = await templates.run({"op": "files", "repo": repo}, DEFAULT_LAUNCHER,
+                                          timeout=120.0)
+                ref = hub_cache() / f"models--{repo.replace('/', '--')}" / "refs" / "main"
+                row["changed"] = not ref.is_file() or ref.read_text().strip() != got["commit"]
+            except engine_env.EngineEnvError as exc:
+                row["error"] = str(exc)
+            out.append(row)
+        return out
+
+    def _updates_out() -> dict:
+        return app.state.updates or {"state": "never", "revisions": [], "buckets": []}
+
+    @api.get("/updates")
+    def get_updates() -> dict:
+        """What the last check for updates found of what is in use."""
+        return _updates_out()
+
+    @api.post("/updates/check", status_code=202)
+    async def check_updates() -> dict:
+        """Check what is in use against the hub -- each revision a configuration that runs
+        reads, file by file, and the LoRA index and eval sets -- and say what has changed.
+        Nothing is fetched; `apply` does that. Each revision is said as it is checked."""
+        if (app.state.updates or {}).get("state") == "checking":
+            raise HTTPException(409, "a check is under way")
+        uses = _in_use()
+        app.state.updates = {"state": "checking", "started_at": time.time(), "revisions": [],
+                             "buckets": [], "of": len(uses)}
+
+        async def run() -> None:
+            done = app.state.updates
+
+            async def one(key, names):
+                done["revisions"].append(await _check_revision(*key, names))
+                app.state.events.publish("updates.changed", **_updates_out())
+            await asyncio.gather(*(one(k, v) for k, v in uses.items()))
+            done["buckets"] = await _check_buckets()
+            done.update(state="done", checked_at=time.time())
+            app.state.events.publish("updates.changed", **_updates_out())
+        app.state.updates_task = asyncio.create_task(run(), name="check for updates")
+        return _updates_out()
+
+    @api.post("/updates/apply", status_code=202)
+    async def apply_updates() -> dict:
+        """Take what the last check found changed: each revision downloaded again -- a
+        download, said as any is -- and the fits resting on it marked for refit, since new
+        weights may not measure as the old did; the LoRA index and eval sets read afresh at
+        their next use."""
+        found = app.state.updates or {}
+        if found.get("state") != "done":
+            raise HTTPException(409, "check for updates first")
+        store = app.state.store
+        moved = [r for r in found["revisions"] if r["changed"]]
+        for r in moved:
+            _download_job(r["repo"], r["revision"])
+            mark = f"{r['repo']}@{r['revision']} changed upstream: refit it"
+            for f in store.fits():
+                config = store.get(f.config_id) if f.config_id else None
+                names = config is not None and config.config.option("model") == r["repo"] and (
+                    str(config.config.option("revision") or "main") == r["revision"]
+                    or config.config.env.get(ngram_share.ENV) == r["revision"])
+                # Or what it rests on, measured and keeping nothing (`fit.evidence_in`):
+                # a catalogue quant's name and revision.
+                quant, _, rev = (fit.evidence_in(f.doc) or "").partition("@")
+                intent = store.get_intent(f.intent_id)
+                entry = store.find_entry("quant", quant, intent.model_id or "") \
+                    if rev == r["revision"] and intent is not None else None
+                rests = entry is not None and entry.doc.get("repo") == r["repo"]
+                if names or rests:
+                    store.mark_fit(f.intent_id, f.slot_id, upstream=mark)
+        for b in found["buckets"]:
+            if b["changed"] and b["name"] == "LoRA index":
+                app.state.hub_index = hub_index.HubIndex()
+            if b["changed"] and b["name"] == "eval sets":
+                app.state.evalsets.clear()
+        app.state.updates = {**found, "state": "applied", "applied_at": time.time()}
+        app.state.events.publish("updates.changed", **_updates_out())
+        return {"downloading": [f"{r['repo']}@{r['revision']}" for r in moved],
+                "buckets": [b["name"] for b in found["buckets"] if b["changed"]]}
 
     @api.get("/storage")
     async def list_storage() -> dict:

@@ -2148,6 +2148,9 @@ def assess(fit, intent: Intent, slot: Slot | None, *, lora_rank=UNKNOWN,
     if budget_capped and fit.config_id and borrowed(fit.doc):
         stale_.append("it was measured on part of a card before the budget was a hard cap, "
                       "and may have held more than its share: refit it")
+    if fit.doc.get("upstream"):
+        # Its weights replaced since: new ones may not measure as the old did.
+        stale_.append(fit.doc["upstream"])
     if slot is None and fit.slot_id != WHOLE_BOX:
         stale_.append("the slot is gone")
     elif slot is not None:

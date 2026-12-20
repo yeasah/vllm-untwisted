@@ -59,6 +59,16 @@ export class ApiError extends Error {
   }
 }
 
+/** What the last check for updates found of what is in use (`cache-freshness`). */
+export interface Updates {
+  state: "never" | "checking" | "done" | "applied";
+  of?: number;
+  checked_at?: number;
+  revisions: { repo: string; revision: string; used_by: string[]; cached: string | null;
+               hub: string | null; changed: string[]; error: string | null }[];
+  buckets: { name: string; source: string; changed: boolean; error: string | null }[];
+}
+
 /** What fits learned of a base model and believe now, each where it was learned. */
 export interface Learned {
   model: string;
@@ -545,6 +555,9 @@ export const api = {
     call<Learned>("GET", `/api/learned?model=${encodeURIComponent(model)}`),
   forgetLearned: (model: string, what: { key?: string; kind?: "backend" } = {}) =>
     call<Learned>("DELETE", `/api/learned?${new URLSearchParams({ model, ...what })}`),
+  updates: () => call<Updates>("GET", "/api/updates"),
+  checkUpdates: () => call<Updates>("POST", "/api/updates/check"),
+  applyUpdates: () => call<{ downloading: string[]; buckets: string[] }>("POST", "/api/updates/apply"),
   clearIncomplete: (kind: string, repo: string) =>
     call<{ freed: number }>("POST", "/api/storage/incomplete", { kind, repo }),
   hfToken: () => call<{ set: boolean; from: "settings" | "environment" | null; hint: string | null }>("GET", "/api/settings/hf-token"),

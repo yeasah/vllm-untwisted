@@ -2863,3 +2863,57 @@ async def test_a_quant_the_plan_passes_over_is_said_with_why(choosing, monkeypat
     [note] = [a for a in f["attempts"] if a["n"] < 0 and (a.get("quant") or "").endswith("6.0bpw")]
     assert note["detail"].startswith("not considered: its facts could not be read")
     assert "429" in note["detail"]
+
+
+async def test_what_is_in_use_is_checked_against_the_hub_and_taken_on_asking(box, monkeypatch, tmp_path):
+    """No way at all to update a model (the user, 2026-12-20): what is in use -- each revision
+    a kept configuration reads -- is checked file by file against the hub, a README's change
+    no change; and on asking, what moved is downloaded again and the fits on it want a
+    refit. The LoRA index and eval sets are checked too, and read afresh."""
+    import os
+    from vllm_untwisted import templates
+    c, store, app = box
+    await run_fit(c, app, slot="card0")
+    config = store.get("Coder @ card0").config
+    repo, revision = config.option("model"), str(config.option("revision") or "main")
+    root = tmp_path / "hub" / f"models--{repo.replace('/', '--')}"
+    snap = root / "snapshots" / "c1"
+    snap.mkdir(parents=True, exist_ok=True)
+    (root / "blobs").mkdir(exist_ok=True)
+    for name, blob in (("model.safetensors", "aaa"), ("config.json", "bbb"), ("README.md", "ccc")):
+        (root / "blobs" / blob).write_text(name)
+        if (snap / name).exists():
+            (snap / name).unlink()
+        os.symlink(f"../../blobs/{blob}", snap / name)
+    (root / "refs").mkdir(exist_ok=True)
+    (root / "refs" / revision).write_text("c1")
+    asked = []
+
+    async def hub(request, launcher, timeout=0):
+        asked.append(request)
+        if request["op"] == "files" and request["repo"] == repo:
+            return {"commit": "c2", "files": {"model.safetensors": "ddd", "config.json": "bbb",
+                                              "README.md": "zzz", "model-2.safetensors": "eee"}}
+        if request["op"] == "files":
+            return {"commit": "e1", "files": {}}
+        if request["op"] == "bucket_hash":
+            return {"hub": "h2", "here": "h1"}
+        if request["op"] == "size":
+            return {"bytes": 1, "commit": "c2"}
+        return {"path": str(snap), "revision": "c2"}
+    monkeypatch.setattr(templates, "run", hub)
+    await c.post("/api/updates/check")
+    await app.state.updates_task
+    found = (await c.get("/api/updates")).json()
+    [row] = [r for r in found["revisions"] if (r["repo"], r["revision"]) == (repo, revision)]
+    assert row["changed"] == ["model-2.safetensors", "model.safetensors"]   # not the README
+    assert "Coder @ card0" in row["used_by"]
+    assert any(b["changed"] for b in found["buckets"])
+    assert not [r for r in asked if r["op"] == "snapshot"]                 # the check fetches nothing
+    got = (await c.post("/api/updates/apply")).json()
+    assert got["downloading"] == [f"{repo}@{revision}"]
+    await app.state.downloads[f"{repo}@{revision}"]["task"]
+    needed = (await c.get("/api/fits/needed")).json()
+    assert any("card0" in n["slots"] and n["why"] == "stale" for n in needed)
+    [fitted] = [f for f in (await c.get("/api/intents/Coder/fits")).json() if f["slot"] == "card0"]
+    assert any("changed upstream" in s for s in fitted["stale"])
