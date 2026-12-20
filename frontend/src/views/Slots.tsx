@@ -219,6 +219,20 @@ function Card({ device: d, onChange }: { device: Device; onChange: () => void })
         )}
         {d.capacity_gib != null && <button onClick={() => set(null)}>all of it</button>}
       </div>
+      {/* Not said by anyone: an assumption, or the whole card -- either worth a look. */}
+      {d.capacity_assumed ? (
+        <p className="warn">
+          Assumed, not set: {gib(d.capacity_gib ?? 0)} -- the card less the {gib(d.capacity_assumed.held_gib)} others
+          held on it when first seen, and {gib(d.capacity_assumed.margin_gib)} kept back. Kept as it is until set, so
+          fits to it stay good.{" "}
+          <button className="add" onClick={() => set(d.capacity_gib)}>keep it</button>
+        </p>
+      ) : d.capacity_gib == null && d.present ? (
+        <p className="warn">
+          Not set: all {gib(total)} of it is counted as the appliance's, with nothing kept back for the driver, a
+          desktop or other programs. Set it unless nothing else uses the card.
+        </p>
+      ) : null}
     </section>
   );
 }

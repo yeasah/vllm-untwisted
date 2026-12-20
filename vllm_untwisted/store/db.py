@@ -1273,8 +1273,9 @@ class Store:
                 for r in self.db.execute("SELECT * FROM devices ORDER BY uuid").fetchall()}
 
     @_locked
-    def set_capacity(self, uuid: str, gib: float | None) -> None:
-        """How much of a device is the appliance's to share out; None for all of it."""
+    def set_capacity(self, uuid: str, gib: float | None, assumed: dict | None = None) -> None:
+        """How much of a device is the appliance's to share out; None for all of it. With
+        `assumed`, what a default was worked out from, until a person sets one."""
         row = self.db.execute("SELECT doc FROM devices WHERE uuid = ?", (uuid,)).fetchone()
         if row is None:
             raise KeyError(f"no device {uuid!r}")
@@ -1283,6 +1284,10 @@ class Store:
             raise ValueError(f"a device's space is above 0 and at most its "
                              f"{doc.get('total_gib')} GiB")
         doc["capacity_gib"] = gib
+        if assumed is None:
+            doc.pop("capacity_assumed", None)
+        else:
+            doc["capacity_assumed"] = assumed
         self.db.execute("UPDATE devices SET doc = ?, updated_at = ? WHERE uuid = ?",
                         (json.dumps(doc), _now(), uuid))
         self.db.commit()

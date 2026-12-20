@@ -431,6 +431,9 @@ export interface Device {
   name: string | null;
   total_gib: number | null;
   capacity_gib: number | null;
+  /** What a default space was worked out from when the card was first seen, until a
+   * person sets one: what others held on it then, and the margin kept. */
+  capacity_assumed?: { held_gib: number; margin_gib: number } | null;
   present: boolean;
   index: number | null;
   watch: Watched | null;

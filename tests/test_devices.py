@@ -423,3 +423,46 @@ def test_with_no_slots_the_whole_box_is_the_space_for_the_appliance(tmp_path):
     store.set_capacity(CARD, 10.0)
     [box] = m.slots()
     assert box.vram_gib == 10.0
+
+
+def test_a_card_nobody_has_set_gets_a_margin_off_what_others_hold():
+    """An appliance on a 12 GiB card under WSL counted all of it as its own, the desktop's
+    1.3 GiB and all (the user, 2026-12-20): a first-seen card's space is its total less what
+    others hold on it then, and 5% of it -- no less than half a GiB -- kept back."""
+    from vllm_untwisted.manager import assumed_capacity
+    assert assumed_capacity(12.0, 1.28) == (10.1, 0.6)
+    assert assumed_capacity(8.0, 0.0) == (7.5, 0.5)            # the floor of the margin
+
+
+async def test_an_assumed_space_is_kept_and_said_until_a_person_sets_one(api):
+    """Worked out once, when the card is first seen, and kept: a budget that moved with what
+    was seen since would leave every fit to it stale. Said as assumed until it is set --
+    keeping the same value counts."""
+    c, app, sample = api
+    manager = app.state.manager
+    manager.assume_capacities([g for g in manager.gpus if g.uuid == CARD], {CARD: 1.28})
+    card = next(x for x in (await c.get("/api/devices")).json()["devices"] if x["uuid"] == CARD)
+    assert card["capacity_gib"] == 13.8                      # 15.93 - 1.28 - 0.8
+    assert card["capacity_assumed"] == {"held_gib": 1.28, "margin_gib": 0.8}
+    other = next(x for x in (await c.get("/api/devices")).json()["devices"] if x["uuid"] != CARD)
+    assert other["capacity_gib"] is None and not other["capacity_assumed"]
+    await c.patch(f"/api/devices/{CARD}", json={"capacity_gib": 13.8})
+    card = next(x for x in (await c.get("/api/devices")).json()["devices"] if x["uuid"] == CARD)
+    assert card["capacity_gib"] == 13.8 and not card["capacity_assumed"]
+
+
+def test_only_a_card_first_seen_gets_an_assumed_space(tmp_path, monkeypatch):
+    """When untwisted first sees a card -- nothing of its own running, what the card holds is
+    others' -- and never again: seen at the next start holding more, it keeps what it had."""
+    from vllm_untwisted import placement
+    from vllm_untwisted.manager import Manager
+    from vllm_untwisted.store import Store
+    monkeypatch.setattr(placement, "detect", lambda: [Gpu(0, 12.0, "RTX 3060", CARD)])
+    held = {"gib": 1.28}
+    monkeypatch.setattr(V, "sample", lambda: [s(held["gib"], 12.0 - held["gib"], total=12.0)])
+    with Store(tmp_path / "s.db") as store:
+        Manager(store, fingerprint={}, reap_orphans=False)
+        assert store.devices()[CARD]["capacity_gib"] == 10.1
+        held["gib"] = 3.0
+        Manager(store, fingerprint={}, reap_orphans=False)
+        assert store.devices()[CARD]["capacity_gib"] == 10.1

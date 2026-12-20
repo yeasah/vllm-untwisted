@@ -3321,7 +3321,9 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         out = []
         for uuid, doc in app.state.store.devices().items():
             out.append({"uuid": uuid, "name": doc.get("name"), "total_gib": doc.get("total_gib"),
-                        "capacity_gib": doc.get("capacity_gib"), "present": uuid in here,
+                        "capacity_gib": doc.get("capacity_gib"),
+                        # What a default space was worked out from, until a person sets one.
+                        "capacity_assumed": doc.get("capacity_assumed"), "present": uuid in here,
                         "index": here.get(uuid), "watch": seen[uuid].to_doc()
                         if uuid in seen else None})
         return {"wsl": devices.wsl(), "devices": out}

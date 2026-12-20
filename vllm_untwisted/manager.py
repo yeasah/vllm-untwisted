@@ -93,6 +93,19 @@ STOPPED = "stopped"
 LIVE = (EngineState.STARTING, EngineState.READY, EngineState.STOPPING)
 
 
+#: Kept back from a card whose space nobody has set, past what others hold on it: a share
+#: of it, and no less than this much.
+ASSUMED_MARGIN_SHARE = 0.05
+ASSUMED_MARGIN_GIB = 0.5
+
+
+def assumed_capacity(total_gib: float, held_gib: float) -> tuple[float, float]:
+    """(GiB for engines, the margin kept) of a card nobody has said how much of to use:
+    what others hold on it now -- a desktop, under WSL -- and a margin, off its total."""
+    margin = round(max(ASSUMED_MARGIN_SHARE * total_gib, ASSUMED_MARGIN_GIB), 2)
+    return max(round(total_gib - max(held_gib, 0.0) - margin, 1), 0.5), margin
+
+
 class Unfitted(Exception):
     """An intent has nothing it can run: no configuration of its own, and no fit that still
     holds. Not retryable -- someone has to fit it first, and the message says so."""
@@ -240,9 +253,17 @@ class Manager:
         self.gpus: list[Gpu] = placement.detect() if gpus is None else list(gpus)
         # Every card seen is remembered by UUID, with where it is today: a slot names
         # cards that way, and one not present now is still one it can name.
+        known = set(store.devices())
         for g in self.gpus:
             if g.uuid:
                 store.saw_device(g.uuid, g.name, round(g.total_gib, 2), g.index)
+        new = [g for g in self.gpus if g.uuid and g.uuid not in known]
+        if new and gpus is None:
+            # Nothing of ours runs yet: what a card holds now is someone else's.
+            with contextlib.suppress(Exception):
+                from vllm_untwisted import devices
+                held = {d.uuid: d.used_gib for d in devices.sample()}
+                self.assume_capacities(new, held)
 
         # Engines carry the store they belong to, so an engine left behind by a manager
         # that died can be recognised later without a record of it surviving anywhere.
@@ -597,6 +618,20 @@ class Manager:
                              f"else holds the rest")
             util = math.floor((need - short) / card * 1000) / 1000
         return util, {g.uuid: free[g.uuid] for g in cards}
+
+    def assume_capacities(self, cards: Sequence[Gpu], held: dict[str, float]) -> None:
+        """A first-seen card's space for engines, worked out once and kept: its total less
+        what others hold on it now and a margin (`assumed_capacity`). All of a card by
+        default was an easy step to skip -- an appliance on a 12 GiB card under WSL took the
+        whole of it (the user, 2026-12-20). Kept as set, not worked out again: a budget that
+        moved with what was seen since would leave every fit to it stale. Said as assumed
+        until a person sets it."""
+        for g in cards:
+            if g.uuid not in held:
+                continue
+            gib, margin = assumed_capacity(g.total_gib, held[g.uuid])
+            self.store.set_capacity(g.uuid, gib, assumed={
+                "held_gib": round(held[g.uuid], 2), "margin_gib": margin})
 
     def as_vllm_sees(self) -> list[Gpu]:
         """The cards with the total vLLM reads, where a start or the probe has said it
