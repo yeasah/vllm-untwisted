@@ -165,6 +165,8 @@ class Attempt:
     miss_scale: float | None = None
     #: Tokens of KV it needed, as judged: with sliding layers, each request's window too.
     need: int | None = None
+    #: The attention backend its language model got, as its log said (`logscan`).
+    backend: str | None = None
     #: The KV cache's memory as vLLM reported it, GiB: with `tokens`, its bytes a token.
     kv_gib: float | None = None
     #: Tokens a step schedules, as the engine said: what a sliding layer holds past its
@@ -469,7 +471,8 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                    prior: Prior | None = None,
                    measured_before: Sequence[dict] = (),
                    backend_before: dict[str, float] | None = None,
-                   learn_backend: Callable[[dict[str, float]], None] | None = None
+                   backends_before: dict[str, str] | None = None,
+                   learn_backend: Callable[[dict[str, float], dict[str, str]], None] | None = None
                    ) -> SlotResult:
     """Fit an intent to one slot (`docs/design/intents.md`, "Bounds and priorities").
 
@@ -703,6 +706,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
             if why is not None:
                 attempt.outcome, attempt.detail = HINDERED, f"{why}; {attempt.detail}"
         attempt.memory = {k: float(facts[k]) for k in MEMORY_FACTS if k in facts} or None
+        attempt.backend = facts.get("attention_backend")
         attempt.refused_kv = failure is not None and failure.kind == FailureKind.KV_UNSUPPORTED
         attempt.weights_oom = (failure is not None and failure.kind == FailureKind.OOM
                                and "weights_gib" not in facts)
@@ -841,7 +845,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         still short of what it needed. Muse-Glimmer's 16-bit start held 33,951 tokens of
         68,623: fp8 at twice that is short, and nvfp4 behind FlashInfer's 0.76 GiB holds a
         tenth of it -- both started, on two quants (the user, 2026-12-18)."""
-        costs = {**(backend_before or {}), **backend_costs(result.attempts, backend_before)}
+        costs = {**(backend_before or {}), **backend_costs(result.attempts, backend_before, backends_before)}
         for a in result.attempts:
             if not (a.n > 0 and a.quant == rep_key and a.outcome == SHORT and a.tokens
                     and a.need and a.kv_cache_dtype != dtype
@@ -964,7 +968,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                       floor=kv_bytes(dtype) if kv_bytes else None,
                       sliding_shape=kv_shape(dtype) if kv_shape else None, batched=batched)
         grid2 = replace(grid2, backend={**(backend_before or {}),
-                                        **backend_costs(result.attempts, backend_before)})
+                                        **backend_costs(result.attempts, backend_before, backends_before)})
         if grid2.experts is None:
             return _replace(points, C.measured(tag2(C.Point(dtype, req.context, missed is None,
                                                             missed)),
@@ -1114,7 +1118,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                      batched=batched)
         # What each KV type's backend costs, as this fit's starts measured it or an earlier
         # fit's did: out of the KV's room, before predicting it (`backend_costs`).
-        grid = replace(grid, backend={**(backend_before or {}), **backend_costs(result.attempts, backend_before)})
+        grid = replace(grid, backend={**(backend_before or {}), **backend_costs(result.attempts, backend_before, backends_before)})
         # Short at the floor is short for the quant measured; another's weights may leave
         # room. Refused is refused for every quant.
         refused = [d for d, a in failed.items() if a.outcome == FAILED]
@@ -1326,8 +1330,8 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         if learn_refusal is not None:
             for dtype, why in refusals(result.attempts).items():
                 learn_refusal(dtype, why)
-        if learn_backend is not None and (costs := backend_costs(result.attempts, backend_before)):
-            learn_backend(costs)
+        if learn_backend is not None and (costs := backend_costs(result.attempts, backend_before, backends_before)):
+            learn_backend(costs, backends_of(result.attempts))
         for cid in trials:
             if cid != result.config_id:
                 with contextlib.suppress(Exception):
@@ -1342,22 +1346,32 @@ MEMORY_FACTS = ("consumed_memory_gib", "peak_activation_gib", "cudagraph_memory_
                 "warmup_free_gib")
 
 
-def backend_costs(attempts: list[Attempt], known: dict[str, float] | None = None
-                  ) -> dict[str, float]:
+def backends_of(attempts: list[Attempt]) -> dict[str, str]:
+    """The attention backend each KV type got, as starts' logs said."""
+    return {a.kv_cache_dtype: a.backend for a in attempts if a.n > 0 and a.backend}
+
+
+def backend_costs(attempts: list[Attempt], known: dict[str, float] | None = None,
+                  backends: dict[str, str] | None = None) -> dict[str, float]:
     """What a KV type's attention backend costs past the profile run, GiB, by type, from a
     fit's starts -- one slot, one budget. What vLLM's profile accounts for -- memory consumed
-    (weights and what is not torch's), peak activation, graphs -- and what is free after
-    warmup come to the same total in every start whatever its weights, but for what the
-    profile does not see: FlashInfer's workspaces. Muse-Glimmer on 16 GiB, memory consumed,
-    graphs and free after warmup: 15.26-15.27 GiB at 16-bit on three quants and two contexts,
-    14.51 at fp8 and nvfp4 (2026-12-18); gemma-4-12B 5.00bpw on 10 GiB,
-    7.46 GiB free after warmup at fp8 and 6.63 at nvfp4 on the same summary (2026-12-13).
-    Measured, not inferred from a prediction missed.
+    (weights and what is not torch's), graphs -- and what is free after warmup come to the
+    same total in every start whatever its weights, but for what the profile does not see:
+    FlashInfer's workspaces. Muse-Glimmer on 16 GiB, memory consumed, graphs and free after
+    warmup: 15.26-15.27 GiB at 16-bit on three quants and two contexts, 14.51 at fp8 and
+    nvfp4 (2026-12-18); gemma-4-12B 5.00bpw on 10 GiB, 7.46 GiB free after warmup at fp8 and
+    6.63 at nvfp4 on the same summary (2026-12-13). Measured, not inferred from a prediction
+    missed.
 
     A gap is only a difference, so it is anchored: against 16-bit (`auto`), the profile's
     own, which costs 0 -- or against a type among them whose cost is `known`. Unanchored it
     says nothing: a refit that started fp8 and nvfp4 only, both FlashInfer's, learned both
-    free, where each costs 0.76 GiB (the user, 2026-12-18)."""
+    free, where each costs 0.76 GiB (the user, 2026-12-18).
+
+    And the cost is the backend's: what one KV type measured is every type's that gets the
+    same backend -- by these starts' logs, or `backends` known before -- started or not. On
+    Muse-Glimmer fp8's start priced FlashInfer, and nvfp4, which got FlashInfer before, need
+    not be started to be priced (the user, 2026-12-20)."""
     known = known or {}
     totals: dict[str, float] = {}
     for a in attempts:
@@ -1368,15 +1382,30 @@ def backend_costs(attempts: list[Attempt], known: dict[str, float] | None = None
             # FlashInfer's 0.76 GiB (the user, 2026-12-18).
             total = sum(m[k] for k in MEMORY_FACTS if k != "peak_activation_gib")
             totals[a.kv_cache_dtype] = max(totals.get(a.kv_cache_dtype, 0.0), total)
-    if len(totals) < 2:
-        return {}
-    if "auto" in totals:
-        anchor, cost = "auto", 0.0
-    elif (anchor := next((d for d in totals if d in known), None)) is not None:
-        cost = known[anchor]
-    else:
-        return {}
-    return {d: round(max(cost + totals[anchor] - t, 0.0), 2) for d, t in totals.items()}
+    measured: dict[str, float] = {}
+    if len(totals) >= 2:
+        if "auto" in totals:
+            anchor, cost = "auto", 0.0
+        else:
+            anchor = next((d for d in totals if d in known), None)
+            cost = known.get(anchor, 0.0) if anchor else 0.0
+        if anchor is not None:
+            measured = {d: round(max(cost + totals[anchor] - t, 0.0), 2)
+                        for d, t in totals.items()}
+    of = {**(backends or {}), **backends_of(attempts)}
+    # Each backend's cost: measured on one of its types here, else known on one before.
+    workspace: dict[str, float] = {}
+    for d, c in measured.items():
+        if d in of:
+            workspace[of[d]] = c
+    for d, c in known.items():
+        if d in of:
+            workspace.setdefault(of[d], c)
+    out = dict(measured)
+    for d, b in of.items():
+        if b in workspace and (d not in measured or of.get(d) in workspace):
+            out[d] = workspace[b]
+    return out if measured or any(d not in known for d in out) else {}
 
 
 def refusals(attempts: list[Attempt]) -> dict[str, str]:

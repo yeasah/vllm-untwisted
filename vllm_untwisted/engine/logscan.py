@@ -186,6 +186,17 @@ EXPERTS: tuple[Pattern, ...] = (
     _p("expert_cache_no_slots", r"expert cache: (no VRAM left for slots)", LIKELY),
 )
 
+#: The attention backend a start's language model got, as vLLM's table of backends says --
+#: "attention |    30 | TRITON_ATTN [kv_cache=fp8] | language_model.model.layers..." -- not
+#: its vision tower's (Qwen3.6's "visual.blocks" rows). And FlashInfer's own line, which a
+#: start that took it prints whatever the table said: what a KV type's workspace cost belongs
+#: to (`fit.backend_costs`), observed per start rather than known -- the next vLLM may give a
+#: KV type another backend (the user, 2026-12-20).
+ATTENTION_ROW = re.compile(r"\battention\s*\|\s*\d+\s*\|\s*([A-Z][A-Z0-9_]*)[^|]*\|\s*(\S+)")
+FLASHINFER_RESOLVED = re.compile(r"FlashInfer resolved query dtypes")
+VISION_MODULES = re.compile(r"visual|vision|vit\.", re.I)
+
+
 #: Failure signatures, most specific first -- the first match wins.
 FAILURES: tuple[tuple[Pattern, FailureKind], ...] = (
     # A write to a full disk -- vLLM's compile cache, Triton's, a download -- before it was
@@ -282,7 +293,15 @@ class LogScanner:
             return "disabled"
         return "unknown"
 
+    def _backend(self, line: str) -> None:
+        if FLASHINFER_RESOLVED.search(line):
+            self.facts["attention_backend"] = "FLASHINFER"
+        elif "attention_backend" not in self.facts and (m := ATTENTION_ROW.search(line)) \
+                and not VISION_MODULES.search(m.group(2)):
+            self.facts["attention_backend"] = m.group(1)
+
     def feed(self, line: str) -> None:
+        self._backend(line)
         for pat in (*FACTS, *FLAGS, *EXPERTS):
             if pat.keys[0] in self.facts:
                 continue  # first occurrence wins; a restart makes a new scanner

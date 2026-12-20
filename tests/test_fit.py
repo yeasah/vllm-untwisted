@@ -2546,6 +2546,28 @@ async def test_a_backend_cost_measured_in_one_fit_is_kept_for_the_next(box, monk
     model = store.get_intent("Coder").model_id
     [scope] = store.observation(f"backend:{model}")["scopes"]
     assert scope["costs"] == {"auto": 0.0, "fp8": 0.5}
+    # And which backend each type got, as the starts' logs said.
+    assert scope["backends"] == {"auto": "TRITON_ATTN", "fp8": "FLASHINFER"}
+
+
+def test_a_backend_s_cost_is_every_kv_type_s_that_gets_it():
+    """The workspace cost is FlashInfer's, not fp8's: once a type is seen to get FlashInfer,
+    what another type measured on it prices it unstarted. On Muse-Glimmer fp8's start priced
+    FlashInfer, and nvfp4 -- seen on FlashInfer before -- was started only to learn its cost
+    again (the user, 2026-12-20). Seen by its own starts, a type's backend is not assumed."""
+    def start(n, dtype, free, backend):
+        return fit.Attempt(n, dtype, 0.0, backend=backend, memory={
+            "consumed_memory_gib": 12.95, "peak_activation_gib": 0.7,
+            "cudagraph_memory_gib": 0.05, "warmup_free_gib": free})
+    auto, fp8 = start(1, "auto", 2.27, "TRITON_ATTN"), start(2, "fp8", 1.51, "FLASHINFER")
+    assert fit.backend_costs([auto, fp8]) == pytest.approx({"auto": 0.0, "fp8": 0.76})
+    priced = fit.backend_costs([auto, fp8], backends={"nvfp4": "FLASHINFER"})
+    assert priced == pytest.approx({"auto": 0.0, "fp8": 0.76, "nvfp4": 0.76})
+    # Known from before, nothing measured here: the backend's cost carries to the type.
+    assert fit.backend_costs([], {"fp8": 0.76}, {"fp8": "FLASHINFER", "nvfp4": "FLASHINFER"}) \
+        == pytest.approx({"fp8": 0.76, "nvfp4": 0.76})
+    # A type whose backend nothing has said: not priced by another's.
+    assert "nvfp4" not in fit.backend_costs([auto, fp8])
 
 
 def test_a_resident_time_left_from_a_miss_heavy_decode_is_not_trusted():

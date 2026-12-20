@@ -290,6 +290,13 @@ def main() -> int:
     # workspaces for nvfp4, 2026-12-13).
     if os.environ.get("FAKE_BACKEND_GIB") is not None:
         cost = dict(kv.split("=") for kv in os.environ["FAKE_BACKEND_GIB"].split(",") if "=" in kv)
+        # And which backend it got, as vLLM says: FlashInfer, whose workspaces cost; else Triton.
+        if float(cost.get(args.kv_cache_dtype or "auto", 0)):
+            print("(EngineCore pid=1) INFO [flashinfer.py:1287] FlashInfer resolved query dtypes: "
+                  "prefill=torch.bfloat16, decode=torch.bfloat16, decode_backend=xqa", flush=True)
+        else:
+            print("(EngineCore pid=1) INFO [utils.py:428]   attention |    16 | TRITON_ATTN"
+                  "                | model.layers.[0-15].self_attn.attn", flush=True)
         free = 7.46 - float(cost.get(args.kv_cache_dtype or "auto", 0))
         print(f"(EngineCore pid=1) INFO [extensible_kv_cache.py:843] Memory after warmup: "
               f"{free:.2f} GiB free, 0.02 GiB committed to the KV cache, 0.29 GiB kept for "

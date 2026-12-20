@@ -277,3 +277,24 @@ def test_a_failure_s_line_is_said_without_what_vllm_lists_after_it():
     long = LogScanner()
     long.feed("ERROR ValueError: There is no module or parameter named " + "x" * 5000)
     assert len(long.failure_line) == SAID_CHARS
+
+
+def test_a_start_s_attention_backend_is_its_language_model_s():
+    """What a KV type's workspace cost belongs to, observed per start (the user,
+    2026-12-20): the table row of the language model's attention -- not the vision tower's --
+    and FlashInfer's own line, whatever the table said."""
+    from vllm_untwisted.engine.logscan import LogScanner
+    for lines, want in (
+        (["(EngineCore pid=1) INFO [utils.py:428]   attention |    30 | TRITON_ATTN "
+          "[kv_cache=fp8] | language_model.model.layers.[0-29].self_attn.attn"], "TRITON_ATTN"),
+        (["(EngineCore pid=1) INFO [utils.py:428]   attention |    27 | FLASH_ATTN  "
+          "              | visual.blocks.[0-26].attn.attn",
+          "(EngineCore pid=1) INFO [flashinfer.py:1287] FlashInfer resolved query dtypes: "
+          "prefill=torch.bfloat16, decode=torch.bfloat16, decode_backend=xqa, "
+          "kv_cache_dtype=torch.uint8, arch=sm120"], "FLASHINFER"),
+        (["(EngineCore pid=1) INFO [utils.py:428]   attention |    27 | FLASH_ATTN  "
+          "              | visual.blocks.[0-26].attn.attn"], None)):
+        s = LogScanner()
+        for line in lines:
+            s.feed(line)
+        assert s.facts.get("attention_backend") == want, lines

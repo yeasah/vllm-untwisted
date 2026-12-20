@@ -64,7 +64,9 @@ export interface Learned {
   model: string;
   refused: { what: string; key: string; kind: "kv" | "quant"; why: string | null;
              software: string | null; hardware: string | null }[];
-  backend: { software: string | null; hardware: string | null; costs: Record<string, number> }[];
+  backend: { software: string | null; hardware: string | null; costs: Record<string, number>;
+             /** The attention backend each KV type got, as starts' logs said. */
+             backends?: Record<string, string> }[];
 }
 
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {

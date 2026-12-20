@@ -1429,10 +1429,11 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                 app.state.fit_accept = (slot.name, accept)
                 refused_before, learn_refusal = await _refusals(intent.model_id, slot)
                 measured_before = await _measured_before(intent, slot)
-                backend_before, learn_backend = await _backend_costs(intent.model_id, slot)
+                backend_before, backends_before, learn_backend = await _backend_costs(intent.model_id, slot)
                 result = await fit.fit_slot(
                     measured_before=measured_before,
-                    backend_before=backend_before, learn_backend=learn_backend,
+                    backend_before=backend_before, backends_before=backends_before,
+                    learn_backend=learn_backend,
                     accept=accept, refused_before=refused_before, learn_refusal=learn_refusal,
                     occupied=lambda slot=slot: _occupied(slot),
                     prior=_decode_prior(intent.model_id, slot) or await _assumed_prior(slot),
@@ -1650,22 +1651,26 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         profile, as measured before (`fit.backend_costs`) -- on this software and kind of
         card -- and how to keep what a fit measures."""
         if model_id is None:
-            return {}, None
+            return {}, {}, None
         tag, hardware = await _scope(slot)
         key = f"backend:{model_id}"
 
         def scopes() -> list[dict]:
             return (app.state.store.observation(key) or {}).get("scopes", [])
         mine = lambda s: (s.get("software"), s.get("hardware")) == (tag, hardware)  # noqa: E731
-        before = next((s["costs"] for s in scopes() if mine(s)), {})
+        here = next((s for s in scopes() if mine(s)), {})
+        before, backends = here.get("costs", {}), here.get("backends", {})
 
-        def learn(costs: dict[str, float]) -> None:
+        def learn(costs: dict[str, float], seen: dict[str, str]) -> None:
+            # And which backend each KV type got: what a cost belongs to, observed here --
+            # on this software, so a new vLLM learns it again (the user, 2026-12-20).
             now = scopes()
-            kept = next((s["costs"] for s in now if mine(s)), {})
+            kept = next((s for s in now if mine(s)), {})
             app.state.store.observe(key, {"scopes": [s for s in now if not mine(s)][
                 -(REFUSAL_SCOPES - 1):] + [{"software": tag, "hardware": hardware,
-                                            "costs": {**kept, **costs}}]})
-        return before, learn
+                                            "costs": {**kept.get("costs", {}), **costs},
+                                            "backends": {**kept.get("backends", {}), **seen}}]})
+        return before, backends, learn
 
     async def _refusals(model_id: str | None, slot):
         """What this base model's engines refused before, by KV type -- on the software they
@@ -1718,7 +1723,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                                 "why": s.get("why"), "software": s.get("software"),
                                 "hardware": s.get("hardware")})
         backend = [{"software": s.get("software"), "hardware": s.get("hardware"),
-                    "costs": s.get("costs") or {}}
+                    "costs": s.get("costs") or {}, "backends": s.get("backends") or {}}
                    for s in (store.observation(f"backend:{base.id}") or {}).get("scopes", [])]
         return {"model": base.name, "refused": refused, "backend": backend}
 
@@ -1867,9 +1872,10 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
             checkpoint = await _facts(quant.doc["repo"], revision)
             max_context, moe = _shape_of(checkpoint)
             refused_before, learn_refusal = await _refusals(stand_in.model_id, slot)
-            backend_before, learn_backend = await _backend_costs(stand_in.model_id, slot)
+            backend_before, backends_before, learn_backend = await _backend_costs(stand_in.model_id, slot)
             result = await fit.fit_slot(
-                backend_before=backend_before, learn_backend=learn_backend,
+                backend_before=backend_before, backends_before=backends_before,
+                    learn_backend=learn_backend,
                 refused_before=refused_before, learn_refusal=learn_refusal,
                 occupied=lambda: _occupied(slot),
                 prior=_decode_prior(stand_in.model_id, slot) or await _assumed_prior(slot),

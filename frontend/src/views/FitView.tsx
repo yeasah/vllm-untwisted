@@ -254,7 +254,8 @@ function LearnedFacts({ model }: { model: string }) {
           {known.backend.map((b) => (
             <li key={`backend-${where(b)}`}>
               <b>backend costs</b>{" "}
-              {Object.entries(b.costs).map(([d, g]) => `${d} ${g} GiB`).join(", ")}
+              {Object.entries(b.costs).map(([d, g]) => `${d} ${g} GiB`
+                + (b.backends?.[d] ? ` (${b.backends[d]})` : "")).join(", ")}
               <span className="quiet"> ({where(b)})</span>{" "}
               <Act className="add" run={() => forget({ kind: "backend" })}>forget</Act>
             </li>
@@ -306,6 +307,7 @@ function AttemptLine({ a }: { a: Record<string, unknown> }) {
   return (
     <li className={String(a.outcome)}>
       {a.quant ? `${String(a.quant)} · ` : ""}{kvLabel(String(a.kv_cache_dtype))} KV
+      {a.backend ? <span className="quiet" title="the attention backend its log says it got"> ({String(a.backend)})</span> : null}
       {a.context ? ` at ${k(Number(a.context))}` : ""}: <b>{String(a.outcome)}</b>
       {a.detail ? ` -- ${String(a.detail)}` : ""}
       {/* Under way: its engine's own page, with the log as it is written. */}
