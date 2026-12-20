@@ -472,6 +472,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                    measured_before: Sequence[dict] = (),
                    backend_before: dict[str, float] | None = None,
                    backends_before: dict[str, str] | None = None,
+                   passed_over: Sequence[tuple[str, str]] = (),
                    learn_backend: Callable[[dict[str, float], dict[str, str]], None] | None = None
                    ) -> SlotResult:
     """Fit an intent to one slot (`docs/design/intents.md`, "Bounds and priorities").
@@ -549,6 +550,11 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
             first = next(iter(options.values()))
             options, rep_key = rebased(options, first.variant), first.variant.key
             candidates = options[rep_key].candidates
+    # What the rule allows and the plan would not consider here (`_quant_plan`): said.
+    for n, (key, why) in enumerate(passed_over, 1):
+        note = Attempt(-400 - n, "", 0.0, outcome=FAILED, quant=key, detail=f"not considered: {why}")
+        result.attempts.append(note)
+        _publish_attempt(publish, intent, slot, note, len(candidates) if quants else 0)
     unloadable: set[str] = set(wont_load)
     # Quants whose weights did not fit the slot, out of memory before they had loaded: out
     # of this fit -- every KV type, every context -- though not learned, being the slot's.

@@ -306,7 +306,8 @@ function AttemptLine({ a }: { a: Record<string, unknown> }) {
   const flip = (what: "log" | "config") => setOpen(open === what ? null : what);
   return (
     <li className={String(a.outcome)}>
-      {a.quant ? `${String(a.quant)} · ` : ""}{kvLabel(String(a.kv_cache_dtype))} KV
+      {a.quant ? `${String(a.quant)}${a.kv_cache_dtype ? " · " : ""}` : ""}
+      {a.kv_cache_dtype ? `${kvLabel(String(a.kv_cache_dtype))} KV` : ""}
       {a.backend ? <span className="quiet" title="the attention backend its log says it got"> ({String(a.backend)})</span> : null}
       {a.context ? ` at ${k(Number(a.context))}` : ""}: <b>{String(a.outcome)}</b>
       {a.detail ? ` -- ${String(a.detail)}` : ""}

@@ -614,6 +614,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
     app.state.keeper_retry = 0.0
     #: Downloads by repo@revision: in progress, and how each ended.
     app.state.downloads = {}
+    # Quants a plan passed over, by (intent, slot), and why (`_quant_plan`).
+    app.state.passed_over = {}
     #: Eval sets fetched, by base model: when, and where.
     app.state.evalsets = {}
     app.state.hub_index = hub_index.HubIndex()
@@ -1434,6 +1436,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                     measured_before=measured_before,
                     backend_before=backend_before, backends_before=backends_before,
                     learn_backend=learn_backend,
+                    passed_over=app.state.passed_over.get((intent.id, slot.id), ()),
                     accept=accept, refused_before=refused_before, learn_refusal=learn_refusal,
                     occupied=lambda slot=slot: _occupied(slot),
                     prior=_decode_prior(intent.model_id, slot) or await _assumed_prior(slot),
@@ -2788,6 +2791,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         # Each one's facts, a few at a time: read afresh -- the first time, or after the
         # plugin changes -- each is a process and a trip to the hub.
         found, done = {}, 0
+        unread: dict[str, str] = {}
         gate = asyncio.Semaphore(FACTS_AT_ONCE)
 
         async def read(c):
@@ -2796,8 +2800,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                 try:
                     found[c.key] = await _facts(store.get_entry(c.quant_id).doc["repo"],
                                                 c.revision)
-                except HTTPException:
-                    pass
+                except HTTPException as exc:
+                    unread[c.key] = f"its facts could not be read: {exc.detail}"
             done += 1
             say(f"read the facts of {done} of {len(choices)} quants")
         say(f"reading the facts of {len(choices)} quants")
@@ -2806,8 +2810,14 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         out = []
         for slot in slots:
             rendered = []
+            # What the rule allows and the fit will not consider here, and why: said, not
+            # dropped -- the best quant the rule ranked had gone from a fit without a word,
+            # its next best measured in its place (gemma-4-12B, the user, 2026-12-20).
+            passed = app.state.passed_over.setdefault((intent.id, slot.id), [])
+            passed.clear()
             for c in choices:
                 if c.key not in found:
+                    passed.append((c.key, unread.get(c.key, "its facts could not be read")))
                     continue
                 one = _replace(req, quant=c.quant_id, revision=c.revision, select=None)
                 try:
@@ -2815,10 +2825,13 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                     cands = render.render(intent.name, one, model, entry, found[c.key], slot,
                                           manager.as_vllm_sees(),
                                           _ngram_source(entry.doc["repo"], c.revision))
-                except render.Unrenderable:
+                except render.Unrenderable as exc:
+                    passed.append((c.key, f"it renders nothing here: {exc}"))
                     continue
                 if cands:
                     rendered.append((c, cands))
+                else:
+                    passed.append((c.key, "it renders no configuration here"))
             if not rendered:
                 out.append((slot, [], "no quant the rule allows renders here"))
                 continue

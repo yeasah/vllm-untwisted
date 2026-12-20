@@ -2842,3 +2842,24 @@ async def test_a_start_s_kv_is_the_cache_its_tokens_are(box, monkeypatch):
     await run_fit(c, app, slot="card0")
     [f] = (await c.get("/api/intents/Coder/fits")).json()
     assert {a["kv_gib"] for a in f["attempts"] if a["n"] > 0 and a.get("tokens")} == {2.56}
+
+
+async def test_a_quant_the_plan_passes_over_is_said_with_why(choosing, monkeypatch):
+    """gemma-4-12B: the rule ranked yeasah's 6.00bpw best and the fit measured turboderp's,
+    the next best, with no word of the first (the user, 2026-12-20). A quant whose facts
+    cannot be read is passed over -- said, with why."""
+    from vllm_untwisted import engine_env
+    c, store, app = choosing
+    by_bits(store, context=160_000, prefer=("quality", "kv_precision"), min_bits=3.0)
+    real = F.gather
+
+    async def gather(store_, repo, revision, *a, **kw):
+        if revision == "6.0bpw":
+            raise engine_env.EngineEnvError("the hub said 429: too many requests")
+        return await real(store_, repo, revision, *a, **kw)
+    monkeypatch.setattr(F, "gather", gather)
+    await run_fit(c, app, slot="card0")
+    [f] = (await c.get("/api/intents/Coder/fits")).json()
+    [note] = [a for a in f["attempts"] if a["n"] < 0 and (a.get("quant") or "").endswith("6.0bpw")]
+    assert note["detail"].startswith("not considered: its facts could not be read")
+    assert "429" in note["detail"]
