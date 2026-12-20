@@ -339,6 +339,8 @@ def summary(facts: dict, context: int = 32768) -> dict:
         "engram_gib": round(facts["bytes"].get("engram", 0) / 2**30, 2),
         "params": _params(facts, c),
         "vision_gib": round(facts["bytes"]["vision"] / 2**30, 2),
+        # What its processor takes besides text, and the image processor (`inputs.py`).
+        "processor": facts.get("processor"),
         "kv_gib_estimate": {d: round(kv_bytes(facts, context, d) / 2**30, 2)
                             for d in ("auto", "fp8")},
         "kv_context": context,

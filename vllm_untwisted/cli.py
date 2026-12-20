@@ -513,6 +513,116 @@ async def _show_fits(client: httpx.AsyncClient, intent: str) -> int:
     return 0
 
 
+#: What the image sweep reads of each start, from its engine's facts.
+IMAGE_COST_FACTS = ("kv_extended_gib", "kv_cache_size_tokens", "consumed_memory_gib",
+                    "peak_activation_gib", "warmup_free_gib", "attention_backend")
+
+
+async def cmd_image_cost(client: httpx.AsyncClient, args) -> int:
+    """What taking images costs, one model per image processor in use: a kept configuration
+    started twice on its slot -- text only, then with images as the appliance serves them
+    (`inputs.py`: held to about 1 MP, video and audio off, a small processor cache) -- and the
+    KV cache each got. The difference, less the vision tower's weights, is what the profiler
+    reserves for an image: what the plugin's chunked MLP transients should keep near nothing."""
+    from vllm_untwisted import inputs
+    plans: dict[str, dict] = {}
+    for intent in (await client.get("/api/intents")).json():
+        if not intent.get("model"):
+            continue
+        for f in (await client.get(f"/api/intents/{intent['id']}/fits")).json():
+            if not f.get("config_id") or (args.slot and f["slot"] != args.slot):
+                continue
+            got_config = (await client.get(f"/api/configs/{f['config_id']}")).json()
+            config = {"name": got_config["name"], **got_config["doc"]}
+            opts = config["options"]
+            repo, rev = opts.get("model"), str(opts.get("revision") or "main")
+            got = await client.get("/api/facts", params={"repo": repo, "revision": rev})
+            if got.status_code != 200:
+                continue
+            summary = got.json()["summary"]
+            processor = summary.get("processor") or {}
+            if not (processor.get("image") or {}).get("image_processor_type"):
+                base = await client.get("/api/facts", params={"repo": intent["model"],
+                                                              "revision": "main"})
+                processor = (base.json()["summary"].get("processor") or {}) \
+                    if base.status_code == 200 else {}
+            kind = (processor.get("image") or {}).get("image_processor_type")
+            if not kind or not summary.get("vision_gib") or (args.only and kind not in args.only):
+                continue
+            plan = {"kind": kind, "config": config, "slot": args.slot or f["slot"],
+                    "processor": processor, "vision_gib": summary["vision_gib"],
+                    "size": summary.get("vram_gib") or 0}
+            if kind not in plans or plan["size"] < plans[kind]["size"]:
+                plans[kind] = plan
+    if not plans:
+        print("no kept configuration of a model that takes images")
+        return 1
+    for plan in plans.values():
+        print(f"{plan['kind']}: {plan['config']['name']} on {plan['slot']}")
+    if args.dry_run:
+        return 0
+
+    async def measure(plan: dict, opts: dict, label: str) -> dict | None:
+        config = plan["config"]
+        made = await client.post("/api/configs", json={
+            "name": f"image sweep: {config['name']} ({label})", "origin": "derived",
+            "options": opts, "env": config.get("env") or {},
+            "launcher": config.get("launcher") or ["vllm", "serve"]})
+        made.raise_for_status()
+        cid = made.json()["id"]
+        try:
+            started = await client.post("/api/engines", json={"ref": cid, "slot": plan["slot"]})
+            if started.status_code != 202:
+                print(f"  {label}: not started: {started.text}")
+                return None
+            eid = started.json()["id"]
+            for _ in range(int(args.timeout / 2)):
+                engine = (await client.get(f"/api/engines/{eid}")).json()
+                if engine["state"] in ("ready", "failed", "stopped"):
+                    break
+                await asyncio.sleep(2)
+            facts = engine.get("facts") or {}
+            await client.post(f"/api/engines/{eid}/stop")
+            if engine["state"] != "ready":
+                print(f"  {label}: {engine['state']}: {engine.get('failure_summary')}")
+                return None
+            return {k: facts.get(k) for k in IMAGE_COST_FACTS}
+        finally:
+            await client.delete(f"/api/configs/{cid}")
+
+    rows = []
+    for plan in plans.values():
+        base = {k: v for k, v in plan["config"]["options"].items()
+                if k not in ("mm_processor_kwargs", "limit_mm_per_prompt", "mm_processor_cache_gb",
+                             "language_model_only")}
+        text = {**base, "language_model_only": True}
+        images = dict(base)
+        if limit := inputs.image_limit(plan["processor"]):
+            images["mm_processor_kwargs"] = limit
+        if off := inputs.others_off(plan["processor"]):
+            images["limit_mm_per_prompt"] = off
+        images["mm_processor_cache_gb"] = inputs.PROCESSOR_CACHE_GIB
+        print(f"measuring {plan['config']['name']} on {plan['slot']} ...", flush=True)
+        a = await measure(plan, text, "text")
+        b = await measure(plan, images, "images")
+        rows.append((plan, a, b))
+    print()
+    print(f"{'image processor':<30} {'text KV':>8} {'images KV':>9} {'cost':>6} {'tower':>6} "
+          f"{'beyond':>7}  peak act. text/images")
+    for plan, a, b in rows:
+        if not (a and b and a.get("kv_extended_gib") and b.get("kv_extended_gib")):
+            print(f"{plan['kind']:<30} not measured")
+            continue
+        ka, kb = float(a["kv_extended_gib"]), float(b["kv_extended_gib"])
+        cost, tower = ka - kb, float(plan["vision_gib"])
+        print(f"{plan['kind']:<30} {ka:>8.2f} {kb:>9.2f} {cost:>6.2f} {tower:>6.2f} "
+              f"{cost - tower:>7.2f}  {a.get('peak_activation_gib')}/{b.get('peak_activation_gib')}")
+    print("GiB. cost: KV lost to images; tower: the vision tower's weights as stored (a vision "
+          "tower offloaded to host RAM costs none of them); beyond: the rest -- what the "
+          "profiler reserves for an image.")
+    return 0
+
+
 async def cmd_regress(client: httpx.AsyncClient, args) -> int:
     """The regression suite (`regress.py`): which intents it refits, a run of it, and what
     a run found. A run waits for its refits and prints the report -- hours, for a suite of
@@ -1096,6 +1206,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("model", nargs="?", help="only models whose repo id contains this")
     p.set_defaults(func=cmd_catalogue)
 
+    p = sub.add_parser("image-cost", help="what taking images costs: one model per image "
+                                          "processor, started text only and with images")
+    p.add_argument("--slot", help="measure every one on this slot (default: each on its fit's)")
+    p.add_argument("--only", nargs="*", help="only these image processor types")
+    p.add_argument("--timeout", type=float, default=900.0, help="seconds a start may take (900)")
+    p.add_argument("--dry-run", action="store_true", help="say what would be measured, and stop")
+    p.set_defaults(func=cmd_image_cost)
     p = sub.add_parser("practical", help="the smallest card each catalogue model is practical "
                                          "on, worked out, beside the catalogue's own")
     p.add_argument("--bits-small", type=float, default=4.0,

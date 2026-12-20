@@ -2917,3 +2917,30 @@ async def test_what_is_in_use_is_checked_against_the_hub_and_taken_on_asking(box
     assert any("card0" in n["slots"] and n["why"] == "stale" for n in needed)
     [fitted] = [f for f in (await c.get("/api/intents/Coder/fits")).json() if f["slot"] == "card0"]
     assert any("changed upstream" in s for s in fitted["stale"])
+
+
+async def test_the_image_sweep_starts_a_model_text_only_and_with_images(box, monkeypatch, capsys):
+    """What taking images costs, one model per image processor: a kept configuration
+    started text only and with images as the appliance serves them, each stopped and its
+    trial configuration gone after; the KV each got, said (the user, 2026-12-20)."""
+    from types import SimpleNamespace
+    from vllm_untwisted import cli
+    c, store, app = box
+    await run_fit(c, app, slot="card0")
+    real = F.gather
+    qwen = {"image": {"image_processor_type": "Qwen2VLImageProcessorFast"}, "video": True,
+            "audio": False}
+
+    async def gather(*a, **kw):
+        got = await real(*a, **kw)
+        return {**got, "processor": qwen, "bytes": {**got["bytes"], "vision": 1 << 30}}
+    monkeypatch.setattr(F, "gather", gather)
+    monkeypatch.setenv("FAKE_EXTENDED_GIB", "2.5")
+    before = {e.name for e in store.list()}
+    args = SimpleNamespace(slot=None, only=None, timeout=60.0, dry_run=False)
+    assert await cli.cmd_image_cost(c, args) == 0
+    out = capsys.readouterr().out
+    assert "Qwen2VLImageProcessorFast: Coder @ card0 on card0" in out
+    assert "Qwen2VLImageProcessorFast" in out.splitlines()[-2] and "2.50" in out
+    assert {e.name for e in store.list()} == before            # trial configurations gone
+    assert not app.state.manager.live()                        # nothing left running
