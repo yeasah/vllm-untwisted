@@ -57,7 +57,7 @@ models:
 #     num_speculative_tokens: 7
 #     draft_sample_method: probabilistic
 #   - method: dflash
-#     repo: 'incoai/Inkling-2-Mini-DFlash2'
+#     model: 'incoai/Inkling-2-Mini-DFlash2'
 #     num_speculative_tokens: 8
 #   quants:
 #   - name: 'EXL3-turboderp-SC'
@@ -140,6 +140,9 @@ models:
   tool_parser: spark25
   reasoning_parser: qwen3
   quants:
+  - name: 'EXL3-yeasah'
+    repo: 'yeasah/Spark-X2.6-4B-exl3'
+    revisions: '[0-9.]*bpw.*'
   - name: 'EXL3-UnstableLlama'
     repo: 'UnstableLlama/Spark-X2.6-4B-exl3'
     revisions: '[0-9.]*bpw'
@@ -747,6 +750,10 @@ models:
   - name: 'EXL3-yeasah'
     repo: 'yeasah/MiniCPM5-2B-exl3'
     revisions: '.*bpw.*'
+  spec_models:
+  - method: 'dspark'
+    model: 'openbmb/MiniCPM5-2B-DSpark'
+    num_speculative_tokens: 7
 
 - model: 'LiquidAI/LFM3-1.7B'
   min_vram: 4
@@ -793,3 +800,7 @@ models:
     revisions: '.*bpw.*'
   - name: 'FP8'
     repo: 'LiquidAI/LFM3-1.7B-FP8'
+  spec_models:
+  - method: 'dspark'
+    model: 'rasyosef/LFM3-1.7B-DSpark'
+    num_speculative_tokens: 8
