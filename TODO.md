@@ -397,6 +397,12 @@ gone bad, unless the appliance looks. The outcome wanted:
 - **Full verification**, explicit and scoped to what is asked: every file's hash read
   against the hub's -- expensive, as it reads all the weights, so never scheduled.
 
+**Done, by hand (2026-12-20):** check what is in use -- each revision a configuration that
+runs reads, the LoRA index, the eval sets -- file by file against the hub, and update it:
+what moved downloaded again, the fits on it marked for refit (`/api/updates`, the Storage
+page). Left: scheduled polling and the indicator, LoRA adapters and drafts in use, the health
+check, full verification, and the old snapshot an update leaves (Storage removes it).
+
 Unblocks keeping a box current without starts reaching the network, and catching a bad
 download before an engine does. **Candidate approach:** a hub op per repo listing each
 branch's commit and the commits of its weight files (`branches`, `weights_commit` already
