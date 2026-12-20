@@ -498,3 +498,16 @@ def test_a_large_miss_is_room_every_kv_type_lost_past_the_base_s_context():
                           max_context=262144, prefer_context=True, base=base)
     assert {p.kv_tokens for p in near if p.kv_cache_dtype == "auto"} == \
         {p.kv_tokens for p in auto.values()}                       # a few per cent: its own
+
+
+def test_a_quant_s_weights_are_spread_over_the_cards_its_base_ran_across():
+    """A base's measures are a card's -- its KV pool logged per rank -- and a quant's weights
+    are spread over the cards. Taken whole on two cards, Muse-Glimmer's 6.00bpw (5.9 GiB
+    more) was predicted at 209,184 tokens from 4.00bpw's 754,765 in 7.34 GiB a card, and held
+    620,448; corrected by that, every 16-bit prediction came out three times too large (the
+    user, 2026-12-20)."""
+    one = C.Base("auto", 32768, 1.0, 754_765, token_bytes=7.34 * C.GiB / 754_765)
+    two = C.replace(one, ranks=2)
+    v = C.Variant("6.00", 6.0, weights_gib=5.9)
+    assert C.rebase(two, v).tokens == C.rebase(one, C.replace(v, weights_gib=2.95)).tokens
+    assert C.rebase(two, v).tokens > 2 * C.rebase(one, v).tokens

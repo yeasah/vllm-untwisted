@@ -129,6 +129,9 @@ class Base:
     #: What each KV type's attention backend costs past the profile, GiB, as measured
     #: (`fit.backend_costs`): FlashInfer's workspaces for nvfp4, out of the KV's room.
     backend: dict = field(default_factory=dict)
+    #: Cards it ran across: what it measured -- its KV, its experts' placement -- is a
+    #: card's, and a quant's weights are spread over all of them (`rebase`).
+    ranks: int = 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,7 +200,12 @@ class Variant:
 
 
 def rebase(base: Base, v: Variant) -> Base | None:
-    """The base as if it had measured `v`'s weights, or None if they leave no room."""
+    """The base as if it had measured `v`'s weights, or None if they leave no room. Its
+    measures are a card's, and the weights are spread over its cards: a card holds its share
+    of the difference. Taken whole on two cards, Muse-Glimmer's 6.00bpw was predicted to
+    hold 209,184 tokens from 4.00bpw's start and held 620,448 -- and corrected by that, every
+    16-bit prediction was three times too large (the user, 2026-12-20)."""
+    v = replace(v, weights_gib=v.weights_gib / base.ranks, dense_gib=v.dense_gib / base.ranks)
     if base.experts is None:
         if not v.weights_gib:
             return replace(base, quant=v.key)

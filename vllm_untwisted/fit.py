@@ -521,6 +521,8 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
     cards = [g for g in getattr(manager, "gpus", ()) if g.index in slot.gpus]
     batched = default_batched_tokens(min((g.total_gib for g in cards), default=0.0),
                                      cards[0].name if cards else "")
+    # The cards a start runs across: what it measures is a card's (`choose.Base.ranks`).
+    ranks = 1 if slot.any_of else max(len(slot.gpus), 1)
     trials: list[str] = []
     unfetchable: dict[str, str] = {}
     rep_key = quants[0].variant.key if quants else None
@@ -964,7 +966,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
             two.detail += (f"; decode ~{pct(est2.slowdown, req.max_slowdown)} slower than "
                            f"resident, estimated" + over(two))
         _publish_attempt(publish, intent, slot, two, of)
-        grid2 = _base(two, est2, moe, link, req, quant=key,
+        grid2 = _base(two, est2, moe, link, req, quant=key, ranks=ranks,
                       floor=kv_bytes(dtype) if kv_bytes else None,
                       sliding_shape=kv_shape(dtype) if kv_shape else None, batched=batched)
         grid2 = replace(grid2, backend={**(backend_before or {}),
@@ -1112,7 +1114,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         def tag(p: C.Point) -> C.Point:
             return C.tagged([p], own)[0]
 
-        grid = _base(attempt, est, moe, link, req, quant=rep_key,
+        grid = _base(attempt, est, moe, link, req, quant=rep_key, ranks=ranks,
                      floor=kv_bytes(attempt.kv_cache_dtype) if kv_bytes else None,
                      sliding_shape=kv_shape(attempt.kv_cache_dtype) if kv_shape else None,
                      batched=batched)
@@ -1306,7 +1308,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                 dtypes=[d for d in by_dtype if d not in failed],
                 excluded=[d for d in req.exclude.get("kv_cache_dtype", ())],
                 allowance=req.offload_gib if "experts" in req.offload else None,
-                ranks=1 if slot.any_of else max(len(slot.gpus), 1))
+                ranks=ranks)
             return _settled(store, result)
         kept, name, config, cid, need = started[final.key]
         result.config_id, result.name = cid, name
@@ -1619,7 +1621,7 @@ SLIDING_BLOCK_SLACK = 128
 def _base(attempt: Attempt, est: D.Estimate | None, moe, link, req: Requirements,
           quant: str | None = None, floor: float | None = None,
           sliding_shape: tuple[float, float, int] | None = None,
-          batched: int = 2048) -> C.Base:
+          batched: int = 2048, ranks: int = 1) -> C.Base:
     tokens = attempt.tokens or need_tokens(req)
     token_bytes = (attempt.kv_gib * GiB / attempt.tokens
                    if attempt.kv_gib and attempt.tokens else None)
@@ -1646,7 +1648,7 @@ def _base(attempt: Attempt, est: D.Estimate | None, moe, link, req: Requirements
         # scheduling -- which it does not say it has on, and had on the measured start.
         sliding = C.Sliding(full, slid, window - 1 + 2 * batched + SLIDING_BLOCK_SLACK)
     return C.Base(attempt.kv_cache_dtype, req.context, req.kv_reserve, tokens, experts,
-                  token_bytes, floor or None, quant, sliding, req.concurrency)
+                  token_bytes, floor or None, quant, sliding, req.concurrency, ranks=ranks)
 
 
 async def measure_decode(port: int, model: str, tokens: int | None = None) -> dict | None:
