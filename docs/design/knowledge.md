@@ -222,3 +222,37 @@ Two constraints to design around rather than discover:
   migrate inside the process to save time.
 - **`_record_memory_history` is not free.** This is a deliberate "characterize this
   config" mode, never always-on telemetry.
+
+## Images: each processor's limit, and the other inputs kept off
+
+Recorded 2026-12-20, read from vLLM (the plugin's `deps/vllm`) and transformers; applied in
+`inputs.py`. An image costs the vision tower's activations, which vLLM's profiler reserves
+for the largest image it expects -- about 1 GiB on Qwen3.5-2B at the processor's default --
+and with the plugin's chunked MLP transients, a bounded image costs next to nothing past the
+tower's weights. What bounds it is each processor's own setting:
+
+| image processor | models | its limit | default | ~1 MP |
+|---|---|---|---|---|
+| Qwen2-VL's | Qwen3.5-Qwen4, Ornith-1.5 | `max_pixels` (vLLM treats `size.longest_edge` as the same) | 16.8 MP | 1,048,576 |
+| HY-V4's (vLLM's own) | Hy4-flash | `max_pixels`, to `size.longest_edge` | 4.2 MP | 1,048,576 |
+| Pixtral's | Mistral-Small-4 | `size: {longest_edge}`, pixels | 1,540 | 1,024 |
+| Muse-Glimmer's | Muse-Glimmer-30B | `max_image_tokens`, 28 px square each | 4,096 | 1,337 |
+| Gemma 4's | Gemma 4 12B, 26B, 31B | `max_soft_tokens`, one of 70/140/280/560/1,120 | 280 | 280 |
+| Inkling-2's (vLLM's own) | Inkling-2 | none: padded to a 40 px grid, never resized | -- | -- |
+
+Two things that do not bound it:
+
+- **`limit_mm_per_prompt`'s image width and height** size only the profiler's dummy image
+  (`get_dummy_inputs`); a real image larger is processed whole, past what was profiled.
+- **An image limit with video or audio allowed.** The profiler measures only the modality
+  with the most tokens an item (`get_modality_with_max_tokens`): Gemma 4's audio (750
+  tokens) and clips (32 frames x 70) outsize its images, Qwen's clips run to 25 MP, Muse-
+  Glimmer's to 96 frames x 144 tokens, Hy4-flash's to 2,048 frames. And a clip is processed
+  at its own defaults. So with images wanted, video and audio are turned off where the model
+  takes them (`limit_mm_per_prompt` counts, which vLLM enforces at request time) -- until
+  they are features of their own, with limits in their processors' terms.
+
+And vLLM's processor cache, `mm_processor_cache_gb`, 4 GiB by default, is kept in the API
+server and the engine core each: 0.5 GiB with images, 1 GiB of host RAM in all. Pixtral's
+and Muse-Glimmer's rows want a start each, measured as Qwen3.5-2B was, before they are relied
+on. Inkling-2's images cannot be bounded in vLLM: downscaling before it, in the router, would.

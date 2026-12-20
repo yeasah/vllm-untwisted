@@ -27,7 +27,8 @@ from importlib import metadata
 #: 3: the token embedding's bytes.
 #: 4: an engram table's bytes, and parameter counts.
 #: 5: parts as the plugin classifies them (`parts`), and the head's bytes.
-SCHEMA = 5
+#: 6: its processor -- the image processor's type and settings, video and audio (`inputs`).
+SCHEMA = 6
 
 #: What each tensor is -- experts, vision tower, drafter, engram table -- is the plugin's to
 #: say (`vllm_exl3_plugin.parts`): publishers' names drift (Hy4-flash's `vit.`, `dfly_layers.`,
@@ -88,6 +89,20 @@ def _json_file(d: str | None, repo: str, revision: str, name: str) -> dict:
         return {}
 
 
+def _processor(d: str | None, repo: str, revision: str) -> dict:
+    """What the checkpoint's processor takes, from its configs: the image processor's type
+    and its settings -- what an image's size is limited in (`inputs.py`) -- and whether it
+    takes video or audio at all."""
+    pre = _json_file(d, repo, revision, "preprocessor_config.json")
+    proc = _json_file(d, repo, revision, "processor_config.json")
+    video = _json_file(d, repo, revision, "video_preprocessor_config.json")
+    image = pre or proc.get("image_processor") or {}
+    return {"image": {k: v for k, v in image.items() if not isinstance(v, (list, dict))
+                      or k == "size"},
+            "video": bool(video or proc.get("video_processor")),
+            "audio": bool(proc.get("feature_extractor") or pre.get("feature_extractor_type"))}
+
+
 def gather(repo: str, revision: str, degrees: list[int]) -> dict:
     from vllm_exl3_plugin import parts
     from vllm_exl3_plugin.parts import Part
@@ -139,6 +154,7 @@ def gather(repo: str, revision: str, degrees: list[int]) -> dict:
         "plugin": metadata.version("vllm-exl3-plugin"),
         "config": config,
         "generation": _json_file(local, repo, revision, "generation_config.json"),
+        "processor": _processor(local, repo, revision),
         # {part: [stored bytes, params]}, as the plugin says; the fields below are read from it.
         "parts": census,
         "bytes": {"total": sum(b for b, _p in census.values()),

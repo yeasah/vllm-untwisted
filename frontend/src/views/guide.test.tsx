@@ -106,8 +106,8 @@ describe("guide", () => {
   it("offers only what the model can do, and keeps an intent by its handle alone", async () => {
     const { created } = setup();
     await surveyed();
-    expect(screen.queryByText("tools", { selector: "label" })).toBeNull();          // no tool parser catalogued
-    expect(screen.queryByText("vision", { selector: "label" })).toBeNull();         // no vision tower
+    expect(screen.queryByText("use tools", { selector: "label" })).toBeNull();          // no tool parser catalogued
+    expect(screen.queryByText("take images", { selector: "label" })).toBeNull();         // no vision tower
     const handle = screen.getByPlaceholderText("e.g. coder");
     fireEvent.change(handle, { target: { value: "coder" } });
     fireEvent.click(screen.getByText("Create it"));
@@ -151,9 +151,9 @@ describe("guide, before and around a survey", () => {
   it("offers what a model can do as soon as it is chosen", async () => {
     setup({ toolParser: true });
     render(<Guide />);
-    expect(screen.queryByText("tools", { selector: "label" })).toBeNull();          // no model yet: nothing known
+    expect(screen.queryByText("use tools", { selector: "label" })).toBeNull();          // no model yet: nothing known
     await chooseModel();
-    expect(await screen.findByText("tools", { selector: "label" })).toBeTruthy();   // a tool parser catalogued
+    expect(await screen.findByText("use tools", { selector: "label" })).toBeTruthy();   // a tool parser catalogued
   });
 });
 
@@ -161,7 +161,7 @@ describe("guide defaults", () => {
   it("starts with tools, reasoning and four requests at once", async () => {
     const { created } = setup({ toolParser: true });
     await surveyed();
-    expect((screen.getByText("tools", { selector: "label" }).querySelector("input") as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByText("use tools", { selector: "label" }).querySelector("input") as HTMLInputElement).checked).toBe(true);
     const seqs = screen.getByText(/^Most requests at once/).closest("label")!.querySelector("input")!;
     expect(seqs.value).toBe("4");
     fireEvent.change(screen.getByPlaceholderText("e.g. coder"), { target: { value: "coder" } });
@@ -572,10 +572,10 @@ describe("guide, another model", () => {
     serve("/api/facts?repo=org%2Fm&revision=4.0bpw", summary(0.9));
     render(<Guide />);
     await chooseModel("M");
-    expect(await screen.findByText("vision", { selector: "label" })).toBeTruthy();
+    expect(await screen.findByText("take images", { selector: "label" })).toBeTruthy();
     expect(await screen.findByText(/The best it allows/)).toBeTruthy();   // M's quant, read
     await chooseModel("T");
-    await waitFor(() => expect(screen.queryByText("vision", { selector: "label" })).toBeNull());
+    await waitFor(() => expect(screen.queryByText("take images", { selector: "label" })).toBeNull());
   });
 });
 

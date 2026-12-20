@@ -399,7 +399,9 @@ export function Guide({ edit = false }: { edit?: boolean }) {
   const families = [...(wanted.vision && draft.offloadVision ? ["vision"] : []),
                     ...(moe ? ["experts"] : [])];
   const visionGib = Math.ceil((facts?.vision_gib ?? 0) * 10) / 10 + 0.1;
-  const hostCap = box?.memory ? box.memory.limit_gib ?? box.memory.total_gib : null;
+  // Less, with images, vLLM's processor cache: kept twice, in the API server and the engine.
+  const hostCap = box?.memory ? Math.round(((box.memory.limit_gib ?? box.memory.total_gib)
+    - (wanted.vision ? PROCESSOR_CACHE_GIB * 2 : 0)) * 10) / 10 : null;
   const offloadTotal = moe ? offloadGib : families.includes("vision") ? visionGib : 0;
 
   /** The intent as drafted. `broad` is what a survey resolves: the rule without its limits,
@@ -750,7 +752,7 @@ export function Guide({ edit = false }: { edit?: boolean }) {
                     <span className="quiet"> {m.name.split("/")[0]}</span>
                     <span className="badges">
                       {f?.params && <i>{billions(f.params.total)}{f.experts ? ` · ${billions(f.params.active)} active` : ""}</i>}
-                      {(f?.vision_gib ?? 0) > 0 && <i>vision</i>}
+                      {(f?.vision_gib ?? 0) > 0 && <i>images</i>}
                       {m.tool_parser && <i>tools</i>}
                       {m.reasoning_parser && <i>reasoning</i>}
                       {m.use === "agentic" && <i>agentic</i>}
@@ -810,9 +812,9 @@ export function Guide({ edit = false }: { edit?: boolean }) {
           <div className="row">
             <span className="quiet">It should:</span>
             {(["tools", "reasoning", "vision"] as const).filter((f) => offered[f]).map((f) => (
-              <label key={f} className="check">
+              <label key={f} className="check" title={FEATURE_HINTS[f]}>
                 <input type="checkbox" checked={features[f]}
-                       onChange={(e) => update({ features: { ...features, [f]: e.target.checked } })} /> {f}
+                       onChange={(e) => update({ features: { ...features, [f]: e.target.checked } })} /> {FEATURE_LABELS[f]}
               </label>
             ))}
           </div>
@@ -1260,6 +1262,18 @@ const billions = (n: number) => `${n >= 10e9 ? Math.round(n / 1e9) : (n / 1e9).t
 /** What makes a handle unusable, as the store would say (store/ids.py), or null. */
 /** A handle for a model: the part of its name after the publisher's -- gemma-4-26B-A4B-it
  * for google/gemma-4-26B-A4B-it -- with anything a handle cannot hold made a '-'. */
+/** What a model takes besides text, as a person choosing would say it: one input each, as
+ * more are offered (`inputs.py` -- images now; video and audio are kept off). */
+export const FEATURE_LABELS = { tools: "use tools", reasoning: "reason", vision: "take images" } as const;
+const FEATURE_HINTS: Record<string, string> = {
+  tools: "call tools, by the tool parser the catalogue names",
+  reasoning: "think before answering, by the reasoning parser the catalogue names",
+  vision: "take images, held to about 1 megapixel each -- what its vision tower is profiled for; "
+    + "video and audio, where the model takes them, are kept off",
+};
+/** vLLM's processor cache with images on, GiB: kept twice (`inputs.PROCESSOR_CACHE_GIB`). */
+const PROCESSOR_CACHE_GIB = 0.5;
+
 export function suggestedHandle(model: string): string {
   return (model.split("/").pop() ?? "").replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64);
 }

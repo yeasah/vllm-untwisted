@@ -100,10 +100,51 @@ def test_vision_from_a_checkpoint_without_it_is_unrenderable():
         best(vision=True)
 
 
-def test_image_size_is_set_with_vision():
-    c = best(facts=facts(vision=1.0), vision=True, max_pixels=1 << 20)
+QWEN = {"image": {"image_processor_type": "Qwen2VLImageProcessorFast", "patch_size": 16},
+        "video": True, "audio": False}
+
+
+def test_images_are_held_to_a_size_in_their_processor_s_terms():
+    """Images wanted: held to about 1 MP by default, as the processor takes it; video, which
+    the profiler would otherwise measure instead, off; vLLM's processor cache at 0.5 GiB --
+    kept twice, in the API server and the engine (`inputs.py`, the user, 2026-12-20)."""
+    f = {**facts(vision=1.0), "processor": QWEN}
+    c = best(facts=f, vision=True)
     assert c.config.option("mm_processor_kwargs") == {"max_pixels": 1 << 20}
+    assert c.config.option("limit_mm_per_prompt") == {"video": 0}
+    assert c.config.option("mm_processor_cache_gb") == 0.5
     assert c.config.option("language_model_only") is None
+    assert best(facts=f, vision=True, max_pixels=1 << 22).config.option(
+        "mm_processor_kwargs") == {"max_pixels": 1 << 22}
+    # A processor whose limit is not known here: none set, and said.
+    bare = best(facts=facts(vision=1.0), vision=True)
+    assert bare.config.option("mm_processor_kwargs") is None
+    assert any("model's own largest size" in n for n in bare.notes)
+    # The model's own processor, where the quant carries none.
+    assert best(facts=facts(vision=1.0), vision=True).config.option("mm_processor_kwargs") is None
+    given = R.render("n", req(vision=True), MODEL, QUANT, facts(vision=1.0), CARD, TWO,
+                     processor=QWEN)[0]
+    assert given.config.option("mm_processor_kwargs") == {"max_pixels": 1 << 20}
+
+
+def test_each_image_processor_is_limited_in_its_own_terms():
+    """Read from vLLM and transformers (2026-12-20): pixels for Qwen's and HY-V4's, the
+    longest edge for Pixtral's, tokens for Muse-Glimmer's, a token step for Gemma 4's --
+    and none for one that cannot be held, Inkling-2's."""
+    from vllm_untwisted import inputs as I
+    def of(kind, **image):
+        return I.image_limit({"image": {"image_processor_type": kind, **image}})
+    assert of("Qwen2VLImageProcessorFast") == {"max_pixels": 1048576}
+    assert of("HYV4VLImageProcessor") == {"max_pixels": 1048576}
+    assert of("PixtralImageProcessorFast") == {"size": {"longest_edge": 1024}}
+    assert of("MuseGlimmerImageProcessor", patch_size=14, merge_size=2) == {"max_image_tokens": 1337}
+    assert of("Gemma4ImageProcessor", patch_size=16, pooling_kernel_size=3) == {"max_soft_tokens": 280}
+    assert of("Gemma4UnifiedImageProcessor", patch_size=16, pooling_kernel_size=3) == \
+        {"max_soft_tokens": 280}
+    assert of("Inkling2ImageProcessor") is None
+    assert I.image_limit(None) is None
+    assert I.others_off({"video": True, "audio": True}) == {"video": 0, "audio": 0}
+    assert I.others_off({"video": False, "audio": False}) == {}
 
 
 def test_a_checkpoint_split_only_without_its_vision_tower():

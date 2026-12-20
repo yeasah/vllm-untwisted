@@ -350,3 +350,27 @@ def test_the_reserve_a_sliding_model_s_promise_takes_grows_with_its_sequences():
     assert facts.sliding_reserve(gemma, "auto", 262144, 1.0, 4) < four   # a smaller share
     flat = {"config": {"num_hidden_layers": 4, "num_key_value_heads": 8, "head_dim": 128}}
     assert facts.sliding_reserve(flat, "auto", 32768, 1.0, 4) == 1.0
+
+
+def test_a_checkpoint_s_processor_is_read_for_its_image_limit(tmp_path):
+    """What an image's size is limited in, and whether video and audio are taken -- from
+    the processor's configs, wherever the checkpoint keeps them (`inputs.py`)."""
+    import json as j
+    from vllm_untwisted import facts_probe
+    qwen = tmp_path / "qwen"
+    qwen.mkdir()
+    (qwen / "preprocessor_config.json").write_text(j.dumps({
+        "image_processor_type": "Qwen2VLImageProcessorFast", "patch_size": 16,
+        "size": {"longest_edge": 16777216, "shortest_edge": 65536}, "image_mean": [0.5]}))
+    (qwen / "video_preprocessor_config.json").write_text(j.dumps({"patch_size": 16}))
+    got = facts_probe._processor(str(qwen), "q", "main")
+    assert got["image"]["image_processor_type"] == "Qwen2VLImageProcessorFast"
+    assert got["image"]["size"] == {"longest_edge": 16777216, "shortest_edge": 65536}
+    assert "image_mean" not in got["image"] and got["video"] is True and got["audio"] is False
+    gemma = tmp_path / "gemma"
+    gemma.mkdir()
+    (gemma / "processor_config.json").write_text(j.dumps({
+        "image_processor": {"image_processor_type": "Gemma4ImageProcessor", "max_soft_tokens": 280},
+        "video_processor": {"num_frames": 32}, "feature_extractor": {"sampling_rate": 16000}}))
+    got = facts_probe._processor(str(gemma), "g", "main")
+    assert (got["image"]["max_soft_tokens"], got["video"], got["audio"]) == (280, True, True)

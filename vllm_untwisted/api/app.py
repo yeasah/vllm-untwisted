@@ -997,7 +997,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
             try:
                 cands = render.render(intent.name, req, model, quant, found, slot,
                                       manager.as_vllm_sees(),
-                                      _ngram_source(quant.doc["repo"], req.revision))
+                                      _ngram_source(quant.doc["repo"], req.revision),
+                                      _processor_of(model, found))
             except render.Unrenderable as exc:
                 out.append((slot, [], str(exc)))
                 continue
@@ -2408,6 +2409,16 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                                        "cached": _cached(repo, r)} for r in revisions]})
         return out
 
+    def _processor_of(model, quant_facts: dict) -> dict | None:
+        """What a model's processor takes (`inputs.py`): the quant's, as its own configs say,
+        else its base model's facts, where they were read -- a quant need not carry the
+        processor's configs (turboderp's Muse-Glimmer does not)."""
+        own = quant_facts.get("processor") or {}
+        if (own.get("image") or {}).get("image_processor_type"):
+            return own
+        base = app.state.store.model_facts(model.name, "main")
+        return ((base or {}).get("facts") or {}).get("processor") or own or None
+
     def _ngram_source(repo: str, revision: str) -> str | None:
         """The revision whose n-gram tables `revision` loads instead of its own, or None --
         no tables, or its own the ones chosen (`ngram_share.choose`): of the revisions of the
@@ -2826,7 +2837,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                     entry = store.get_entry(c.quant_id)
                     cands = render.render(intent.name, one, model, entry, found[c.key], slot,
                                           manager.as_vllm_sees(),
-                                          _ngram_source(entry.doc["repo"], c.revision))
+                                          _ngram_source(entry.doc["repo"], c.revision),
+                                          _processor_of(model, found[c.key]))
                 except render.Unrenderable as exc:
                     passed.append((c.key, f"it renders nothing here: {exc}"))
                     continue

@@ -35,7 +35,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from vllm_untwisted import facts as F
-from vllm_untwisted import ngram_share
+from vllm_untwisted import inputs, ngram_share
 from vllm_untwisted.engine.config import EngineConfig
 from vllm_untwisted.placement import WHOLE_BOX, Gpu
 from vllm_untwisted.requirements import KV_DTYPES as _ALL_KV_DTYPES, PRECISION
@@ -140,10 +140,12 @@ class Unrenderable(ValueError):
 
 def render(name: str, req: Requirements, model: CatalogueEntry, quant: CatalogueEntry,
            facts: dict, slot: Slot, gpus: Sequence[Gpu],
-           ngram_revision: str | None = None) -> list[Candidate]:
+           ngram_revision: str | None = None,
+           processor: dict | None = None) -> list[Candidate]:
     """The candidates for one slot, ranked: those the estimate says fit first, the most
     precise KV first, then the least offload. `ngram_revision`: another revision of the
-    quant's repo whose n-gram tables it loads instead of its own (`ngram_share`)."""
+    quant's repo whose n-gram tables it loads instead of its own (`ngram_share`).
+    `processor`: the model's, where the quant's facts have none (`inputs.py`)."""
     cards = _cards(slot, gpus)
     degree = len(cards)
     vision = req.vision and F.multimodal(facts)
@@ -207,7 +209,8 @@ def render(name: str, req: Requirements, model: CatalogueEntry, quant: Catalogue
             on_disk = min(short - offloaded, max(experts - hosted - working, 0.0))
         est = Estimate(weights, kv, overhead, offloaded, budget, on_disk)
         config, notes = _config(name, req, model, quant, facts, slot, degree, vision,
-                                dtype, offloaded, ngram_revision)
+                                dtype, offloaded, ngram_revision,
+                                processor or facts.get("processor"))
         if on_disk:
             notes.append(f"leaves {on_disk / GiB:.1f} GiB of experts on disk, read as they "
                          f"are routed to: the decode estimate says how much slower")
@@ -256,8 +259,8 @@ def _offloadable(req: Requirements, facts: dict, vision: bool) -> float:
 
 def _config(name: str, req: Requirements, model: CatalogueEntry, quant: CatalogueEntry,
             facts: dict, slot: Slot, degree: int, vision: bool, dtype: str,
-            offloaded: float, ngram_revision: str | None = None
-            ) -> tuple[EngineConfig, list[str]]:
+            offloaded: float, ngram_revision: str | None = None,
+            processor: dict | None = None) -> tuple[EngineConfig, list[str]]:
     notes: list[str] = []
     options: dict = {"model": quant.doc["repo"]}
     if req.revision != "main":
@@ -279,8 +282,21 @@ def _config(name: str, req: Requirements, model: CatalogueEntry, quant: Catalogu
         notes.append("reasoning wanted, but the catalogue names no reasoning parser")
     if F.multimodal(facts) and not vision:
         options["language_model_only"] = True
-    if vision and req.max_pixels:
-        options["mm_processor_kwargs"] = {"max_pixels": req.max_pixels}
+    if vision:
+        # Images held to a size the profiler reserves for, in the processor's own terms;
+        # video and audio off, so images are what it profiles and serves (`inputs.py`).
+        pixels = req.max_pixels or inputs.IMAGE_PIXELS
+        limit = inputs.image_limit(processor, pixels)
+        if limit:
+            options["mm_processor_kwargs"] = limit
+            notes.append(f"images held to about {pixels / 1e6:.1f} MP "
+                         f"({', '.join(f'{k} {v}' for k, v in limit.items())})")
+        else:
+            notes.append("images at the model's own largest size: its image processor takes "
+                         "no limit known here")
+        if off := inputs.others_off(processor):
+            options["limit_mm_per_prompt"] = off
+        options["mm_processor_cache_gb"] = inputs.PROCESSOR_CACHE_GIB
     if offloaded > 0:
         # Per rank, as vLLM takes it: the allowance is the intent's for the whole engine,
         # and a TP=2 start given all of it on each rank pinned twice that (2026-12-11).
