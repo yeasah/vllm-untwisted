@@ -79,7 +79,9 @@ class Requirements:
     offload: tuple[str, ...] = field(default_factory=tuple)
     #: With experts offloaded: how much slower than fully resident decode may be, as a
     #: share of a token's time (`decode_cost.py`) -- what KV precision is traded against.
-    max_slowdown: float = 0.10
+    #: A bound at the least acceptable, priorities doing the rest from there: 10% was a
+    #: preference, not a floor (the user, 2026-12-20).
+    max_slowdown: float = 0.30
     #: Values never to use, by what they are values of (`EXCLUDABLE`).
     exclude: dict[str, tuple[str, ...]] = field(default_factory=dict)
     #: What to maximize above the bounds, first first (`PRIORITIES`). The default is what
@@ -134,6 +136,8 @@ class Requirements:
         """From `to_doc`'s shape, or the flat one stored before bounds and priorities."""
         if "at_least" not in doc and "features" not in doc:
             flat = {k: v for k, v in doc.items() if k in cls.__dataclass_fields__}
+            # Stored when the default ceiling was 10%: what it meant then.
+            flat.setdefault("max_slowdown", STORED_SLOWDOWN)
             return cls(**{**flat, "offload": tuple(flat.get("offload", ())),
                           "exclude": _exclusions(flat.get("exclude")),
                           "prefer": tuple(flat.get("prefer", ("kv_precision",)))})
@@ -146,7 +150,7 @@ class Requirements:
             concurrency=least.get("sequences", defaults.concurrency),
             kv_reserve=least.get("kv_reserve", defaults.kv_reserve),
             loras=least.get("loras", defaults.loras),
-            max_slowdown=most.get("slowdown", defaults.max_slowdown),
+            max_slowdown=most.get("slowdown", STORED_SLOWDOWN),
             exclude=_exclusions(doc.get("exclude")),
             prefer=tuple(doc.get("prefer", defaults.prefer)),
             tools=features.get("tools", False), reasoning=features.get("reasoning", False),
@@ -174,6 +178,9 @@ class Requirements:
 
 
 #: The band a fit holds steady within, unless the intent says (`steady_slowdown`).
+#: The slowdown ceiling a stored document that names none was written under: the default
+#: before it was raised to 30% -- read as it was meant, not as the default is now.
+STORED_SLOWDOWN = 0.10
 STEADY_SLOWDOWN = 0.02
 
 #: The most a slot may shrink and its fit still run, degraded: past half, it is another

@@ -77,7 +77,7 @@ const FRESH: Draft = {
   rule: { family: "", use: "agentic", rank_by: "kld", limits: [] },
   bounds: {
     at_least: { context: 32768, sequences: 4, kv_reserve: 1, loras: 1 },
-    at_most: { slowdown: 0.1 }, exclude: {}, prefer: ["quality", "kv_precision"],
+    at_most: { slowdown: 0.3 }, exclude: {}, prefer: ["quality", "kv_precision"],
   },
 };
 
