@@ -3082,3 +3082,30 @@ def test_speculators_are_measured_with_the_experts_resident_where_a_slot_holds_t
     dense = {"slot": "half", "vram": 8, "size": 5, "config": {"name": "half", "options": {
         "revision": "3.0bpw", "cpu_offload_gb": 2, "cpu_offload_params": ["layers"]}}}
     assert spec_plan([dense, {**dual, "size": 26}])["slot"] == "half"
+
+
+async def test_speculators_on_cached_experts_are_compared_at_one_slot_count(offloading,
+                                                                            monkeypatch,
+                                                                            tmp_path):
+    """Its experts offloaded, a drafter takes expert slots, and a speedup would count the
+    experts it displaced: the start without one is pinned at the fewest slots a speculator
+    left (EXL3_EXPERT_SLOTS), apples to apples (the user, 2026-12-21)."""
+    import json as j
+    from types import SimpleNamespace
+    from vllm_untwisted import cli
+    c, store, app = offloading
+    await run_fit(c, app, slot="card0")
+    [row] = store.db.execute("SELECT id, doc FROM catalogue WHERE name = 'Org/M'").fetchall()
+    doc = {**j.loads(row[1]), "spec_models": [{"method": "mtp", "num_speculative_tokens": 3}]}
+    store.db.execute("UPDATE catalogue SET doc = ? WHERE id = ?", (j.dumps(doc), row[0]))
+    store.db.commit()
+    monkeypatch.setenv("FAKE_DRAFT_GIB", "2")
+    args = SimpleNamespace(only=None, slot=None, tokens=64, context=8192,
+                           out=str(tmp_path / "sweep"), timeout=60.0, dry_run=False,
+                           lengths=None)
+    assert await cli.cmd_spec_sweep(c, args) == 0
+    rows = {r["speculator"]: r for r in j.loads((tmp_path / "sweep" / "results.json").read_text())}
+    mtp, plain = rows["mtp (its own head)"], rows["none"]
+    assert not mtp["experts_resident"] and not mtp["slots_pinned"]
+    assert plain["slots_pinned"] and plain["expert_slots"] == mtp["expert_slots"] < 188
+    assert mtp["speedup"]

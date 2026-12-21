@@ -673,6 +673,8 @@ SPEC_VERIFIED = "vllm:spec_decode_num_verified_tokens_per_pos_total"
 SPEC_ROOM_GIB = 5.0
 #: Of a slot's VRAM, what an engine may count on.
 SPEC_USABLE = 0.9
+#: The plugin's fixed expert cache slot count per layer, for starts compared at one.
+EXPERT_SLOTS_ENV = "EXL3_EXPERT_SLOTS"
 #: What says a start failed only that something else did: never the cause.
 WRAPPERS = ("WorkerProc initialization failed", "Engine core initialization failed",
             "WorkerProc failed to start")
@@ -794,6 +796,7 @@ async def cmd_spec_sweep(client: httpx.AsyncClient, args) -> int:
     One that fails is said with why, and its log kept for review (`--out`)."""
     import json as _json
     import time as _time
+    from vllm_untwisted.engine.logscan import LogScanner
     from vllm_untwisted.fit import offloads_experts
     out_dir = Path(args.out or f"spec-sweep-{_time.strftime('%Y%m%d-%H%M%S')}")
     catalogue = {m["name"]: m for m in (await client.get("/api/catalogue")).json()
@@ -827,19 +830,21 @@ async def cmd_spec_sweep(client: httpx.AsyncClient, args) -> int:
               + (f" at {plan['revision']}" if plan.get("revision") else "")
               + f", {len(catalogue[model]['spec_models'])} speculator(s)"
               + ("" if plan["resident"] else
-                 " -- its experts stay offloaded: a drafter takes expert cache, and its "
-                 "speedup counts that"))
+                 " -- its experts stay offloaded: each start at the expert slots of the "
+                 "speculator that left fewest"))
     if args.dry_run:
         return 0
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    async def run(model: str, plan: dict, label: str, opts: dict) -> dict:
+    async def run(model: str, plan: dict, label: str, opts: dict,
+                  slots: int | None = None) -> dict:
         config = plan["config"]
         name = f"spec sweep: {config['name']} ({label})"
         await client.delete(f"/api/configs/{quote(name, safe='')}")   # one left behind
         row = {"model": model, "speculator": label, "config": opts.get("speculative_config")}
+        env = {**(config.get("env") or {}), **({EXPERT_SLOTS_ENV: str(slots)} if slots else {})}
         made = await client.post("/api/configs", json={
-            "name": name, "origin": "derived", "options": opts, "env": config.get("env") or {},
+            "name": name, "origin": "derived", "options": opts, "env": env,
             "launcher": config.get("launcher") or ["vllm", "serve"]})
         if made.status_code != 201:
             return {**row, "state": "refused", "error": made.text}
@@ -858,6 +863,13 @@ async def cmd_spec_sweep(client: httpx.AsyncClient, args) -> int:
                 row.update(state=engine["state"], log=str(log),
                            error=root_error(lines) or await why_failed(client, cid, eid, engine))
             else:
+                got = (await client.get(f"/api/engines/{eid}/log", params={"n": 5000}))
+                scan = LogScanner()
+                for line in got.json().get("lines", []) if got.status_code == 200 else []:
+                    scan.feed(line)
+                if scan.facts.get("expert_slots_per_layer"):
+                    row["expert_slots"] = int(scan.facts["expert_slots_per_layer"])
+                    row["slots_pinned"] = bool(slots)
                 base = f"http://127.0.0.1:{engine['port']}"
                 async with httpx.AsyncClient(base_url=base, timeout=args.timeout) as direct:
                     # By the name it serves, as it says: not its run id everywhere -- an
@@ -905,25 +917,49 @@ async def cmd_spec_sweep(client: httpx.AsyncClient, args) -> int:
         base["max_model_len"] = min(int(base.get("max_model_len") or args.context), args.context)
         revision = str(base.get("revision") or "main")
         print(f"measuring {model} ...", flush=True)
-        plain = await run(model, plan, "none", base)
-        rows.append(plain)
-        failed: set[str] = set()
-        for entry, label in spec_variants(catalogue[model]["spec_models"], args.lengths):
-            if label.rsplit(" k=", 1)[0] in failed:
-                continue
+
+        async def speculate(entry: dict, label: str, slots: int | None = None) -> dict:
             row = await run(model, plan, label,
                             {**base, "speculative_config": spec_config(entry, revision,
-                                                                       base["max_model_len"])})
+                                                                       base["max_model_len"])},
+                            slots)
+            print(f"  {label}: {row['state']}"
+                  + (f", {row.get('tokens_per_s')} tok/s" if row.get("tokens_per_s") else
+                     f" -- {str(row.get('error'))[:200]}")
+                  + (f", {row['expert_slots']} expert slots" if row.get("expert_slots") else ""),
+                  flush=True)
+            return row
+
+        # Its experts cached, the speculators first: a drafter takes slots, and the slot
+        # count is pinned for the rest at the fewest any took -- the start without one, and
+        # each that had more again -- so each is measured against the same residency (the
+        # user, 2026-12-21).
+        variants = spec_variants(catalogue[model]["spec_models"], args.lengths)
+        pinning = not plan["resident"]
+        drafted: list[tuple[dict, str, dict]] = []
+        plain = None if pinning else await run(model, plan, "none", base)
+        failed: set[str] = set()
+        for entry, label in variants:
+            if label.rsplit(" k=", 1)[0] in failed:
+                continue
+            row = await speculate(entry, label)
+            drafted.append((entry, label, row))
+            if row["state"] != "ready":
+                # Another length of one that did not start would fail the same way.
+                failed.add(label.rsplit(" k=", 1)[0])
+        if pinning:
+            took = [r["expert_slots"] for _, _, r in drafted if r.get("expert_slots")]
+            pin = min(took) if took else None
+            plain = await run(model, plan, "none", base, pin)
+            drafted = [(e, label, await speculate(e, label, pin)
+                        if pin and (r.get("expert_slots") or 0) > pin else r)
+                       for e, label, r in drafted]
+        rows.append(plain)
+        for _, _, row in drafted:
             if row.get("tokens_per_s") and plain.get("tokens_per_s"):
                 row["speedup"] = round(row["tokens_per_s"] / plain["tokens_per_s"], 2)
             row["experts_resident"] = plan["resident"]
             rows.append(row)
-            print(f"  {label}: {row['state']}" + (f", {row.get('tokens_per_s')} tok/s"
-                                                  if row.get("tokens_per_s") else
-                                                  f" -- {str(row.get('error'))[:200]}"), flush=True)
-            if row["state"] != "ready":
-                # Another length of one that did not start would fail the same way.
-                failed.add(label.rsplit(" k=", 1)[0])
         (out_dir / "results.json").write_text(_json.dumps(rows, indent=1))
     print()
     print(f"{'model':<34} {'speculator':<44} {'tok/s':>6} {'x':>5} {'mean':>5}  per position")
@@ -933,7 +969,9 @@ async def cmd_spec_sweep(client: httpx.AsyncClient, args) -> int:
             continue
         per = " ".join(f"{x:.2f}" for x in r.get("per_position") or [])
         print(f"{r['model']:<34} {r['speculator'][:44]:<44} {r['tokens_per_s']:>6} "
-              f"{r.get('speedup', ''):>5} {r.get('mean_accepted') or '':>5}  {per}")
+              f"{r.get('speedup', ''):>5} {r.get('mean_accepted') or '':>5}  {per}"
+              + (f"  [{r['expert_slots']} slots{' pinned' if r.get('slots_pinned') else ''}]"
+                 if r.get("expert_slots") else ""))
     print(f"\nresults and logs of what failed in {out_dir}/")
     return 0
 

@@ -62,7 +62,7 @@ KV_SHARE = {"auto": 1.0, "fp8": 0.5, "nvfp4": 0.4, "turboquant_4bit_nc": 0.3}
 
 
 def expert_cache(allowed: float, tokens: int, dtype: str = "auto",
-                 context: int | None = None) -> int:
+                 context: int | None = None, drafter: bool = False) -> int:
     """The plugin's expert cache, when FAKE_EXPERTS_GIB says there are experts: VRAM slots
     hold FAKE_EXPERTS_VRAM_GIB of them whatever is allowed; host rows hold what the
     allowance lets them, less a spare GiB; the rest is on disk. FAKE_NO_SPILL=N stands for
@@ -79,6 +79,12 @@ def expert_cache(allowed: float, tokens: int, dtype: str = "auto",
     per = (context or 200_000) / float(os.environ.get("FAKE_KV_CONTEXT", 200_000))
     kv = kv_auto * KV_SHARE.get(dtype, 1.0) * per
     vram = min(float(os.environ.get("FAKE_EXPERTS_VRAM_GIB", 0)) + kv_auto - kv, total)
+    # FAKE_DRAFT_GIB: what a drafter's weights take from the slots.
+    vram -= float(os.environ.get("FAKE_DRAFT_GIB", 0)) if drafter else 0
+    per_layer = 256
+    # EXL3_EXPERT_SLOTS, a count: the slots fixed, whatever room there is.
+    if (fixed := os.environ.get("EXL3_EXPERT_SLOTS", "")).isdigit() and int(fixed):
+        vram = min(total * int(fixed) / per_layer, total)
     spare = 1.0
     pinned = min(allowed, total)
     outside = total - vram
@@ -88,7 +94,6 @@ def expert_cache(allowed: float, tokens: int, dtype: str = "auto",
     disk = outside - held
     idle = max(pinned - held - spare, 0.0)
     pct = lambda x: round(100 * x / total)  # noqa: E731
-    per_layer = 256
     hosted = round(per_layer * pinned / total)
     if pinned < total:   # as the plugin: said only when the allowance limits hosting
         print(f"(EngineCore pid=1) WARNING [cpu_offload.py:859] cpu-offload: hosting {hosted} "
@@ -378,7 +383,8 @@ def main() -> int:
               flush=True)
         return 1
     tokens = expert_cache(args.cpu_offload_gb, tokens, args.kv_cache_dtype,
-                          None if wanted in (None, "auto") else int(wanted))
+                          None if wanted in (None, "auto") else int(wanted),
+                          drafter=bool(args.speculative_config))
     if 0 < args.cpu_offload_gb < float(os.environ.get("FAKE_SLOW_BELOW_GB", 0)):
         time.sleep(30)  # a slow start, for only some configurations
     print(f"(EngineCore pid=1) INFO [kv_cache_utils.py:1883] GPU KV cache size: "
