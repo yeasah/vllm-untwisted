@@ -69,8 +69,12 @@ KV_DTYPES = _ALL_KV_DTYPES
 #: it changes an expert-cache behaviour that otherwise scales poorly past four requests.
 THROUGHPUT_PAST = 4
 
-#: Offload families as the intent names them, and as vLLM's `cpu_offload_params` does.
-OFFLOAD_PARAMS = {"experts": "experts", "vision": "visual"}
+#: Offload families as the intent names them, and as the plugin's offload selectors do: a part
+#: of the model (`parts.Part`), by what a tensor is -- Hy4-flash's tower is `vit`, Pixtral's
+#: `vision_tower`, Gemma's `embed_vision` -- not where it lives. Before the plugin took parts
+#: (`probe.PART_SELECTORS`), module name segments, which only some architectures' match.
+OFFLOAD_PARAMS = {"experts": "part:experts", "vision": "part:vision"}
+OFFLOAD_SEGMENTS = {"experts": "experts", "vision": "visual"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -141,11 +145,12 @@ class Unrenderable(ValueError):
 def render(name: str, req: Requirements, model: CatalogueEntry, quant: CatalogueEntry,
            facts: dict, slot: Slot, gpus: Sequence[Gpu],
            ngram_revision: str | None = None,
-           processor: dict | None = None) -> list[Candidate]:
+           processor: dict | None = None, parts: bool = False) -> list[Candidate]:
     """The candidates for one slot, ranked: those the estimate says fit first, the most
     precise KV first, then the least offload. `ngram_revision`: another revision of the
     quant's repo whose n-gram tables it loads instead of its own (`ngram_share`).
-    `processor`: the model's, where the quant's facts have none (`inputs.py`)."""
+    `processor`: the model's, where the quant's facts have none (`inputs.py`). `parts`:
+    the plugin's offload selectors take parts (`probe.PART_SELECTORS`)."""
     cards = _cards(slot, gpus)
     degree = len(cards)
     vision = req.vision and F.multimodal(facts)
@@ -210,7 +215,7 @@ def render(name: str, req: Requirements, model: CatalogueEntry, quant: Catalogue
         est = Estimate(weights, kv, overhead, offloaded, budget, on_disk)
         config, notes = _config(name, req, model, quant, facts, slot, degree, vision,
                                 dtype, offloaded, ngram_revision,
-                                processor or facts.get("processor"))
+                                processor or facts.get("processor"), parts)
         if on_disk:
             notes.append(f"leaves {on_disk / GiB:.1f} GiB of experts on disk, read as they "
                          f"are routed to: the decode estimate says how much slower")
@@ -260,7 +265,8 @@ def _offloadable(req: Requirements, facts: dict, vision: bool) -> float:
 def _config(name: str, req: Requirements, model: CatalogueEntry, quant: CatalogueEntry,
             facts: dict, slot: Slot, degree: int, vision: bool, dtype: str,
             offloaded: float, ngram_revision: str | None = None,
-            processor: dict | None = None) -> tuple[EngineConfig, list[str]]:
+            processor: dict | None = None, parts: bool = False
+            ) -> tuple[EngineConfig, list[str]]:
     notes: list[str] = []
     options: dict = {"model": quant.doc["repo"]}
     if req.revision != "main":
@@ -301,7 +307,8 @@ def _config(name: str, req: Requirements, model: CatalogueEntry, quant: Catalogu
         # Per rank, as vLLM takes it: the allowance is the intent's for the whole engine,
         # and a TP=2 start given all of it on each rank pinned twice that (2026-12-11).
         options["cpu_offload_gb"] = max(1, math.floor(offloaded / GiB / max(degree, 1) + 1e-9))
-        options["cpu_offload_params"] = [OFFLOAD_PARAMS[f] for f in req.offload
+        names = OFFLOAD_PARAMS if parts else OFFLOAD_SEGMENTS
+        options["cpu_offload_params"] = [names[f] for f in req.offload
                                          if f != "vision" or vision]
         notes.append(f"offloads {offloaded / GiB:.0f} GiB to host RAM, of the "
                      f"{req.offload_gib:g} allowed"

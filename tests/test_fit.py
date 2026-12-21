@@ -2966,3 +2966,21 @@ async def test_the_image_sweep_clears_what_an_interrupted_one_left(box, monkeypa
                                                        dry_run=False)) == 0
     assert "refused" not in capsys.readouterr().out
     assert not [e for e in store.list() if e.name.startswith("image sweep:")]
+
+
+def test_a_fit_kept_with_either_offload_spelling_is_not_stale_for_it():
+    """Fits kept before the plugin took parts name segments -- `experts`, `visual` -- and
+    those after, parts: the same families either way, so neither is stale for it."""
+    from vllm_untwisted.store import Fit, Intent, Slot
+    req = Requirements(quant="q", offload_gib=16, offload=("experts", "vision"), vision=True)
+    slot = Slot("s", "card", (0,), 15.5)
+    for params in (["experts", "visual"], ["part:experts", "part:vision"]):
+        doc = {"requirements": req.to_doc(), "slot": {"name": "card", "gpus": [0], "vram_gib": 15.5},
+               "kept": {"quant": None, "kv_cache_dtype": "auto", "context": req.context,
+                        "offload_gib": 8.0, "offload_params": params, "tokens": 10 ** 6,
+                        "slowdown": 0.1}}
+        fitted = Fit("i", "s", "c", fit.TIER, doc, "now")
+        intent = Intent("i", "Coder", "coder", None, None, None, "authored", requirements=req)
+        assert not [s for s in fit.stale(fitted, intent, slot) if "offloads" in s], params
+    assert fit.offloads_experts(["part:experts"]) and fit.offloads_experts(["experts"])
+    assert not fit.offloads_experts(["part:vision"])

@@ -53,8 +53,14 @@ from vllm_untwisted.store import Intent, Slot, Store
 
 GiB = 2**30
 
-#: The intent's offload families, as vLLM's `cpu_offload_params` names them.
-OFFLOAD_FAMILY = {"experts": "experts", "vision": "visual"}
+#: The intent's offload families, as a configuration's `cpu_offload_params` names them: a
+#: part, or -- kept before the plugin took parts -- a module name segment (`render`).
+OFFLOAD_FAMILY = {"experts": ("part:experts", "experts"), "vision": ("part:vision", "visual")}
+
+
+def offloads_experts(params) -> bool:
+    """Whether a configuration's `cpu_offload_params` offload routed experts."""
+    return bool(set(params or ()) & set(OFFLOAD_FAMILY["experts"]))
 
 #: Tier 2: started in the slot and measured. (3 will be: served at depth.)
 TIER = 2
@@ -630,7 +636,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                 return ""
             attempt.outcome = "starting"
         env = dict(config.env)
-        if "experts" in (config.option("cpu_offload_params") or []):
+        if offloads_experts(config.option("cpu_offload_params")):
             env[STATS_ENV] = STATS_EVERY
         trial_name = f"{name} (fit trial {attempt.n})"
         if store.get(trial_name) is not None:
@@ -2179,7 +2185,7 @@ def assess(fit, intent: Intent, slot: Slot | None, *, lora_rank=UNKNOWN,
                                 f"{slot.vram_gib:.1f} GiB a card, within its "
                                 f"{band:.0%} band")
                 kept_ = fit.doc.get("kept") or {}
-                auto_context = "experts" not in (kept_.get("offload_params") or [])
+                auto_context = not offloads_experts(kept_.get("offload_params"))
             else:
                 stale_.append(f"the slot's budget shrank from {before:.1f} to "
                               f"{slot.vram_gib:.1f} GiB a card" if before is not None
@@ -2241,7 +2247,7 @@ def assess(fit, intent: Intent, slot: Slot | None, *, lora_rank=UNKNOWN,
     if freed:
         better.append(f"{', '.join(freed)} KV is no longer excluded")
 
-    allowed = {OFFLOAD_FAMILY.get(f, f) for f in req.offload}
+    allowed = {name for f in req.offload for name in OFFLOAD_FAMILY.get(f, (f,))}
     # `cpu_offload_gb` is a rank's; the intent's allowance the whole engine's.
     where = fit.doc.get("slot") or {}
     ranks = 1 if where.get("any_of") else max(len(where.get("gpus") or ()), 1)

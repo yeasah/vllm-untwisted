@@ -391,3 +391,15 @@ def test_experts_past_the_host_allowance_are_left_on_disk_not_out_of_reach():
                      CARD, TWO)
     assert R.out_of_reach(plain) is not None
     assert all(c.estimate.on_disk == 0 for c in plain)
+
+
+def test_offload_names_parts_where_the_plugin_takes_them():
+    """Hy4-flash's tower is `vit`, Pixtral's `vision_tower`, Gemma's `embed_vision`: a module
+    name segment, `visual`, offloaded only some. The plugin's `part:` selectors name what a
+    tensor is (2026-12-20); an older plugin, segments as before."""
+    f = facts(weights=15.0, vision=2.0, experts=6.0)
+    r = req(vision=True, offload_gib=8, offload=("experts", "vision"))
+    parted = R.render("n", r, MODEL, QUANT, f, CARD, TWO, parts=True)[0]
+    assert parted.config.option("cpu_offload_params") == ["part:experts", "part:vision"]
+    assert R.render("n", r, MODEL, QUANT, f, CARD, TWO)[0].config.option(
+        "cpu_offload_params") == ["experts", "visual"]

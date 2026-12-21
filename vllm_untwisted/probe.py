@@ -115,7 +115,14 @@ CAPABILITIES = {
     # weights for them skipped with a warning -- and on with this (docs/features/lora.md).
     "capability.lora_embedding": ("vllm", "engine/arg_utils.py",
                                   "enable_lora_embedding_modules: bool"),
+    # 2026-12-20, plugin f4553ba: offload selectors that name a part -- `part:experts`,
+    # `part:vision` -- by its `parts.part_of`, not by any architecture's module names.
+    "capability.part_selectors": ("vllm_exl3_plugin", "cpu_offload.py",
+                                  'pattern.startswith("part:")'),
 }
+
+#: Offload selectors that name a part (`render.OFFLOAD_PARAMS`).
+PART_SELECTORS = "capability.part_selectors"
 
 #: The capability that lets an adapter of the embedding or the head be served.
 LORA_EMBEDDING = "capability.lora_embedding"

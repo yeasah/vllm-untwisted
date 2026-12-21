@@ -998,7 +998,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                 cands = render.render(intent.name, req, model, quant, found, slot,
                                       manager.as_vllm_sees(),
                                       _ngram_source(quant.doc["repo"], req.revision),
-                                      _processor_of(model, found))
+                                      _processor_of(model, found), _parts_offload())
             except render.Unrenderable as exc:
                 out.append((slot, [], str(exc)))
                 continue
@@ -2409,6 +2409,10 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                                        "cached": _cached(repo, r)} for r in revisions]})
         return out
 
+    def _parts_offload() -> bool:
+        """Whether the engines' plugin takes offload selectors that name a part."""
+        return app.state.manager.software.get(probe.PART_SELECTORS) == "yes"
+
     def _processor_of(model, quant_facts: dict) -> dict | None:
         """What a model's processor takes (`inputs.py`): the quant's, as its own configs say,
         else its base model's facts, where they were read -- a quant need not carry the
@@ -2838,7 +2842,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                     cands = render.render(intent.name, one, model, entry, found[c.key], slot,
                                           manager.as_vllm_sees(),
                                           _ngram_source(entry.doc["repo"], c.revision),
-                                          _processor_of(model, found[c.key]))
+                                          _processor_of(model, found[c.key]), _parts_offload())
                 except render.Unrenderable as exc:
                     passed.append((c.key, f"it renders nothing here: {exc}"))
                     continue

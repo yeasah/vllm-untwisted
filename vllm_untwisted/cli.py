@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import math
 from urllib.parse import quote
 import contextlib
 import json
@@ -617,14 +618,30 @@ async def cmd_image_cost(client: httpx.AsyncClient, args) -> int:
         if off := inputs.others_off(plan["processor"]):
             images["limit_mm_per_prompt"] = off
         images["mm_processor_cache_gb"] = inputs.PROCESSOR_CACHE_GIB
+        # And the tower in host RAM, as images on by default would have it: by what it is
+        # (`part:vision`), the allowance grown by its weights -- the plugin offloads a tower
+        # first, from the same budget as experts.
+        hosted = {**images,
+                  "cpu_offload_params": sorted(set(images.get("cpu_offload_params") or ())
+                                               | {"part:vision"}),
+                  "cpu_offload_gb": int(images.get("cpu_offload_gb") or 0)
+                  + math.ceil(float(plan["vision_gib"]))}
         print(f"measuring {plan['config']['name']} on {plan['slot']} ...", flush=True)
         a = await measure(plan, text, "text")
         b = await measure(plan, images, "images")
-        rows.append((plan, a, b))
+        h = await measure(plan, hosted, "images, tower in host RAM")
+        rows.append((plan, a, b, h))
     print()
+    def lost(a: dict, b: dict) -> tuple[float, float | None]:
+        """KV lost from `a` to `b`, the expert cache's VRAM besides; and that alone."""
+        ea, eb = (float(x["experts_vram_gib"]) if x.get("experts_vram_gib") else None
+                  for x in (a, b))
+        experts = (ea - eb) if ea is not None and eb is not None else None
+        return float(a["kv_extended_gib"]) - float(b["kv_extended_gib"]) + (experts or 0.0), experts
+
     print(f"{'image processor':<30} {'text KV':>8} {'images KV':>9} {'experts':>8} {'cost':>6} "
-          f"{'tower':>6} {'beyond':>7}  peak act. text/images")
-    for plan, a, b in rows:
+          f"{'tower':>6} {'beyond':>7} {'hosted':>7}  peak act. text/images")
+    for plan, a, b, h in rows:
         if not (a and b and a.get("kv_extended_gib") and b.get("kv_extended_gib")):
             print(f"{plan['kind']:<30} not measured")
             continue
@@ -632,17 +649,18 @@ async def cmd_image_cost(client: httpx.AsyncClient, args) -> int:
         # With an expert cache the KV is planned at its reserve, and what images take comes
         # out of the experts' slots in VRAM instead: counted too (Mistral-Small-4 showed
         # its KV unmoved, 2026-12-20).
-        ea, eb = (float(x["experts_vram_gib"]) if x.get("experts_vram_gib") else None
-                  for x in (a, b))
-        experts = (ea - eb) if ea is not None and eb is not None else 0.0
-        cost, tower = ka - kb + experts, float(plan["vision_gib"])
-        shown = f"{experts:>8.2f}" if ea is not None else f"{'--':>8}"
+        cost, experts = lost(a, b)
+        tower = float(plan["vision_gib"])
+        shown = f"{experts:>8.2f}" if experts is not None else f"{'--':>8}"
+        hosted = (f"{lost(a, h)[0]:>7.2f}" if h and h.get("kv_extended_gib") else f"{'--':>7}")
         print(f"{plan['kind']:<30} {ka:>8.2f} {kb:>9.2f} {shown} {cost:>6.2f} {tower:>6.2f} "
-              f"{cost - tower:>7.2f}  {a.get('peak_activation_gib')}/{b.get('peak_activation_gib')}")
+              f"{cost - tower:>7.2f} {hosted}  "
+              f"{a.get('peak_activation_gib')}/{b.get('peak_activation_gib')}")
     print("GiB, a card's. experts: the expert cache's VRAM lost to images, where there is one; "
           "cost: KV and experts' VRAM lost to images; tower: the vision tower's weights as "
           "stored (a tower offloaded to host RAM costs none of them, a tensor the loader drops "
-          "neither); beyond: the rest -- what the profiler reserves for an image.")
+          "neither); beyond: the rest -- what the profiler reserves for an image; hosted: "
+          "the cost with the tower in host RAM (`part:vision`) -- images on by default.")
     return 0
 
 
