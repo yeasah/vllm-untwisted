@@ -267,6 +267,9 @@ models:
   reasoning_parser: muse_glimmer
   spec_models:
   - model: 'turboderp/Muse-Glimmer-30B-assistant-exl3'
+    # An EXL3 drafter's repo has a branch per bit rate and nothing on main: a
+    # mid-weight one, whatever the target's.
+    revision: '4.00bpw'
     method: 'dflash'
     num_speculative_tokens: 15
   quants:
@@ -290,6 +293,7 @@ models:
   - model: 'google/gemma-4-31B-it-assistant'
     num_speculative_tokens: 4
   - model: 'turboderp/gemma4-31b-it-DFlash-exl3'
+    revision: '4.00bpw'
     method: 'dflash'
     num_speculative_tokens: 15
     attention_backend: 'flash_attn'

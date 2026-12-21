@@ -3031,3 +3031,46 @@ async def test_the_spec_sweep_runs_each_speculator_and_keeps_what_failed(box, mo
     assert failed["state"] == "failed" and "not supported" in Path(failed["log"]).read_text()
     assert not [e for e in store.list() if e.name.startswith("spec sweep:")]
     assert not app.state.manager.live()
+
+
+def test_a_failed_start_is_said_by_its_root_error_not_its_wrappers():
+    """A worker's own error, not the engine core's report that a worker failed; pydantic's
+    with the line that says what was wrong (the user's sweep, 2026-12-21)."""
+    from vllm_untwisted.cli import root_error
+    worker = ["(Worker_TP1 pid=1) ERROR 12-21 08:12:39 [multiproc_executor.py:1094] "
+              "vllm_exl3_plugin.format.EXL3FormatError: model.embed_tokens: no 'bq_q' tensor",
+              "Exception: WorkerProc initialization failed due to an exception",
+              "RuntimeError: Engine core initialization failed. See root cause above."]
+    assert root_error(worker) == "EXL3FormatError: model.embed_tokens: no 'bq_q' tensor"
+    pydantic = ["pydantic_core._pydantic_core.ValidationError: 1 validation error for "
+                "SpeculativeConfig", "  Value error, DFly supports only unquantized targets"]
+    assert root_error(pydantic).endswith("Value error, DFly supports only unquantized targets")
+    assert root_error(["RuntimeError: Engine core initialization failed."]) is None
+
+
+def test_a_drafter_s_own_context_is_held_to_its_target_s():
+    from vllm_untwisted.cli import spec_config
+    eagle = {"method": "eagle", "model": "m-eagle", "max_model_len": 65536}
+    assert spec_config(eagle, "2.0bpw", 8192)["max_model_len"] == 8192
+    assert "revision" not in spec_config(eagle, "2.0bpw", 8192)
+    assert spec_config({"method": "mtp"}, "2.0bpw", 8192) == {"method": "mtp",
+                                                               "revision": "2.0bpw"}
+
+
+def test_speculators_are_measured_with_the_experts_resident_where_a_slot_holds_them():
+    """With its experts offloaded a drafter takes expert cache, and its speedup counts the
+    experts it displaced: the smallest weights, on a slot that holds them whole with room
+    (the user, 2026-12-21)."""
+    from vllm_untwisted.cli import spec_plan
+
+    def kept(slot, vram, revision, size):
+        return {"slot": slot, "vram": vram, "size": size, "config": {"name": slot, "options": {
+            "revision": revision, "cpu_offload_gb": 10, "cpu_offload_params": ["experts"]}}}
+    half, dual = kept("half", 8, "3.0bpw", 13), kept("dual", 32, "6.0bpw", 26)
+    plan = spec_plan([half, dual])
+    assert plan["slot"] == "dual" and plan["revision"] == "3.0bpw" and plan["resident"]
+    alone = spec_plan([half])
+    assert alone["slot"] == "half" and not alone["resident"] and not alone.get("revision")
+    dense = {"slot": "half", "vram": 8, "size": 5, "config": {"name": "half", "options": {
+        "revision": "3.0bpw", "cpu_offload_gb": 2, "cpu_offload_params": ["layers"]}}}
+    assert spec_plan([dense, {**dual, "size": 26}])["slot"] == "half"

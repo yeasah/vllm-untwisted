@@ -668,6 +668,14 @@ SPEC_PROMPT = ("Write a detailed account, of about {words} words, of how a light
 #: vLLM's counters of what the drafter proposed and what was kept, by draft position.
 SPEC_ACCEPTED = "vllm:spec_decode_num_accepted_tokens_per_pos_total"
 SPEC_VERIFIED = "vllm:spec_decode_num_verified_tokens_per_pos_total"
+#: What a speculator run needs past the weights, GiB: a drafter, its KV, the target's KV at
+#: the sweep's context, activations, graphs. A rough figure, not a fit.
+SPEC_ROOM_GIB = 5.0
+#: Of a slot's VRAM, what an engine may count on.
+SPEC_USABLE = 0.9
+#: What says a start failed only that something else did: never the cause.
+WRAPPERS = ("WorkerProc initialization failed", "Engine core initialization failed",
+            "WorkerProc failed to start")
 
 
 async def wait_settled(client: httpx.AsyncClient, eid: str, timeout: float) -> dict:
@@ -696,6 +704,20 @@ async def why_failed(client: httpx.AsyncClient, cid: str, eid: str, engine: dict
     return engine.get("failure_kind") or "did not become ready"
 
 
+def root_error(lines: list[str]) -> str | None:
+    """A failed start's cause as its log says it: the first exception raised that is not
+    only another's wrapper, without the process and logger prefix -- a worker's own error,
+    not the engine core's report that a worker failed."""
+    for i, line in enumerate(lines):
+        m = re.search(r"\b(\w+(?:Error|Exception)): (.+)$", line)
+        if m and not any(w in m[2] for w in WRAPPERS) and not m[1].startswith("Runtime"):
+            if m[1] == "ValidationError":   # pydantic's: what was wrong is the next line
+                said = next((n.strip() for n in lines[i + 1:i + 3] if n.strip()), "")
+                return f"{m[2].strip()}: {said}"
+            return f"{m[1]}: {m[2].strip()}"
+    return None
+
+
 def spec_positions(metrics: str) -> tuple[list[int], list[int]]:
     """Accepted and verified draft tokens by position, from an engine's /metrics text."""
     found: dict[str, dict[int, float]] = {SPEC_ACCEPTED: {}, SPEC_VERIFIED: {}}
@@ -710,7 +732,7 @@ def spec_positions(metrics: str) -> tuple[list[int], list[int]]:
             [int(found[SPEC_VERIFIED].get(i, 0)) for i in range(n)])
 
 
-def spec_config(entry: dict, revision: str) -> dict:
+def spec_config(entry: dict, revision: str, max_model_len: int | None = None) -> dict:
     """A catalogue speculator as vLLM's `speculative_config`. One with no model of its own
     -- a draft head inside the checkpoint (MTP, Hy4-flash's DFly) -- is read from the target's
     repo at the target's revision, which vLLM does not take from the target by itself: a repo
@@ -718,7 +740,37 @@ def spec_config(entry: dict, revision: str) -> dict:
     out = {k: v for k, v in entry.items() if v is not None}
     if not out.get("model"):
         out["revision"] = revision
+    # A drafter's own context longer than its target's is refused, not capped
+    # (Mistral-Small-4's eagle, 64K, under the sweep's 8K).
+    if max_model_len and int(out.get("max_model_len") or 0) > max_model_len:
+        out["max_model_len"] = max_model_len
     return out
+
+
+def slot_vram(slot: dict) -> float:
+    """A slot's VRAM, all of it, GiB: its budget is a card's, and an engine takes all its
+    cards -- or, any of them, one."""
+    cards = 1 if slot.get("any_of") else max(len(slot.get("gpus") or ()), 1)
+    return (slot.get("vram_gib") or 0) * cards
+
+
+def spec_plan(fits: list[dict]) -> dict:
+    """Where to measure a model's speculators, from its kept fits: its smallest weights, on
+    the smallest slot that holds them whole with room for a drafter -- with its experts
+    offloaded, a drafter takes the expert cache's slots and its speedup counts the experts it
+    displaced (Qwen3.6-35B-A3B's MTP, 0.8x; the user, 2026-12-21). Without such a slot, its
+    smallest kept configuration, as it was fitted -- as is a model whose experts are not
+    offloaded there, or that has none."""
+    from vllm_untwisted.fit import offloads_experts
+    smallest = min(fits, key=lambda f: (f["size"], f["vram"]))
+    if not offloads_experts(smallest["config"]["options"].get("cpu_offload_params")):
+        return {**smallest, "resident": True}
+    for f in sorted(fits, key=lambda f: f["vram"]):
+        if smallest["size"] and smallest["size"] + SPEC_ROOM_GIB <= f["vram"] * SPEC_USABLE:
+            revision = smallest["config"]["options"].get("revision")
+            return {**f, "resident": True, "revision": (
+                revision if revision != f["config"]["options"].get("revision") else None)}
+    return {**smallest, "resident": False}
 
 
 async def cmd_spec_sweep(client: httpx.AsyncClient, args) -> int:
@@ -728,10 +780,12 @@ async def cmd_spec_sweep(client: httpx.AsyncClient, args) -> int:
     One that fails is said with why, and its log kept for review (`--out`)."""
     import json as _json
     import time as _time
+    from vllm_untwisted.fit import offloads_experts
     out_dir = Path(args.out or f"spec-sweep-{_time.strftime('%Y%m%d-%H%M%S')}")
     catalogue = {m["name"]: m for m in (await client.get("/api/catalogue")).json()
                  if m.get("spec_models")}
-    plans = {}
+    slots = {x["name"]: x for x in (await client.get("/api/slots")).json()}
+    kept: dict[str, list[dict]] = {}
     for intent in (await client.get("/api/intents")).json():
         model = intent.get("model")
         if model not in catalogue or (args.only and not any(o in model for o in args.only)):
@@ -745,16 +799,22 @@ async def cmd_spec_sweep(client: httpx.AsyncClient, args) -> int:
                 "repo": config["options"].get("model"),
                 "revision": str(config["options"].get("revision") or "main")})
             size = (facts.json()["summary"].get("vram_gib") or 0) if facts.status_code == 200 else 0
-            if model not in plans or size < plans[model]["size"]:
-                plans[model] = {"config": config, "slot": args.slot or f["slot"], "size": size}
+            kept.setdefault(model, []).append({
+                "config": config, "slot": f["slot"], "size": size,
+                "vram": slot_vram(slots.get(f["slot"]) or {})})
+    plans = {model: spec_plan(fits) for model, fits in kept.items()}
     for model in sorted(set(catalogue) - set(plans)):
         if not args.only or any(o in model for o in args.only):
             print(f"{model}: no kept configuration -- fit it first")
     if not plans:
         return 1
     for model, plan in plans.items():
-        print(f"{model}: {plan['config']['name']} on {plan['slot']}, "
-              f"{len(catalogue[model]['spec_models'])} speculator(s)")
+        print(f"{model}: {plan['config']['name']} on {plan['slot']}"
+              + (f" at {plan['revision']}" if plan.get("revision") else "")
+              + f", {len(catalogue[model]['spec_models'])} speculator(s)"
+              + ("" if plan["resident"] else
+                 " -- its experts stay offloaded: a drafter takes expert cache, and its "
+                 "speedup counts that"))
     if args.dry_run:
         return 0
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -777,11 +837,12 @@ async def cmd_spec_sweep(client: httpx.AsyncClient, args) -> int:
             eid = started.json()["id"]
             engine = await wait_settled(client, eid, args.timeout)
             if engine["state"] != "ready":
-                lines = (await client.get(f"/api/engines/{eid}/log", params={"n": 5000}))
+                got = (await client.get(f"/api/engines/{eid}/log", params={"n": 5000}))
+                lines = got.json().get("lines", []) if got.status_code == 200 else []
                 log = out_dir / f"{model.replace('/', '__')}__{re.sub(r'[^A-Za-z0-9._-]+', '-', label)}.log"
-                log.write_text("\n".join(lines.json().get("lines", [])) if lines.status_code == 200 else "")
-                row.update(state=engine["state"], error=await why_failed(client, cid, eid, engine),
-                           log=str(log))
+                log.write_text("\n".join(lines))
+                row.update(state=engine["state"], log=str(log),
+                           error=root_error(lines) or await why_failed(client, cid, eid, engine))
             else:
                 base = f"http://127.0.0.1:{engine['port']}"
                 async with httpx.AsyncClient(base_url=base, timeout=args.timeout) as direct:
@@ -822,6 +883,11 @@ async def cmd_spec_sweep(client: httpx.AsyncClient, args) -> int:
     rows = []
     for model, plan in plans.items():
         base = {k: v for k, v in plan["config"]["options"].items() if k != "speculative_config"}
+        if plan.get("revision"):
+            base["revision"] = plan["revision"]
+        if plan["resident"] and offloads_experts(base.get("cpu_offload_params")):
+            base.pop("cpu_offload_gb", None)
+            base.pop("cpu_offload_params", None)
         base["max_model_len"] = min(int(base.get("max_model_len") or args.context), args.context)
         revision = str(base.get("revision") or "main")
         print(f"measuring {model} ...", flush=True)
@@ -830,9 +896,11 @@ async def cmd_spec_sweep(client: httpx.AsyncClient, args) -> int:
         for entry in catalogue[model]["spec_models"]:
             label = f"{entry.get('method') or 'draft'} {entry.get('model') or '(its own head)'}"
             row = await run(model, plan, label,
-                            {**base, "speculative_config": spec_config(entry, revision)})
+                            {**base, "speculative_config": spec_config(entry, revision,
+                                                                       base["max_model_len"])})
             if row.get("tokens_per_s") and plain.get("tokens_per_s"):
                 row["speedup"] = round(row["tokens_per_s"] / plain["tokens_per_s"], 2)
+            row["experts_resident"] = plan["resident"]
             rows.append(row)
             print(f"  {label}: {row['state']}" + (f", {row.get('tokens_per_s')} tok/s"
                                                   if row.get("tokens_per_s") else
