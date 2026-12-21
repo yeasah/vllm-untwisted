@@ -62,6 +62,7 @@ class RunOut(BaseModel):
     outcome: str
     became_ready: bool
     failure_kind: str | None
+    failure_summary: str | None = None
     startup_seconds: float | None
     compile_state: str | None
     facts: dict[str, str]

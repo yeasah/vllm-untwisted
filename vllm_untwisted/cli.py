@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import re
 import math
 from urllib.parse import quote
 import contextlib
@@ -585,11 +586,7 @@ async def cmd_image_cost(client: httpx.AsyncClient, args) -> int:
                 print(f"  {label}: not started: {started.text}")
                 return None
             eid = started.json()["id"]
-            for _ in range(int(args.timeout / 2)):
-                engine = (await client.get(f"/api/engines/{eid}")).json()
-                if engine["state"] in ("ready", "failed", "stopped"):
-                    break
-                await asyncio.sleep(2)
+            engine = await wait_settled(client, eid, args.timeout)
             facts = engine.get("facts") or {}
             await client.post(f"/api/engines/{eid}/stop")
             # Gone before the next start: a large engine takes a while to let go of its
@@ -600,7 +597,7 @@ async def cmd_image_cost(client: httpx.AsyncClient, args) -> int:
                     break
                 await asyncio.sleep(2)
             if engine["state"] != "ready":
-                print(f"  {label}: {engine['state']}: {engine.get('failure_summary')}")
+                print(f"  {label}: {engine['state']}: {await why_failed(client, cid, eid, engine)}")
                 return None
             return {k: facts.get(k) for k in IMAGE_COST_FACTS}
         finally:
@@ -661,6 +658,192 @@ async def cmd_image_cost(client: httpx.AsyncClient, args) -> int:
           "stored (a tower offloaded to host RAM costs none of them, a tensor the loader drops "
           "neither); beyond: the rest -- what the profiler reserves for an image; hosted: "
           "the cost with the tower in host RAM (`part:vision`) -- images on by default.")
+    return 0
+
+
+#: What the speculator sweep asks each start for: long enough a reply that the drafter is
+#: exercised at every position, the same each time.
+SPEC_PROMPT = ("Write a detailed account, of about {words} words, of how a lighthouse keeper "
+               "on a remote island prepares for a winter storm, hour by hour.")
+#: vLLM's counters of what the drafter proposed and what was kept, by draft position.
+SPEC_ACCEPTED = "vllm:spec_decode_num_accepted_tokens_per_pos_total"
+SPEC_VERIFIED = "vllm:spec_decode_num_verified_tokens_per_pos_total"
+
+
+async def wait_settled(client: httpx.AsyncClient, eid: str, timeout: float) -> dict:
+    """An engine once it is ready or has ended: a start that fails is dropped by the manager
+    at once, and is said as failed, not looked up again."""
+    engine: dict = {"state": "starting"}
+    for _ in range(int(timeout / 2)):
+        got = await client.get(f"/api/engines/{eid}")
+        if got.status_code == 404:
+            return {**engine, "state": "failed", "gone": True}
+        engine = got.json()
+        if engine["state"] in ("ready", "failed", "stopped"):
+            return engine
+        await asyncio.sleep(2)
+    return engine
+
+
+async def why_failed(client: httpx.AsyncClient, cid: str, eid: str, engine: dict) -> str:
+    """Why a start failed: as its engine said, else as its run was recorded."""
+    if engine.get("failure_summary"):
+        return engine["failure_summary"]
+    runs = await client.get(f"/api/configs/{cid}/runs")
+    for run in runs.json() if runs.status_code == 200 else []:
+        if run["id"] == eid:
+            return run.get("failure_summary") or run.get("failure_kind") or "failed"
+    return engine.get("failure_kind") or "did not become ready"
+
+
+def spec_positions(metrics: str) -> tuple[list[int], list[int]]:
+    """Accepted and verified draft tokens by position, from an engine's /metrics text."""
+    found: dict[str, dict[int, float]] = {SPEC_ACCEPTED: {}, SPEC_VERIFIED: {}}
+    for line in metrics.splitlines():
+        for name in found:
+            if line.startswith(name + "{"):
+                m = re.search(r'position="(\d+)"', line)
+                if m:
+                    found[name][int(m[1])] = found[name].get(int(m[1]), 0) + float(line.split()[-1])
+    n = max([*found[SPEC_ACCEPTED], *found[SPEC_VERIFIED], -1]) + 1
+    return ([int(found[SPEC_ACCEPTED].get(i, 0)) for i in range(n)],
+            [int(found[SPEC_VERIFIED].get(i, 0)) for i in range(n)])
+
+
+def spec_config(entry: dict, revision: str) -> dict:
+    """A catalogue speculator as vLLM's `speculative_config`. One with no model of its own
+    -- a draft head inside the checkpoint (MTP, Hy4-flash's DFly) -- is read from the target's
+    repo at the target's revision, which vLLM does not take from the target by itself: a repo
+    with a branch per bit rate would give it another's (the user, 2026-12-20)."""
+    out = {k: v for k, v in entry.items() if v is not None}
+    if not out.get("model"):
+        out["revision"] = revision
+    return out
+
+
+async def cmd_spec_sweep(client: httpx.AsyncClient, args) -> int:
+    """Which catalogue speculators work, and how well: for each model with any, a kept
+    configuration started without one and with each, asked for the same few hundred words --
+    its generation rate, and of what the drafter proposed, how much was kept at each position.
+    One that fails is said with why, and its log kept for review (`--out`)."""
+    import json as _json
+    import time as _time
+    out_dir = Path(args.out or f"spec-sweep-{_time.strftime('%Y%m%d-%H%M%S')}")
+    catalogue = {m["name"]: m for m in (await client.get("/api/catalogue")).json()
+                 if m.get("spec_models")}
+    plans = {}
+    for intent in (await client.get("/api/intents")).json():
+        model = intent.get("model")
+        if model not in catalogue or (args.only and not any(o in model for o in args.only)):
+            continue
+        for f in (await client.get(f"/api/intents/{intent['id']}/fits")).json():
+            if not f.get("config_id") or (args.slot and f["slot"] != args.slot):
+                continue
+            got = (await client.get(f"/api/configs/{f['config_id']}")).json()
+            config = {"name": got["name"], **got["doc"]}
+            facts = await client.get("/api/facts", params={
+                "repo": config["options"].get("model"),
+                "revision": str(config["options"].get("revision") or "main")})
+            size = (facts.json()["summary"].get("vram_gib") or 0) if facts.status_code == 200 else 0
+            if model not in plans or size < plans[model]["size"]:
+                plans[model] = {"config": config, "slot": args.slot or f["slot"], "size": size}
+    for model in sorted(set(catalogue) - set(plans)):
+        if not args.only or any(o in model for o in args.only):
+            print(f"{model}: no kept configuration -- fit it first")
+    if not plans:
+        return 1
+    for model, plan in plans.items():
+        print(f"{model}: {plan['config']['name']} on {plan['slot']}, "
+              f"{len(catalogue[model]['spec_models'])} speculator(s)")
+    if args.dry_run:
+        return 0
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    async def run(model: str, plan: dict, label: str, opts: dict) -> dict:
+        config = plan["config"]
+        name = f"spec sweep: {config['name']} ({label})"
+        await client.delete(f"/api/configs/{quote(name, safe='')}")   # one left behind
+        row = {"model": model, "speculator": label, "config": opts.get("speculative_config")}
+        made = await client.post("/api/configs", json={
+            "name": name, "origin": "derived", "options": opts, "env": config.get("env") or {},
+            "launcher": config.get("launcher") or ["vllm", "serve"]})
+        if made.status_code != 201:
+            return {**row, "state": "refused", "error": made.text}
+        cid = made.json()["id"]
+        try:
+            started = await client.post("/api/engines", json={"ref": cid, "slot": plan["slot"]})
+            if started.status_code != 202:
+                return {**row, "state": "not started", "error": started.text}
+            eid = started.json()["id"]
+            engine = await wait_settled(client, eid, args.timeout)
+            if engine["state"] != "ready":
+                lines = (await client.get(f"/api/engines/{eid}/log", params={"n": 5000}))
+                log = out_dir / f"{model.replace('/', '__')}__{re.sub(r'[^A-Za-z0-9._-]+', '-', label)}.log"
+                log.write_text("\n".join(lines.json().get("lines", [])) if lines.status_code == 200 else "")
+                row.update(state=engine["state"], error=await why_failed(client, cid, eid, engine),
+                           log=str(log))
+            else:
+                base = f"http://127.0.0.1:{engine['port']}"
+                async with httpx.AsyncClient(base_url=base, timeout=args.timeout) as direct:
+                    began = _time.monotonic()
+                    reply = await direct.post("/v1/chat/completions", json={
+                        "model": eid, "temperature": 0, "max_tokens": args.tokens,
+                        "messages": [{"role": "user",
+                                      "content": SPEC_PROMPT.format(words=args.tokens // 2)}]})
+                    took = _time.monotonic() - began
+                    metrics = (await direct.get("/metrics")).text
+                if reply.status_code != 200:
+                    row.update(state="request failed", error=reply.text[:500])
+                else:
+                    made_tokens = reply.json().get("usage", {}).get("completion_tokens") or 0
+                    accepted, verified = spec_positions(metrics)
+                    drafts = verified[0] if verified else 0
+                    row.update(state="ready", tokens=made_tokens,
+                               tokens_per_s=round(made_tokens / took, 1) if took else None,
+                               accepted=accepted, verified=verified,
+                               # Of the drafts, how many kept each position: the rate a
+                               # longer draft is worth having for.
+                               per_position=[round(a / drafts, 3) for a in accepted] if drafts else [],
+                               mean_accepted=round(1 + sum(accepted) / drafts, 2) if drafts else None)
+            await client.post(f"/api/engines/{eid}/stop")
+            for _ in range(int(args.timeout / 2)):
+                left = await client.get(f"/api/engines/{eid}")
+                if left.status_code == 404 or left.json()["state"] in ("stopped", "failed"):
+                    break
+                await asyncio.sleep(2)
+            return row
+        finally:
+            await client.delete(f"/api/configs/{cid}")
+
+    rows = []
+    for model, plan in plans.items():
+        base = {k: v for k, v in plan["config"]["options"].items() if k != "speculative_config"}
+        base["max_model_len"] = min(int(base.get("max_model_len") or args.context), args.context)
+        revision = str(base.get("revision") or "main")
+        print(f"measuring {model} ...", flush=True)
+        plain = await run(model, plan, "none", base)
+        rows.append(plain)
+        for entry in catalogue[model]["spec_models"]:
+            label = f"{entry.get('method') or 'draft'} {entry.get('model') or '(its own head)'}"
+            row = await run(model, plan, label,
+                            {**base, "speculative_config": spec_config(entry, revision)})
+            if row.get("tokens_per_s") and plain.get("tokens_per_s"):
+                row["speedup"] = round(row["tokens_per_s"] / plain["tokens_per_s"], 2)
+            rows.append(row)
+            print(f"  {label}: {row['state']}" + (f", {row.get('tokens_per_s')} tok/s"
+                                                  if row.get("tokens_per_s") else
+                                                  f" -- {str(row.get('error'))[:200]}"), flush=True)
+        (out_dir / "results.json").write_text(_json.dumps(rows, indent=1))
+    print()
+    print(f"{'model':<34} {'speculator':<44} {'tok/s':>6} {'x':>5} {'mean':>5}  per position")
+    for r in rows:
+        if r.get("tokens_per_s") is None:
+            print(f"{r['model']:<34} {r['speculator'][:44]:<44} {r['state']}: {str(r.get('error'))[:80]}")
+            continue
+        per = " ".join(f"{x:.2f}" for x in r.get("per_position") or [])
+        print(f"{r['model']:<34} {r['speculator'][:44]:<44} {r['tokens_per_s']:>6} "
+              f"{r.get('speedup', ''):>5} {r.get('mean_accepted') or '':>5}  {per}")
+    print(f"\nresults and logs of what failed in {out_dir}/")
     return 0
 
 
@@ -1247,6 +1430,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("model", nargs="?", help="only models whose repo id contains this")
     p.set_defaults(func=cmd_catalogue)
 
+    p = sub.add_parser("spec-sweep", help="which catalogue speculators work, and how well: "
+                                          "each started on a kept configuration of its model")
+    p.add_argument("--only", nargs="*", help="only models whose name holds one of these")
+    p.add_argument("--slot", help="measure every one on this slot (default: each on its fit's)")
+    p.add_argument("--tokens", type=int, default=512, help="tokens of reply asked for (512)")
+    p.add_argument("--context", type=int, default=8192,
+                   help="the most context a start has: room left for the drafter (8192)")
+    p.add_argument("--out", help="where the results and failed starts' logs go "
+                                 "(spec-sweep-<time>)")
+    p.add_argument("--timeout", type=float, default=900.0, help="seconds a start may take (900)")
+    p.add_argument("--dry-run", action="store_true", help="say what would be measured, and stop")
+    p.set_defaults(func=cmd_spec_sweep)
     p = sub.add_parser("image-cost", help="what taking images costs: one model per image "
                                           "processor, started text only and with images")
     p.add_argument("--slot", help="measure every one on this slot (default: each on its fit's)")

@@ -97,7 +97,7 @@ def _run_out(run: RunRecord) -> RunOut:
     return RunOut(
         id=run.id, started_at=run.started_at, outcome=run.outcome,
         became_ready=run.became_ready, failure_kind=run.failure_kind,
-        startup_seconds=run.startup_seconds, compile_state=run.compile_state,
+        failure_summary=run.failure_summary, startup_seconds=run.startup_seconds, compile_state=run.compile_state,
         facts=run.facts, fingerprint=run.fingerprint,
     )
 
@@ -513,6 +513,13 @@ async def launch(app: FastAPI, engine: Engine) -> Started | None:
                                      **engine_event(engine, state="failed", error=problem))
             return None
         started = await app.state.manager.launch(engine)
+        if started.record.state is not EngineState.READY:
+            # Its log, kept a while: a failed start is dropped at once, and why it failed is
+            # often only there -- for an API client to read after (`engine_log`), as the
+            # speculator sweep does for each drafter that will not load (2026-12-20).
+            app.state.ended_logs[engine.id] = list(engine.supervisor.log_tail(ENDED_LOG_LINES))
+            while len(app.state.ended_logs) > ENDED_LOGS_KEPT:
+                app.state.ended_logs.pop(next(iter(app.state.ended_logs)))
     except asyncio.CancelledError:
         # A start cancelled part way -- a fit or survey stopped -- is reaped by the manager;
         # said here, or the last word a client heard of it is "starting", for ever.
@@ -557,6 +564,10 @@ async def stop_engines(app: FastAPI, engine_id: str | None = None, *,
     for engine in stopping:
         app.state.events.publish("engine.state", **engine_event(engine, state="stopped"))
 
+
+#: Of a failed start's log, what is kept after it is dropped, and of how many starts.
+ENDED_LOG_LINES = 5000
+ENDED_LOGS_KEPT = 32
 
 #: The context a survey measures at, at most (`start_survey`).
 SURVEY_CONTEXT = 8192
@@ -614,6 +625,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
     app.state.keeper_retry = 0.0
     #: Downloads by repo@revision: in progress, and how each ended.
     app.state.downloads = {}
+    # The logs of starts that failed, dropped from the manager at once (`launch`).
+    app.state.ended_logs = {}
     # What the last check for updates found (`check_updates`).
     app.state.updates = None
     # Quants a plan passed over, by (intent, slot), and why (`_quant_plan`).
@@ -3090,6 +3103,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         from, before `engine.log` events follow."""
         engine = app.state.manager.engines.get(engine_id)
         if engine is None:
+            if engine_id in app.state.ended_logs:      # a start that failed, dropped since
+                return {"id": engine_id, "lines": app.state.ended_logs[engine_id][-max(1, n):]}
             raise HTTPException(404, f"no engine {engine_id!r}")
         return {"id": engine_id, "lines": list(engine.supervisor.log_tail(max(1, min(n, 5000))))}
 

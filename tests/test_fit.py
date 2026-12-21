@@ -2984,3 +2984,50 @@ def test_a_fit_kept_with_either_offload_spelling_is_not_stale_for_it():
         assert not [s for s in fit.stale(fitted, intent, slot) if "offloads" in s], params
     assert fit.offloads_experts(["part:experts"]) and fit.offloads_experts(["experts"])
     assert not fit.offloads_experts(["part:vision"])
+
+
+def test_a_speculator_s_acceptance_is_read_by_position():
+    """vLLM's counters, accepted and verified draft tokens at each position: of the drafts,
+    the share kept at each -- what a longer draft is worth having for."""
+    from vllm_untwisted import cli
+    text = ('vllm:spec_decode_num_verified_tokens_per_pos_total{engine="0",position="0"} 100.0\n'
+            'vllm:spec_decode_num_accepted_tokens_per_pos_total{engine="0",position="0"} 70.0\n'
+            'vllm:spec_decode_num_verified_tokens_per_pos_total{engine="0",position="1"} 70.0\n'
+            'vllm:spec_decode_num_accepted_tokens_per_pos_total{engine="0",position="1"} 40.0\n'
+            '# HELP something else\n')
+    assert cli.spec_positions(text) == ([70, 40], [100, 70])
+    # A draft head inside the checkpoint is read at the target's revision, not main's.
+    assert cli.spec_config({"method": "mtp", "num_speculative_tokens": 3}, "4.00bpw") == \
+        {"method": "mtp", "num_speculative_tokens": 3, "revision": "4.00bpw"}
+    assert "revision" not in cli.spec_config({"method": "dflash", "model": "o/d"}, "4.00bpw")
+
+
+async def test_the_spec_sweep_runs_each_speculator_and_keeps_what_failed(box, monkeypatch,
+                                                                       capsys, tmp_path):
+    """Which catalogue speculators work, and how well -- many will not load: a kept
+    configuration started without one and with each, the rate and per-position acceptance
+    of those that work, and the log of each that fails, for review (the user, 2026-12-20)."""
+    import json as j
+    from types import SimpleNamespace
+    from vllm_untwisted import cli
+    c, store, app = box
+    await run_fit(c, app, slot="card0")
+    [row] = store.db.execute("SELECT id, doc FROM catalogue WHERE name = 'Org/M'").fetchall()
+    doc = {**j.loads(row[1]), "spec_models": [{"method": "mtp", "num_speculative_tokens": 3},
+                                              {"method": "dflash", "num_speculative_tokens": 7}]}
+    store.db.execute("UPDATE catalogue SET doc = ? WHERE id = ?", (j.dumps(doc), row[0]))
+    store.db.commit()
+    monkeypatch.setenv("FAKE_SPEC_FAIL", "dflash")
+    out = tmp_path / "sweep"
+    args = SimpleNamespace(only=None, slot=None, tokens=64, context=8192, out=str(out),
+                           timeout=60.0, dry_run=False)
+    assert await cli.cmd_spec_sweep(c, args) == 0
+    rows = {r["speculator"]: r for r in j.loads((out / "results.json").read_text())}
+    mtp = rows["mtp (its own head)"]
+    assert mtp["state"] == "ready" and mtp["tokens"] == 64 and mtp["speedup"]
+    assert mtp["per_position"] == [0.7, 0.48, 0.34] and mtp["config"]["revision"]
+    assert rows["none"]["state"] == "ready"
+    failed = rows["dflash (its own head)"]
+    assert failed["state"] == "failed" and "not supported" in Path(failed["log"]).read_text()
+    assert not [e for e in store.list() if e.name.startswith("spec sweep:")]
+    assert not app.state.manager.live()

@@ -49,6 +49,8 @@ SERVED: str | None = None
 #: What `max_model_len: auto` resolves to here, standing in for vLLM's KV-sized answer.
 AUTO_LEN = 172032
 MAX_LEN = 4096
+#: Draft positions of a speculative start, for its /metrics: none without one.
+SPEC_TOKENS = 0
 #: Tokens of KV per token of `auto`'s, by cache dtype: what a smaller cache buys.
 KV_SCALE = {"auto": 1.0, "fp8": 2.0, "nvfp4": 3.6, "turboquant_4bit_nc": 3.6}
 
@@ -136,6 +138,21 @@ class Engine(BaseHTTPRequestHandler):
     def do_GET(self):  # noqa: N802
         if self.path != "/health":
             record(f"request {self.path}")
+        if self.path == "/metrics":
+            # A drafter's counters, as vLLM's: accepted and verified tokens by position,
+            # 100 drafts, each position kept less often than the one before.
+            lines = []
+            for i in range(SPEC_TOKENS):
+                lines.append(f'vllm:spec_decode_num_verified_tokens_per_pos_total{{position="{i}"}} 100.0')
+                lines.append(f'vllm:spec_decode_num_accepted_tokens_per_pos_total{{position="{i}"}} '
+                             f'{int(100 * 0.7 ** (i + 1))}.0')
+            raw = ("\n".join(lines) + "\n").encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            return
         if self.path == "/v1/models":
             # As vLLM reports it: the context actually in force, `auto` resolved.
             self._json(200, {"object": "list", "data": [
@@ -159,7 +176,8 @@ class Engine(BaseHTTPRequestHandler):
             return record("aborted")
         if not body.get("stream"):
             self._json(200, {"object": "chat.completion", "model": body.get("model"),
-                             "choices": [{"message": {"role": "assistant", "content": "hi"}}]})
+                             "choices": [{"message": {"role": "assistant", "content": "hi"}}],
+                             "usage": {"completion_tokens": body.get("max_tokens") or 1}})
             return record("completed")
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
@@ -244,6 +262,7 @@ def main() -> int:
     ap.add_argument("--max-model-len")
     ap.add_argument("--kv-cache-dtype", default="auto")
     ap.add_argument("--revision")
+    ap.add_argument("--speculative-config")
     ap.add_argument("--cpu-offload-gb", type=float, default=0.0)
     # From the environment too, for a configuration a test did not write (a fit's).
     ap.add_argument("--fake-kv-tokens", type=int,
@@ -398,9 +417,17 @@ def main() -> int:
             time.sleep(1)
 
     time.sleep(args.ready_delay)
-    global EVENTS_FILE, SERVED, MAX_LEN
+    global EVENTS_FILE, SERVED, MAX_LEN, SPEC_TOKENS
     EVENTS_FILE = args.events_file
     SERVED = args.served_model_name
+    if args.speculative_config:
+        spec = json.loads(args.speculative_config)
+        # FAKE_SPEC_FAIL=method,...: a drafter the engine will not load, as many will not.
+        if spec.get("method") in os.environ.get("FAKE_SPEC_FAIL", "").split(","):
+            print(f"(EngineCore pid=1) ERROR ValueError: speculative method "
+                  f"{spec.get('method')!r} is not supported for this model", flush=True)
+            return 1
+        SPEC_TOKENS = int(spec.get("num_speculative_tokens") or 0)
     if args.max_model_len is not None:
         MAX_LEN = AUTO_LEN if args.max_model_len == "auto" else int(args.max_model_len)
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Engine)
