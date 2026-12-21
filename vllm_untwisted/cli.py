@@ -754,6 +754,20 @@ def slot_vram(slot: dict) -> float:
     return (slot.get("vram_gib") or 0) * cards
 
 
+def spec_variants(entries: list[dict], lengths: list[int] | None) -> list[tuple[dict, str]]:
+    """Each catalogue speculator, labelled -- at each draft length asked for, if any: what a
+    longer draft is economical for is a measured speedup, not its acceptance alone (an MoE
+    verifies a draft through more of its experts; the user, 2026-12-21)."""
+    out = []
+    for entry in entries:
+        label = f"{entry.get('method') or 'draft'} {entry.get('model') or '(its own head)'}"
+        if not lengths:
+            out.append((entry, label))
+        for k in lengths or ():
+            out.append(({**entry, "num_speculative_tokens": k}, f"{label} k={k}"))
+    return out
+
+
 def spec_plan(fits: list[dict]) -> dict:
     """Where to measure a model's speculators, from its kept fits: its smallest weights, on
     the smallest slot that holds them whole with room for a drafter -- with its experts
@@ -893,8 +907,10 @@ async def cmd_spec_sweep(client: httpx.AsyncClient, args) -> int:
         print(f"measuring {model} ...", flush=True)
         plain = await run(model, plan, "none", base)
         rows.append(plain)
-        for entry in catalogue[model]["spec_models"]:
-            label = f"{entry.get('method') or 'draft'} {entry.get('model') or '(its own head)'}"
+        failed: set[str] = set()
+        for entry, label in spec_variants(catalogue[model]["spec_models"], args.lengths):
+            if label.rsplit(" k=", 1)[0] in failed:
+                continue
             row = await run(model, plan, label,
                             {**base, "speculative_config": spec_config(entry, revision,
                                                                        base["max_model_len"])})
@@ -905,6 +921,9 @@ async def cmd_spec_sweep(client: httpx.AsyncClient, args) -> int:
             print(f"  {label}: {row['state']}" + (f", {row.get('tokens_per_s')} tok/s"
                                                   if row.get("tokens_per_s") else
                                                   f" -- {str(row.get('error'))[:200]}"), flush=True)
+            if row["state"] != "ready":
+                # Another length of one that did not start would fail the same way.
+                failed.add(label.rsplit(" k=", 1)[0])
         (out_dir / "results.json").write_text(_json.dumps(rows, indent=1))
     print()
     print(f"{'model':<34} {'speculator':<44} {'tok/s':>6} {'x':>5} {'mean':>5}  per position")
@@ -1512,6 +1531,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out", help="where the results and failed starts' logs go "
                                  "(spec-sweep-<time>)")
     p.add_argument("--timeout", type=float, default=900.0, help="seconds a start may take (900)")
+    p.add_argument("--lengths", type=int, nargs="+", metavar="K",
+                   help="run each speculator at each of these draft lengths, not its "
+                        "catalogue one: whether a longer draft pays, by speedup")
     p.add_argument("--dry-run", action="store_true", help="say what would be measured, and stop")
     p.set_defaults(func=cmd_spec_sweep)
     p = sub.add_parser("image-cost", help="what taking images costs: one model per image "

@@ -3020,7 +3020,7 @@ async def test_the_spec_sweep_runs_each_speculator_and_keeps_what_failed(box, mo
     monkeypatch.setenv("FAKE_SPEC_FAIL", "dflash")
     out = tmp_path / "sweep"
     args = SimpleNamespace(only=None, slot=None, tokens=64, context=8192, out=str(out),
-                           timeout=60.0, dry_run=False)
+                           timeout=60.0, dry_run=False, lengths=None)
     assert await cli.cmd_spec_sweep(c, args) == 0
     rows = {r["speculator"]: r for r in j.loads((out / "results.json").read_text())}
     mtp = rows["mtp (its own head)"]
@@ -3031,6 +3031,14 @@ async def test_the_spec_sweep_runs_each_speculator_and_keeps_what_failed(box, mo
     assert failed["state"] == "failed" and "not supported" in Path(failed["log"]).read_text()
     assert not [e for e in store.list() if e.name.startswith("spec sweep:")]
     assert not app.state.manager.live()
+    # At each draft length asked for -- and one that did not start, at its first only.
+    args.lengths, args.out = [2, 4], str(tmp_path / "lengths")
+    assert await cli.cmd_spec_sweep(c, args) == 0
+    rows = {r["speculator"]: r for r in j.loads((tmp_path / "lengths" / "results.json").read_text())}
+    assert set(rows) == {"none", "mtp (its own head) k=2", "mtp (its own head) k=4",
+                         "dflash (its own head) k=2"}
+    assert len(rows["mtp (its own head) k=4"]["per_position"]) == 4
+    assert rows["mtp (its own head) k=2"]["config"]["num_speculative_tokens"] == 2
 
 
 def test_a_failed_start_is_said_by_its_root_error_not_its_wrappers():
