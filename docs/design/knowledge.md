@@ -253,6 +253,21 @@ Two things that do not bound it:
   they are features of their own, with limits in their processors' terms.
 
 And vLLM's processor cache, `mm_processor_cache_gb`, 4 GiB by default, is kept in the API
-server and the engine core each: 0.5 GiB with images, 1 GiB of host RAM in all. Pixtral's
-and Muse-Glimmer's rows want a start each, measured as Qwen3.5-2B was, before they are relied
-on. Inkling-2's images cannot be bounded in vLLM: downscaling before it, in the router, would.
+server and the engine core each: 0.5 GiB with images, 1 GiB of host RAM in all. Inkling-2's images
+cannot be bounded in vLLM: downscaling before it, in the router, would.
+
+**Measured, 2026-12-20** (`untwisted image-cost`, one kept configuration per processor, GiB
+a card): KV and expert-cache VRAM lost to images, against text only.
+
+| image processor | cost | tower stored | beyond the tower | tower in host RAM |
+|---|---|---|---|---|
+| HY-V4's (Hy4-flash, dual) | 0.10 | 0.39 | -0.29 | 0.10 |
+| Pixtral's (Mistral-Small-4) | 0.42 | 0.80 | -0.38 | 0.00 |
+| Muse-Glimmer's | 3.17 | 3.58 | -0.41 | 0.05 |
+| Qwen2-VL's (Qwen3.5) | 0.91 | 0.86 | 0.05 | 0.00 |
+| Gemma 4's | 1.11 | 1.07 | 0.04 | 0.05 |
+
+What an image costs past the tower's weights is at most 0.05 GiB -- the plugin's chunked MLP
+transients stay under the next peak -- and negative where the stored tower holds tensors the
+loader drops. The tower's weights are the cost, 0.4-3.2 GiB loaded; in host RAM (`part:vision`)
+they cost none, and images are on by default with it there.

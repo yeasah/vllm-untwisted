@@ -572,7 +572,10 @@ describe("guide, another model", () => {
     serve("/api/facts?repo=org%2Fm&revision=4.0bpw", summary(0.9));
     render(<Guide />);
     await chooseModel("M");
-    expect(await screen.findByText("take images", { selector: "label" })).toBeTruthy();
+    const images = await screen.findByText("take images", { selector: "label" });
+    // On by default where the model takes them: with the tower in host RAM, they cost at
+    // most 0.1 GiB of VRAM on every image processor measured (2026-12-20).
+    expect((images.querySelector("input") as HTMLInputElement).checked).toBe(true);
     expect(await screen.findByText(/The best it allows/)).toBeTruthy();   // M's quant, read
     await chooseModel("T");
     await waitFor(() => expect(screen.queryByText("take images", { selector: "label" })).toBeNull());

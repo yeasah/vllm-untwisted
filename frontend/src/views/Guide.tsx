@@ -70,8 +70,11 @@ interface Draft {
 // Tools and reasoning on: they cost nothing, and most harnesses assume both (offered only
 // where the model has the parser). Four requests at once: next to nothing on its own, and
 // concurrency is half of what an appliance is for, whether or not someone thinks to ask.
+// Images too, where the model takes them: with the tower in host RAM and an image held to
+// about 1 MP, they cost at most 0.1 GiB of VRAM on every image processor measured (the
+// user's sweep, `untwisted image-cost`, 2026-12-20).
 const FRESH: Draft = {
-  model: "", quant: "", revision: "", features: { tools: true, reasoning: true, vision: false },
+  model: "", quant: "", revision: "", features: { tools: true, reasoning: true, vision: true },
   offloadGib: 16, slot: "", surveyId: null, handle: "", name: "", pinned: null, offloadVision: true,
   quantMode: "evals", minBits: 0, chart: "kld", surveyKey: null, lines: null, modes: [], pane: "model", editing: null,
   rule: { family: "", use: "agentic", rank_by: "kld", limits: [] },
