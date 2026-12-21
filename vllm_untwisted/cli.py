@@ -785,9 +785,13 @@ async def cmd_spec_sweep(client: httpx.AsyncClient, args) -> int:
             else:
                 base = f"http://127.0.0.1:{engine['port']}"
                 async with httpx.AsyncClient(base_url=base, timeout=args.timeout) as direct:
+                    # By the name it serves, as it says: not its run id everywhere -- an
+                    # engine started from a configuration serves its model's repo name.
+                    listed = (await direct.get("/v1/models")).json().get("data") or [{}]
+                    served = listed[0].get("id") or eid
                     began = _time.monotonic()
                     reply = await direct.post("/v1/chat/completions", json={
-                        "model": eid, "temperature": 0, "max_tokens": args.tokens,
+                        "model": served, "temperature": 0, "max_tokens": args.tokens,
                         "messages": [{"role": "user",
                                       "content": SPEC_PROMPT.format(words=args.tokens // 2)}]})
                     took = _time.monotonic() - began
