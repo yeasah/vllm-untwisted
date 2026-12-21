@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from urllib.parse import quote
 import contextlib
 import json
 import os
@@ -565,11 +566,17 @@ async def cmd_image_cost(client: httpx.AsyncClient, args) -> int:
 
     async def measure(plan: dict, opts: dict, label: str) -> dict | None:
         config = plan["config"]
+        name = f"image sweep: {config['name']} ({label})"
+        # One an interrupted sweep left behind, by its name -- its own, never another's: in
+        # the way of this one's, which was refused as a name taken (Hy4-flash, 2026-12-20).
+        await client.delete(f"/api/configs/{quote(name, safe='')}")
         made = await client.post("/api/configs", json={
-            "name": f"image sweep: {config['name']} ({label})", "origin": "derived",
-            "options": opts, "env": config.get("env") or {},
+            "name": name, "origin": "derived", "options": opts,
+            "env": config.get("env") or {},
             "launcher": config.get("launcher") or ["vllm", "serve"]})
-        made.raise_for_status()
+        if made.status_code != 201:
+            print(f"  {label}: its configuration was refused: {made.text}")
+            return None
         cid = made.json()["id"]
         try:
             started = await client.post("/api/engines", json={"ref": cid, "slot": plan["slot"]})

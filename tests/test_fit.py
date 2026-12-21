@@ -2944,3 +2944,25 @@ async def test_the_image_sweep_starts_a_model_text_only_and_with_images(box, mon
     assert "Qwen2VLImageProcessorFast" in out.splitlines()[-2] and "2.50" in out
     assert {e.name for e in store.list()} == before            # trial configurations gone
     assert not app.state.manager.live()                        # nothing left running
+
+
+async def test_the_image_sweep_clears_what_an_interrupted_one_left(box, monkeypatch, capsys):
+    """An interrupted sweep left its trial configuration behind, and every sweep after was
+    refused, the name taken (Hy4-flash, the user, 2026-12-20): its own leftover goes first."""
+    from types import SimpleNamespace
+    from vllm_untwisted import cli
+    from vllm_untwisted.engine import EngineConfig
+    c, store, app = box
+    await run_fit(c, app, slot="card0")
+    real = F.gather
+
+    async def gather(*a, **kw):
+        got = await real(*a, **kw)
+        return {**got, "processor": {"image": {"image_processor_type": "Qwen2VLImageProcessorFast"}},
+                "bytes": {**got["bytes"], "vision": 1 << 30}}
+    monkeypatch.setattr(F, "gather", gather)
+    store.add(EngineConfig(name="image sweep: Coder @ card0 (text)", options={"model": "x"}))
+    assert await cli.cmd_image_cost(c, SimpleNamespace(slot=None, only=None, timeout=60.0,
+                                                       dry_run=False)) == 0
+    assert "refused" not in capsys.readouterr().out
+    assert not [e for e in store.list() if e.name.startswith("image sweep:")]
