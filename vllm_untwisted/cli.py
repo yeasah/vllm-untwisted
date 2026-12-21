@@ -515,7 +515,8 @@ async def _show_fits(client: httpx.AsyncClient, intent: str) -> int:
 
 #: What the image sweep reads of each start, from its engine's facts.
 IMAGE_COST_FACTS = ("kv_extended_gib", "kv_cache_size_tokens", "consumed_memory_gib",
-                    "peak_activation_gib", "warmup_free_gib", "attention_backend")
+                    "peak_activation_gib", "warmup_free_gib", "attention_backend",
+                    "experts_vram_gib")
 
 
 async def cmd_image_cost(client: httpx.AsyncClient, args) -> int:
@@ -583,6 +584,13 @@ async def cmd_image_cost(client: httpx.AsyncClient, args) -> int:
                 await asyncio.sleep(2)
             facts = engine.get("facts") or {}
             await client.post(f"/api/engines/{eid}/stop")
+            # Gone before the next start: a large engine takes a while to let go of its
+            # slot, and the next start was refused meanwhile (Hy4-flash, 2026-12-20).
+            for _ in range(int(args.timeout / 2)):
+                left = await client.get(f"/api/engines/{eid}")
+                if left.status_code == 404 or left.json()["state"] in ("stopped", "failed"):
+                    break
+                await asyncio.sleep(2)
             if engine["state"] != "ready":
                 print(f"  {label}: {engine['state']}: {engine.get('failure_summary')}")
                 return None
@@ -607,19 +615,27 @@ async def cmd_image_cost(client: httpx.AsyncClient, args) -> int:
         b = await measure(plan, images, "images")
         rows.append((plan, a, b))
     print()
-    print(f"{'image processor':<30} {'text KV':>8} {'images KV':>9} {'cost':>6} {'tower':>6} "
-          f"{'beyond':>7}  peak act. text/images")
+    print(f"{'image processor':<30} {'text KV':>8} {'images KV':>9} {'experts':>8} {'cost':>6} "
+          f"{'tower':>6} {'beyond':>7}  peak act. text/images")
     for plan, a, b in rows:
         if not (a and b and a.get("kv_extended_gib") and b.get("kv_extended_gib")):
             print(f"{plan['kind']:<30} not measured")
             continue
         ka, kb = float(a["kv_extended_gib"]), float(b["kv_extended_gib"])
-        cost, tower = ka - kb, float(plan["vision_gib"])
-        print(f"{plan['kind']:<30} {ka:>8.2f} {kb:>9.2f} {cost:>6.2f} {tower:>6.2f} "
+        # With an expert cache the KV is planned at its reserve, and what images take comes
+        # out of the experts' slots in VRAM instead: counted too (Mistral-Small-4 showed
+        # its KV unmoved, 2026-12-20).
+        ea, eb = (float(x["experts_vram_gib"]) if x.get("experts_vram_gib") else None
+                  for x in (a, b))
+        experts = (ea - eb) if ea is not None and eb is not None else 0.0
+        cost, tower = ka - kb + experts, float(plan["vision_gib"])
+        shown = f"{experts:>8.2f}" if ea is not None else f"{'--':>8}"
+        print(f"{plan['kind']:<30} {ka:>8.2f} {kb:>9.2f} {shown} {cost:>6.2f} {tower:>6.2f} "
               f"{cost - tower:>7.2f}  {a.get('peak_activation_gib')}/{b.get('peak_activation_gib')}")
-    print("GiB. cost: KV lost to images; tower: the vision tower's weights as stored (a vision "
-          "tower offloaded to host RAM costs none of them); beyond: the rest -- what the "
-          "profiler reserves for an image.")
+    print("GiB, a card's. experts: the expert cache's VRAM lost to images, where there is one; "
+          "cost: KV and experts' VRAM lost to images; tower: the vision tower's weights as "
+          "stored (a tower offloaded to host RAM costs none of them, a tensor the loader drops "
+          "neither); beyond: the rest -- what the profiler reserves for an image.")
     return 0
 
 
