@@ -75,10 +75,10 @@ models:
     max_model_len: 65536
   - method: 'dspark'
     model: 'RedHatAI/Mistral-Small-4-119B-2603-speculator.dspark'
-    num_speculative_tokens: 7
+    num_speculative_tokens: 3
   - method: 'dflash'
     model: 'RedHatAI/Mistral-Small-4-119B-2603.dflash'
-    num_speculative_tokens: 7
+    num_speculative_tokens: 3
   quants:
   - name: 'EXL3-turboderp'
     repo: 'turboderp/Mistral-Small-4-119B-2603-exl3'
@@ -89,9 +89,10 @@ models:
   min_vram: 24
   tool_parser: hy_v4
   reasoning_parser: hy_v4
-  spec_models:
-  - method: 'dfly'
-    num_speculative_tokens: 5
+  # DFly supports only unquantized targets, compressed-tensors or blockwise FP8 checkpoints, or online MoE-only fp8_per_block quantization
+  # spec_models:
+  # - method: 'dfly'
+  #   num_speculative_tokens: 5
   quants:
   - name: 'EXL3-turboderp-SC'
     repo: 'turboderp/Hy4-flash-exl3'
@@ -107,6 +108,11 @@ models:
   - method: 'mtp'
     num_speculative_tokens: 3
     index_share_for_mtp_iteration: true
+  - method: 'dflash'
+    model: 'RedHatAI/Qwen4-35B-A3B-speculator.dflash2'
+    num_speculative_tokens: 7
+    draft_sample_method: 'probabilistic'
+    #draft_temperature_scale: 0.6
   modes:
   - name: 'Thinking'
     description: 'Thinking Mode'
@@ -139,6 +145,10 @@ models:
   min_vram: 6
   tool_parser: spark25
   reasoning_parser: qwen3
+  spec_models:
+  - method: 'dspark'
+    model: 'XHToken/Spark-X2.6-4B-DSpark'
+    num_speculative_tokens: 7
   quants:
   - name: 'EXL3-yeasah'
     repo: 'yeasah/Spark-X2.6-4B-exl3'
@@ -158,6 +168,9 @@ models:
   spec_models:
   - method: 'mtp'
     num_speculative_tokens: 3
+  - method: 'dflash'
+    model: 'z-lab/Qwen3.5-9B-DFlash'
+    num_speculative_tokens: 7
   chat_templates:
   - name: 'Qwen-Sharp-Chat-Templates'
     type: 'hf_repo'
@@ -213,6 +226,12 @@ models:
   spec_models:
   - method: 'mtp'
     num_speculative_tokens: 3
+  - method: 'dflash'
+    model: 'rasyosef/Qwen3.5-2B-DFlash2'
+    num_speculative_tokens: 7
+  - method: 'dspark'
+    model: 'rasyosef/Qwen3.5-2B-DSpark-v2'
+    num_speculative_tokens: 7
   chat_templates:
   - name: 'Qwen-Sharp-Chat-Templates'
     type: 'hf_repo'
@@ -271,7 +290,7 @@ models:
     # mid-weight one, whatever the target's.
     revision: '4.00bpw'
     method: 'dflash'
-    num_speculative_tokens: 15
+    num_speculative_tokens: 3
   quants:
   - name: 'FP8'
     repo: 'RedHatAI/Muse-Glimmer-30B-FP8-block'
@@ -295,8 +314,8 @@ models:
   - model: 'turboderp/gemma4-31b-it-DFlash-exl3'
     revision: '4.00bpw'
     method: 'dflash'
-    num_speculative_tokens: 15
-    attention_backend: 'flash_attn'
+    num_speculative_tokens: 7
+    # attention_backend: 'flash_attn'
   chat_templates:
   - name: 'vLLM built-in'
     description: 'vLLM includes its own copy of a Gemma-4 chat template'
@@ -319,7 +338,7 @@ models:
   - model: 'z-lab/gemma4-12B-it-DFlash'
     method: 'dflash'
     num_speculative_tokens: 15
-    attention_backend: 'flash_attn'
+    # attention_backend: 'flash_attn'
   chat_templates:
   - name: 'vLLM built-in'
     description: 'vLLM includes its own copy of a Gemma-4 chat template'
@@ -343,7 +362,7 @@ models:
   spec_models:
   - method: 'dflash'
     model: 'poolside/Laguna-S-2.1-DFlash'
-    num_speculative_tokens: 7
+    num_speculative_tokens: 3
   chat_templates:
   - name: 'Agentic-Chat-Template'
     type: 'hf_repo'
@@ -385,9 +404,10 @@ models:
   spec_models:
   - method: 'mtp'
     num_speculative_tokens: 3
-  - method: 'dflash'
-    model: 'incoai/Qwen3.8-Flash-Next-DFlash2'
-    num_speculative_tokens: 4
+  # Qwen4Exp speculative decoding supports only its native MTP checkpoint and linear n-gram proposers
+  # - method: 'dflash'
+  #   model: 'incoai/Qwen3.8-Flash-Next-DFlash2'
+  #   num_speculative_tokens: 4
   chat_templates:
   - name: 'Qwen-Sharp-Chat-Templates'
     type: 'hf_repo'
@@ -532,15 +552,12 @@ models:
   tool_parser: qwen3_coder
   reasoning_parser: qwen3
   spec_models:
-  - # from the model card, is this real?
-    method: 'qwen3_next_mtp'
-    num_speculative_tokens: 2
   - # from the recipe
     method: 'mtp'
     num_speculative_tokens: 3
   - method: 'dflash'
     model: 'incoai/Qwen3.6-35B-A3B-DFlash2'
-    num_speculative_tokens: 7
+    num_speculative_tokens: 3
   chat_templates:
   - name: 'Qwen-Sharp-Chat-Templates'
     type: 'hf_repo'
@@ -598,7 +615,7 @@ models:
     num_speculative_tokens: 3
   - model: 'z-lab/Qwen3.8-27B-DFlash2'
     method: 'dflash'
-    num_speculative_tokens: 7
+    num_speculative_tokens: 10
   chat_templates:
   - name: 'Qwen-Sharp-Chat-Templates'
     type: 'hf_repo'
@@ -704,8 +721,8 @@ models:
     num_speculative_tokens: 4
   - model: 'z-lab/gemma-4-26B-A4B-it-DFlash'
     method: 'dflash'
-    num_speculative_tokens: 15
-    attention_backend: 'flash_attn'
+    num_speculative_tokens: 3
+    # attention_backend: 'flash_attn'
   chat_templates:
   - name: 'vLLM built-in'
     description: 'vLLM includes its own copy of a Gemma-4 chat template'
@@ -757,7 +774,7 @@ models:
   spec_models:
   - method: 'dspark'
     model: 'openbmb/MiniCPM5-2B-DSpark'
-    num_speculative_tokens: 7
+    num_speculative_tokens: 4
 
 - model: 'LiquidAI/LFM3-1.7B'
   min_vram: 4
@@ -807,4 +824,4 @@ models:
   spec_models:
   - method: 'dspark'
     model: 'rasyosef/LFM3-1.7B-DSpark'
-    num_speculative_tokens: 8
+    num_speculative_tokens: 4
