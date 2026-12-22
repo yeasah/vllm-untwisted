@@ -3154,6 +3154,7 @@ async def test_the_spec_sweep_runs_each_speculator_and_keeps_what_failed(box, mo
     mtp = rows["mtp (its own head)"]
     assert mtp["state"] == "ready" and mtp["tokens"] == 64 and mtp["speedup"]
     assert mtp["per_position"] == [0.7, 0.48, 0.34] and mtp["config"]["revision"]
+    assert Path(mtp["log"]).is_file()     # a start that worked keeps its log too
     assert rows["none"]["state"] == "ready"
     failed = rows["dflash (its own head)"]
     assert failed["state"] == "failed" and "not supported" in Path(failed["log"]).read_text()
@@ -3301,3 +3302,16 @@ def test_a_sweep_option_is_read_as_json_where_it_is():
     assert option_setting("kv_cache_dtype=") == ("kv_cache_dtype", None)
     with pytest.raises(argparse.ArgumentTypeError):
         option_setting("fp8")
+
+
+def test_every_attention_backend_a_start_chose_is_kept():
+    """A hybrid's first row is its linear layers' backend; the one its attention layers and
+    its drafter ran on is what a slow speculator is explained by."""
+    from vllm_untwisted.cli import attention_backends
+    lines = ["INFO [utils.py:415]   attention |    30 | GDN_ATTN    | model.layers.[0-38].linear_attn",
+             "INFO [utils.py:415]   attention |    10 | FLASH_ATTN  | model.layers.[3-39].self_attn.attn",
+             "INFO [utils.py:415]   attention |    50 | FLASH_ATTN  | vision_encoder.blocks.attn",
+             "INFO [utils.py:415]   attention |     1 | FLASHINFER  | mtp.layers.0.self_attn.attn"]
+    assert attention_backends(lines) == {"GDN_ATTN": "model.layers.[0-38].linear_attn",
+                                         "FLASH_ATTN": "model.layers.[3-39].self_attn.attn",
+                                         "FLASHINFER": "mtp.layers.0.self_attn.attn"}

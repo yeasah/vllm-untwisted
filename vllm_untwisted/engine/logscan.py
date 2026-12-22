@@ -195,6 +195,9 @@ EXPERTS: tuple[Pattern, ...] = (
 ATTENTION_ROW = re.compile(r"\battention\s*\|\s*\d+\s*\|\s*([A-Z][A-Z0-9_]*)[^|]*\|\s*(\S+)")
 FLASHINFER_RESOLVED = re.compile(r"FlashInfer resolved query dtypes")
 VISION_MODULES = re.compile(r"visual|vision|vit\.", re.I)
+#: A hybrid's linear layers' backends: no KV cache, so not what a KV type's cost is of --
+#: and listed first, ahead of its attention layers' (Qwen3.6's GDN, LFM3's short convs).
+LINEAR_BACKENDS = re.compile(r"GDN|SHORT_CONV|MAMBA|LINEAR|CONV", re.I)
 
 
 #: Failure signatures, most specific first -- the first match wins.
@@ -297,7 +300,8 @@ class LogScanner:
         if FLASHINFER_RESOLVED.search(line):
             self.facts["attention_backend"] = "FLASHINFER"
         elif "attention_backend" not in self.facts and (m := ATTENTION_ROW.search(line)) \
-                and not VISION_MODULES.search(m.group(2)):
+                and not VISION_MODULES.search(m.group(2)) \
+                and not LINEAR_BACKENDS.search(m.group(1)):
             self.facts["attention_backend"] = m.group(1)
 
     def feed(self, line: str) -> None:

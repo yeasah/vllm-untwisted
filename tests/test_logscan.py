@@ -293,7 +293,12 @@ def test_a_start_s_attention_backend_is_its_language_model_s():
           "prefill=torch.bfloat16, decode=torch.bfloat16, decode_backend=xqa, "
           "kv_cache_dtype=torch.uint8, arch=sm120"], "FLASHINFER"),
         (["(EngineCore pid=1) INFO [utils.py:428]   attention |    27 | FLASH_ATTN  "
-          "              | visual.blocks.[0-26].attn.attn"], None)):
+          "              | visual.blocks.[0-26].attn.attn"], None),
+        # A hybrid's linear layers come first, and have no KV cache: its attention layers'.
+        (["(EngineCore pid=1) INFO [utils.py:415]   attention |    30 | GDN_ATTN "
+          "| model.layers.[0-38].linear_attn",
+          "(EngineCore pid=1) INFO [utils.py:415]   attention |    10 | FLASH_ATTN "
+          "| model.layers.[3-39].self_attn.attn"], "FLASH_ATTN")):
         s = LogScanner()
         for line in lines:
             s.feed(line)

@@ -791,6 +791,18 @@ async def measure_point(direct: httpx.AsyncClient, served: str, streams: int, fi
             "mean_accepted": round(1 + sum(accepted) / drafts, 2) if drafts else None}
 
 
+def attention_backends(lines: list[str]) -> dict[str, str]:
+    """Each attention backend a start chose, and for what: its target's layers, its drafter's,
+    a hybrid's linear layers -- not one of them (`LogScanner` keeps the first, which on a
+    hybrid is its GDN layers'). From vLLM's table of backends selected."""
+    from vllm_untwisted.engine.logscan import ATTENTION_ROW, VISION_MODULES
+    out: dict[str, str] = {}
+    for line in lines:
+        if (m := ATTENTION_ROW.search(line)) and not VISION_MODULES.search(m[2]):
+            out.setdefault(m[1], m[2])
+    return out
+
+
 def root_error(lines: list[str]) -> str | None:
     """A failed start's cause as its log says it: the first exception raised that is not
     only another's wrapper, without the process and logger prefix -- a worker's own error,
@@ -991,21 +1003,30 @@ async def cmd_spec_sweep(client: httpx.AsyncClient, args) -> int:
                 return {**row, "state": "not started", "error": started.text}
             eid = started.json()["id"]
             engine = await wait_settled(client, eid, args.timeout)
-            if engine["state"] != "ready":
-                got = (await client.get(f"/api/engines/{eid}/log", params={"n": 5000}))
+            log = out_dir / f"{model.replace('/', '__')}__{re.sub(r'[^A-Za-z0-9._-]+', '-', label)}.log"
+
+            async def keep_log() -> list[str]:
+                # Every start's, not only a failed one's: what a slow one ran on is in it.
+                got = (await client.get(f"/api/engines/{eid}/log", params={"n": 20000}))
                 lines = got.json().get("lines", []) if got.status_code == 200 else []
-                log = out_dir / f"{model.replace('/', '__')}__{re.sub(r'[^A-Za-z0-9._-]+', '-', label)}.log"
                 log.write_text("\n".join(lines))
-                row.update(state=engine["state"], log=str(log),
+                row["log"] = str(log)
+                return lines
+
+            if engine["state"] != "ready":
+                lines = await keep_log()
+                row.update(state=engine["state"],
                            error=root_error(lines) or await why_failed(client, cid, eid, engine))
             else:
                 got = (await client.get(f"/api/engines/{eid}/log", params={"n": 5000}))
                 scan = LogScanner()
-                for line in got.json().get("lines", []) if got.status_code == 200 else []:
+                lines = got.json().get("lines", []) if got.status_code == 200 else []
+                for line in lines:
                     scan.feed(line)
                 if scan.facts.get("expert_slots_per_layer"):
                     row["expert_slots"] = int(scan.facts["expert_slots_per_layer"])
                     row["slots_pinned"] = bool(slots)
+                row["attention"] = attention_backends(lines)
                 base = f"http://127.0.0.1:{engine['port']}"
                 async with httpx.AsyncClient(base_url=base, timeout=args.timeout) as direct:
                     # By the name it serves, as it says: not its run id everywhere -- an
@@ -1017,6 +1038,7 @@ async def cmd_spec_sweep(client: httpx.AsyncClient, args) -> int:
                         for streams in args.concurrency:
                             points.append(await measure_point(direct, served, streams, fill,
                                                               args.tokens))
+                await keep_log()
                 failed = next((pt["error"] for pt in points if pt.get("error")), None)
                 if failed:
                     row.update(state="request failed", error=failed)
@@ -1066,8 +1088,9 @@ async def cmd_spec_sweep(client: httpx.AsyncClient, args) -> int:
                             {**base, "speculative_config": spec_config(entry, revision,
                                                                        base["max_model_len"])},
                             slots)
+            rates = [pt["tokens_per_s"] for pt in row.get("points") or () if pt.get("tokens_per_s")]
             print(f"  {label}: {row['state']}"
-                  + (f", {row.get('tokens_per_s')} tok/s" if row.get("tokens_per_s") else
+                  + (f", {' / '.join(f'{r:g}' for r in rates)} tok/s" if rates else
                      f" -- {str(row.get('error'))[:200]}")
                   + (f", {row['expert_slots']} expert slots" if row.get("expert_slots") else ""),
                   flush=True)
@@ -1134,7 +1157,8 @@ async def cmd_spec_sweep(client: httpx.AsyncClient, args) -> int:
         print(f"{r['model']:<34} {fit_label(r['speculator']):<44} {r['tokens_per_s']:>6} "
               f"{r.get('speedup', ''):>5} {r.get('mean_accepted') or '':>5}  {per}"
               + (f"  [{r['expert_slots']} slots{' pinned' if r.get('slots_pinned') else ''}]"
-                 if r.get("expert_slots") else ""))
+                 if r.get("expert_slots") else "")
+              + (f"  {'+'.join(r['attention'])}" if r.get("attention") else ""))
     print(f"\nresults and logs of what failed in {out_dir}/")
     return 0
 
