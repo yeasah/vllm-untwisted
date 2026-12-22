@@ -3127,3 +3127,11 @@ async def test_speculators_on_cached_experts_are_compared_at_one_slot_count(offl
     assert not rows["mtp (its own head) k=4"]["slots_pinned"]
     assert rows["mtp (its own head) k=2"]["slots_pinned"] and rows["none"]["slots_pinned"]
     assert len({r["expert_slots"] for r in rows.values()}) == 1
+
+
+def test_a_long_speculator_label_keeps_its_draft_length():
+    from vllm_untwisted.cli import fit_label
+    long = "eagle mistralai/Mistral-Small-4-119B-2603-eagle k=15"
+    assert len(fit_label(long)) == 44 and fit_label(long).endswith("… k=15")
+    assert fit_label("mtp (its own head) k=3") == "mtp (its own head) k=3"
+    assert fit_label("x" * 50).endswith("…") and len(fit_label("x" * 50)) == 44

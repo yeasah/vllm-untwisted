@@ -763,6 +763,16 @@ def spec_label(entry: dict) -> str:
     return f"{entry.get('method') or 'draft'} {entry.get('model') or '(its own head)'}"
 
 
+def fit_label(label: str, width: int = 44) -> str:
+    """A speculator's label in the table's column: cut in its repo's name, never its draft
+    length -- `k=7` is what tells a --lengths run's rows apart."""
+    if len(label) <= width:
+        return label
+    head, sep, k = label.rpartition(" k=")
+    tail = f"{sep}{k}" if sep else ""
+    return (head if sep else label)[:width - len(tail) - 1] + "…" + tail
+
+
 def spec_variants(entries: list[dict], lengths: list[int] | None) -> list[tuple[dict, str]]:
     """Each catalogue speculator, labelled -- at each draft length asked for, if any: what a
     longer draft is economical for is a measured speedup, not its acceptance alone (an MoE
@@ -995,10 +1005,10 @@ async def cmd_spec_sweep(client: httpx.AsyncClient, args) -> int:
     print(f"{'model':<34} {'speculator':<44} {'tok/s':>6} {'x':>5} {'mean':>5}  per position")
     for r in rows:
         if r.get("tokens_per_s") is None:
-            print(f"{r['model']:<34} {r['speculator'][:44]:<44} {r['state']}: {str(r.get('error'))[:80]}")
+            print(f"{r['model']:<34} {fit_label(r['speculator']):<44} {r['state']}: {str(r.get('error'))[:80]}")
             continue
         per = " ".join(f"{x:.2f}" for x in r.get("per_position") or [])
-        print(f"{r['model']:<34} {r['speculator'][:44]:<44} {r['tokens_per_s']:>6} "
+        print(f"{r['model']:<34} {fit_label(r['speculator']):<44} {r['tokens_per_s']:>6} "
               f"{r.get('speedup', ''):>5} {r.get('mean_accepted') or '':>5}  {per}"
               + (f"  [{r['expert_slots']} slots{' pinned' if r.get('slots_pinned') else ''}]"
                  if r.get("expert_slots") else ""))
