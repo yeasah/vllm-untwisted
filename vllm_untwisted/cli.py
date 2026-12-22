@@ -857,6 +857,20 @@ def point_label(label: str, concurrency: int, fill: int) -> str:
         f" fill={fill // 1024}K" if fill >= 1024 else f" fill={fill}" if fill else "")
 
 
+def option_setting(text: str) -> tuple[str, object]:
+    """`--set key=value`: an engine option, its value read as JSON where it is (`4`,
+    `true`, `{"a": 1}`), else as text; `key=` takes the option away."""
+    key, sep, value = text.partition("=")
+    if not sep or not key:
+        raise argparse.ArgumentTypeError(f"{text!r} is not key=value")
+    if value == "":
+        return key, None
+    try:
+        return key, json.loads(value)
+    except ValueError:
+        return key, value
+
+
 def spec_label(entry: dict) -> str:
     """A catalogue speculator as the sweep names it: its method, and its drafter's repo."""
     return f"{entry.get('method') or 'draft'} {entry.get('model') or '(its own head)'}"
@@ -915,6 +929,7 @@ async def cmd_spec_sweep(client: httpx.AsyncClient, args) -> int:
     from vllm_untwisted.engine.logscan import LogScanner
     from vllm_untwisted.fit import OFFLOAD_FAMILY
     out_dir = Path(args.out or f"spec-sweep-{_time.strftime('%Y%m%d-%H%M%S')}")
+    args.set = dict(getattr(args, "set", None) or ())
     catalogue = {}
     for m in (await client.get("/api/catalogue")).json():
         # Only the speculators asked for, if any were: a model with none of them, not at all.
@@ -1032,6 +1047,11 @@ async def cmd_spec_sweep(client: httpx.AsyncClient, args) -> int:
             if base.get("cpu_offload_params"):
                 base["cpu_offload_params"] = [x for x in base["cpu_offload_params"]
                                               if x not in OFFLOAD_FAMILY["vision"]]
+        for key, value in (args.set or {}).items():   # the user's, over the fit's
+            if value is None:
+                base.pop(key, None)
+            else:
+                base[key] = value
         # Room for the deepest fill and its reply; else the sweep's own, smaller, context.
         deepest = max(args.fill) + args.tokens + 1024 if max(args.fill) else 0
         base["max_model_len"] = max(min(int(base.get("max_model_len") or args.context),
@@ -1720,6 +1740,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--fill", type=int, nargs="+", default=[0], metavar="TOKENS",
                    help="measure after each of these many tokens of context (0): a drafter's "
                         "gain fades at depth")
+    p.add_argument("--set", type=option_setting, nargs="+", metavar="KEY=VALUE",
+                   help="an engine option over every start's, e.g. kv_cache_dtype=fp8; "
+                        "KEY= takes it away")
     p.add_argument("--speculators", nargs="+", metavar="TEXT",
                    help="only speculators whose method or drafter repo holds one of these "
                         "(e.g. dflash, z-lab/)")

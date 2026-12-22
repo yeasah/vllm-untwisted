@@ -3060,6 +3060,13 @@ async def test_the_spec_sweep_runs_each_speculator_and_keeps_what_failed(box, mo
     assert deep["per_position"] == [0.7, 0.48, 0.34]     # its own replies' drafts only
     assert deep["prompt_tokens"] > rows["mtp (its own head) c=2"]["prompt_tokens"] + 1000
     assert deep["config"] is not None and rows["none fill=2K"]["prefill_s"] is not None
+    # An engine option over the fit's, for every start: here one the fake will not start at.
+    monkeypatch.setenv("FAKE_OCCUPIED_DTYPE", "fp8")
+    args.concurrency, args.fill, args.out = [1], [0], str(tmp_path / "set")
+    args.set = [("kv_cache_dtype", "fp8")]
+    assert await cli.cmd_spec_sweep(c, args) == 0
+    rows = {r["speculator"]: r for r in j.loads((tmp_path / "set" / "results.json").read_text())}
+    assert rows["none"]["state"] == "failed" and "Free memory" in rows["none"]["error"]
 
 
 def test_a_failed_start_is_said_by_its_root_error_not_its_wrappers():
@@ -3156,3 +3163,14 @@ def test_a_context_fill_is_about_the_tokens_asked_and_the_same_each_time():
     text = fill_text(4096)
     assert abs(len(text.split()) * FILL_TOKENS_PER_WORD - 4096) < 10
     assert fill_text(4096) == text and fill_text(0) == ""
+
+
+def test_a_sweep_option_is_read_as_json_where_it_is():
+    import argparse
+    from vllm_untwisted.cli import option_setting
+    assert option_setting("kv_cache_dtype=fp8") == ("kv_cache_dtype", "fp8")
+    assert option_setting("max_num_seqs=4") == ("max_num_seqs", 4)
+    assert option_setting('hf_overrides={"a": 1}') == ("hf_overrides", {"a": 1})
+    assert option_setting("kv_cache_dtype=") == ("kv_cache_dtype", None)
+    with pytest.raises(argparse.ArgumentTypeError):
+        option_setting("fp8")
