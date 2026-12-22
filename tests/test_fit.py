@@ -3112,3 +3112,10 @@ async def test_speculators_on_cached_experts_are_compared_at_one_slot_count(offl
     assert not mtp["experts_resident"] and not mtp["slots_pinned"]
     assert plain["slots_pinned"] and plain["expert_slots"] == mtp["expert_slots"] < 188
     assert mtp["speedup"]
+    # At several lengths: each found once, at its longest draft, and the rest pinned.
+    args.lengths, args.out = [2, 4], str(tmp_path / "lengths")
+    assert await cli.cmd_spec_sweep(c, args) == 0
+    rows = {r["speculator"]: r for r in j.loads((tmp_path / "lengths" / "results.json").read_text())}
+    assert not rows["mtp (its own head) k=4"]["slots_pinned"]
+    assert rows["mtp (its own head) k=2"]["slots_pinned"] and rows["none"]["slots_pinned"]
+    assert len({r["expert_slots"] for r in rows.values()}) == 1

@@ -938,30 +938,42 @@ async def cmd_spec_sweep(client: httpx.AsyncClient, args) -> int:
                   flush=True)
             return row
 
-        # Its experts cached, the speculators first: a drafter takes slots, and the slot
-        # count is pinned for the rest at the fewest any took -- the start without one, and
-        # each that had more again -- so each is measured against the same residency (the
-        # user, 2026-12-21).
+        # Its experts cached, a drafter takes slots, and each start is pinned at the fewest
+        # any speculator left, so each is measured against the same residency (the user,
+        # 2026-12-21). Found by starting each once, at its longest draft -- the most a
+        # drafter takes -- before the rest; one that kept more than the fewest runs again.
         variants = spec_variants(catalogue[model]["spec_models"], args.lengths)
-        pinning = not plan["resident"]
-        drafted: list[tuple[dict, str, dict]] = []
-        plain = None if pinning else await run(model, plan, "none", base)
-        failed: set[str] = set()
+        groups: dict[str, list[tuple[dict, str]]] = {}
         for entry, label in variants:
-            if label.rsplit(" k=", 1)[0] in failed:
-                continue
-            row = await speculate(entry, label)
-            drafted.append((entry, label, row))
-            if row["state"] != "ready":
-                # Another length of one that did not start would fail the same way.
-                failed.add(label.rsplit(" k=", 1)[0])
-        if pinning:
-            took = [r["expert_slots"] for _, _, r in drafted if r.get("expert_slots")]
+            groups.setdefault(label.rsplit(" k=", 1)[0], []).append((entry, label))
+        probes: dict[str, dict] = {}
+        pin = None
+        if not plan["resident"]:
+            print("  each speculator once, at its longest draft, unpinned: the fewest "
+                  "expert slots any leaves", flush=True)
+            for name, group in groups.items():
+                entry, label = max(group, key=lambda v: v[0].get("num_speculative_tokens") or 0)
+                probes[label] = await speculate(entry, label)
+            took = [r["expert_slots"] for r in probes.values() if r.get("expert_slots")]
             pin = min(took) if took else None
-            plain = await run(model, plan, "none", base, pin)
-            drafted = [(e, label, await speculate(e, label, pin)
-                        if pin and (r.get("expert_slots") or 0) > pin else r)
-                       for e, label, r in drafted]
+            if pin:
+                print(f"  pinned at {pin} expert slots from here", flush=True)
+        plain = await run(model, plan, "none", base, pin)
+        drafted: list[tuple[dict, str, dict]] = []
+        for name, group in groups.items():
+            if (failed := [(e, label, r) for e, label in group
+                           if (r := probes.get(label)) and r["state"] != "ready"]):
+                drafted += failed   # another length of one that did not start fails the same
+                continue
+            for entry, label in group:
+                row = probes.get(label)
+                if row is not None and (not pin or (row.get("expert_slots") or 0) <= pin):
+                    drafted.append((entry, label, row))
+                    continue
+                row = await speculate(entry, label, pin)
+                drafted.append((entry, label, row))
+                if row["state"] != "ready":
+                    break
         rows.append(plain)
         for _, _, row in drafted:
             if row.get("tokens_per_s") and plain.get("tokens_per_s"):
