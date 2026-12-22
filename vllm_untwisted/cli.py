@@ -673,6 +673,8 @@ SPEC_VERIFIED = "vllm:spec_decode_num_verified_tokens_per_pos_total"
 SPEC_ROOM_GIB = 5.0
 #: Of a slot's VRAM, what an engine may count on.
 SPEC_USABLE = 0.9
+#: The options that say a configuration takes images.
+IMAGE_OPTIONS = ("mm_processor_kwargs", "limit_mm_per_prompt", "mm_processor_cache_gb")
 #: The plugin's fixed expert cache slot count per layer, for starts compared at one.
 EXPERT_SLOTS_ENV = "EXL3_EXPERT_SLOTS"
 #: What says a start failed only that something else did: never the cause.
@@ -772,21 +774,20 @@ def spec_variants(entries: list[dict], lengths: list[int] | None) -> list[tuple[
 
 def spec_plan(fits: list[dict]) -> dict:
     """Where to measure a model's speculators, from its kept fits: its smallest weights, on
-    the smallest slot that holds them whole with room for a drafter -- with its experts
-    offloaded, a drafter takes the expert cache's slots and its speedup counts the experts it
-    displaced (Qwen3.6-35B-A3B's MTP, 0.8x; the user, 2026-12-21). Without such a slot, its
-    smallest kept configuration, as it was fitted -- as is a model whose experts are not
-    offloaded there, or that has none."""
+    the smallest slot that holds them whole with room for a drafter, offload off. A tight fit
+    has no room for a drafter's weights and KV (Qwen3.8-27B on one card); with its experts
+    offloaded a drafter would take the expert cache's slots, and its speedup count the experts
+    it displaced (the user, 2026-12-21). Without such a slot, its smallest kept configuration,
+    as it was fitted: `resident` says whether its experts are all in VRAM there."""
     from vllm_untwisted.fit import offloads_experts
     smallest = min(fits, key=lambda f: (f["size"], f["vram"]))
-    if not offloads_experts(smallest["config"]["options"].get("cpu_offload_params")):
-        return {**smallest, "resident": True}
     for f in sorted(fits, key=lambda f: f["vram"]):
         if smallest["size"] and smallest["size"] + SPEC_ROOM_GIB <= f["vram"] * SPEC_USABLE:
             revision = smallest["config"]["options"].get("revision")
-            return {**f, "resident": True, "revision": (
+            return {**f, "room": True, "resident": True, "revision": (
                 revision if revision != f["config"]["options"].get("revision") else None)}
-    return {**smallest, "resident": False}
+    return {**smallest, "room": False, "resident": not offloads_experts(
+        smallest["config"]["options"].get("cpu_offload_params"))}
 
 
 async def cmd_spec_sweep(client: httpx.AsyncClient, args) -> int:
@@ -797,7 +798,7 @@ async def cmd_spec_sweep(client: httpx.AsyncClient, args) -> int:
     import json as _json
     import time as _time
     from vllm_untwisted.engine.logscan import LogScanner
-    from vllm_untwisted.fit import offloads_experts
+    from vllm_untwisted.fit import OFFLOAD_FAMILY
     out_dir = Path(args.out or f"spec-sweep-{_time.strftime('%Y%m%d-%H%M%S')}")
     catalogue = {m["name"]: m for m in (await client.get("/api/catalogue")).json()
                  if m.get("spec_models")}
@@ -911,9 +912,16 @@ async def cmd_spec_sweep(client: httpx.AsyncClient, args) -> int:
         base = {k: v for k, v in plan["config"]["options"].items() if k != "speculative_config"}
         if plan.get("revision"):
             base["revision"] = plan["revision"]
-        if plan["resident"] and offloads_experts(base.get("cpu_offload_params")):
+        if plan["room"]:
             base.pop("cpu_offload_gb", None)
             base.pop("cpu_offload_params", None)
+        if any(base.pop(k, None) is not None for k in IMAGE_OPTIONS):
+            # Text is what is measured: no vision tower loaded, nor its encoder profiled --
+            # Muse-Glimmer's is gigabytes, in VRAM where its fit kept it.
+            base["language_model_only"] = True
+            if base.get("cpu_offload_params"):
+                base["cpu_offload_params"] = [x for x in base["cpu_offload_params"]
+                                              if x not in OFFLOAD_FAMILY["vision"]]
         base["max_model_len"] = min(int(base.get("max_model_len") or args.context), args.context)
         revision = str(base.get("revision") or "main")
         print(f"measuring {model} ...", flush=True)

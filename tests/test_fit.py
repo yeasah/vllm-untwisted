@@ -3079,9 +3079,12 @@ def test_speculators_are_measured_with_the_experts_resident_where_a_slot_holds_t
     assert plan["slot"] == "dual" and plan["revision"] == "3.0bpw" and plan["resident"]
     alone = spec_plan([half])
     assert alone["slot"] == "half" and not alone["resident"] and not alone.get("revision")
-    dense = {"slot": "half", "vram": 8, "size": 5, "config": {"name": "half", "options": {
-        "revision": "3.0bpw", "cpu_offload_gb": 2, "cpu_offload_params": ["layers"]}}}
-    assert spec_plan([dense, {**dual, "size": 26}])["slot"] == "half"
+    # A tight fit has no room for a drafter: a dense one too goes where there is.
+    tight = {"slot": "single", "vram": 16, "size": 12, "config": {"name": "single", "options": {
+        "revision": "3.0bpw"}}}
+    plan = spec_plan([tight, {**dual, "size": 20}])
+    assert plan["slot"] == "dual" and plan["room"] and plan["revision"] == "3.0bpw"
+    assert spec_plan([{**tight, "size": 5}, dual])["slot"] == "single"
 
 
 async def test_speculators_on_cached_experts_are_compared_at_one_slot_count(offloading,
