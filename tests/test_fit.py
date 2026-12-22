@@ -3315,3 +3315,15 @@ def test_every_attention_backend_a_start_chose_is_kept():
     assert attention_backends(lines) == {"GDN_ATTN": "model.layers.[0-38].linear_attn",
                                          "FLASH_ATTN": "model.layers.[3-39].self_attn.attn",
                                          "FLASHINFER": "mtp.layers.0.self_attn.attn"}
+
+
+def test_the_spec_sweep_s_repeated_options_add_up():
+    """`--set a=1 --set b=2` is both, not the last: a sweep's backend-and-dtype run ran with
+    only its dtype (the user, 2026-12-22)."""
+    from vllm_untwisted import cli
+    args = cli.build_parser().parse_args([
+        "spec-sweep", "--set", "attention_backend=FLASHINFER", "--set", "kv_cache_dtype=bfloat16",
+        "--only", "Qwen3.6", "--only", "Qwen3.8", "--speculators", "mtp", "--speculators", "z-lab/"])
+    assert dict(args.set) == {"attention_backend": "FLASHINFER", "kv_cache_dtype": "bfloat16"}
+    assert args.only == ["Qwen3.6", "Qwen3.8"] and args.speculators == ["mtp", "z-lab/"]
+    assert args.concurrency == [1] and args.fill == [0]

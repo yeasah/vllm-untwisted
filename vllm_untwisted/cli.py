@@ -1748,7 +1748,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("spec-sweep", help="which catalogue speculators work, and how well: "
                                           "each started on a kept configuration of its model")
-    p.add_argument("--only", nargs="*", help="only models whose name holds one of these")
+    p.add_argument("--only", nargs="+", action="extend", help="only models whose name holds one of these")
     p.add_argument("--slot", help="measure every one on this slot (default: each on its fit's)")
     p.add_argument("--tokens", type=int, default=2048,
                    help="tokens of reply asked for (2048): a drafter guesses better with "
@@ -1764,10 +1764,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--fill", type=int, nargs="+", default=[0], metavar="TOKENS",
                    help="measure after each of these many tokens of context (0): a drafter's "
                         "gain fades at depth")
-    p.add_argument("--set", type=option_setting, nargs="+", metavar="KEY=VALUE",
+    p.add_argument("--set", type=option_setting, nargs="+", action="extend", metavar="KEY=VALUE",
                    help="an engine option over every start's, e.g. kv_cache_dtype=fp8; "
                         "KEY= takes it away")
-    p.add_argument("--speculators", nargs="+", metavar="TEXT",
+    p.add_argument("--speculators", nargs="+", action="extend", metavar="TEXT",
                    help="only speculators whose method or drafter repo holds one of these "
                         "(e.g. dflash, z-lab/)")
     p.add_argument("--lengths", type=int, nargs="+", metavar="K",
