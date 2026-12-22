@@ -5,8 +5,9 @@ adapter published for each catalogue base model and publishes an index of them, 
 the application, as eval sets are (`docs/design/catalogue.md`, "LoRAs come from an index of
 the hub"). Here it is read -- from a local tree when one is set, else from the bucket, at
 most every `TTL` seconds and the last copy kept -- and a LoRA chosen from it becomes
-catalogue entries: the LoRA pinned to the commit the repo's own record names, its template
-if it brings one that is not the base model's, and a mode binding them, origin `hub`. A mode
+catalogue entries: the LoRA pinned to the commit the repo's own record names, and a mode
+binding it, origin `hub` -- and, only when someone chooses to run it, the template the
+adapter brings if that is not a copy of the base model's (`use_template`). A mode
 reference `hub:<org>/<repo>` is what asks for that, so a draft intent can carry one before
 anything is stored.
 
@@ -125,6 +126,16 @@ class HubIndex:
         return Path(got["path"]), got.get("stale")
 
 
+def template_of(repo: str, record: dict) -> dict | None:
+    """The template entry a repo's best adapter brings, if it brings one that is not a copy
+    of the base model's -- pinned to the commit the record was made at."""
+    best = (record.get("adapters") or [{}])[0]
+    if not best.get("chat_template") or best.get("chat_template_base"):
+        return None
+    return {"type": "hf_repo", "repo": repo, "path": best["chat_template"],
+            "revision": record.get("sha"), "standalone": False}
+
+
 def entries(store, base_id: str, base: str, repo: str, record: dict,
             embedding_ok: bool = False) -> tuple[str, dict, dict | None]:
     """What choosing `repo` makes: a mode name free in the base model's catalogue, the LoRA
@@ -144,10 +155,7 @@ def entries(store, base_id: str, base: str, repo: str, record: dict,
     directory = posixpath.dirname(best["path"])
     if directory:
         lora["path"] = directory
-    template = None
-    if best.get("chat_template") and not best.get("chat_template_base"):
-        template = {"type": "hf_repo", "repo": repo, "path": best["chat_template"],
-                    "revision": revision, "standalone": False}
+    template = template_of(repo, record)
     name = mode_name(base, repo)
     org = re.sub(r"[^A-Za-z0-9._-]+", "-", repo.split("/", 1)[0])
     candidates = [name, f"{org}-{name}"[:64]] + [f"{org}-{name}"[:60] + f"-{n}"
@@ -162,10 +170,28 @@ def entries(store, base_id: str, base: str, repo: str, record: dict,
 async def choose(store, index: HubIndex, settings: dict, launcher: Sequence[str], base,
                  repo: str, embedding_ok: bool = False) -> str:
     """The mode for a LoRA chosen from the index: the one made when it was chosen before,
-    else made now. Returns its id."""
+    else made now. Returns its id.
+
+    Made without the adapter's own template, if it brings one: that is a program its
+    publisher wrote, run on every request, and running it is a choice of its own
+    (`use_template`), not part of choosing the adapter."""
     found = store.hub_mode(base.id, repo)
     if found is not None:
         return found.id
     record = await index.record(settings, launcher, base.name, repo)
-    name, lora, template = entries(store, base.id, base.name, repo, record, embedding_ok)
-    return store.add_hub(base.id, name, lora, template)
+    name, lora, _ = entries(store, base.id, base.name, repo, record, embedding_ok)
+    return store.add_hub(base.id, name, lora, None)
+
+
+async def use_template(store, index: HubIndex, settings: dict, launcher: Sequence[str], base,
+                       repo: str, on: bool, embedding_ok: bool = False) -> str:
+    """Bind a browsed LoRA's own template to its mode, or let it go -- making the mode first
+    if it has not been. Returns the mode's id."""
+    mode_id = await choose(store, index, settings, launcher, base, repo, embedding_ok)
+    template = None
+    if on:
+        template = template_of(repo, await index.record(settings, launcher, base.name, repo))
+        if template is None:
+            raise HubIndexError(f"{repo} brings no template of its own")
+    store.set_hub_template(mode_id, template)
+    return mode_id

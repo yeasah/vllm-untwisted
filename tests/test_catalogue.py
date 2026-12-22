@@ -256,3 +256,27 @@ def test_a_models_use_and_practical_minimum_are_read_and_checked(store, tmp_path
                 - model: 'Org/Other'
                   {bad}
                 """))
+
+
+def test_trusting_a_quants_own_template_is_said_plainly_or_refused(store, tmp_path):
+    with pytest.raises(ValueError, match="trust_quant_template 'yes' is true or false"):
+        load_shipped(store, write(tmp_path, """\
+            models:
+            - model: 'Org/Base'
+              quants:
+              - name: 'q'
+                repo: 'org/q'
+                trust_quant_template: 'yes'
+            """))
+    with pytest.raises(ValueError, match="base_template_path"):
+        load_shipped(store, write(tmp_path, """\
+            models:
+            - model: 'Org/Base'
+              base_template_path: ''
+            """))
+
+
+def test_the_seed_says_where_qwen4_keeps_its_jinja_template(store):
+    load_shipped(store)
+    qwen4 = store.find_entry("model", "Qwen/Qwen4-35B-A3B")
+    assert qwen4.doc["base_template_path"] == "tokenizer-compat/chat_template.jinja"

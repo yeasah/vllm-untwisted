@@ -104,11 +104,56 @@ async def test_choosing_makes_one_mode_and_choosing_again_finds_it(store, base):
     mode = store.get_entry(mode_id)
     assert (mode.kind, mode.name, mode.origin) == ("mode", "Uncensored", "hub")
     assert store.get_entry(mode.doc["lora"]).doc["repo"] == repo
-    assert store.get_entry(mode.doc["chat_template"]).kind == "chat_template"
-    # Neither half is offered on its own, and the second choice asks nothing of the index.
+    # The adapter's own template is its publisher's program: not run for choosing it.
+    assert "chat_template" not in mode.doc
+    # The LoRA is not offered on its own, and the second choice asks nothing of the index.
     assert await hub_index.choose(store, index, {}, (), base, repo) == mode_id
     assert index.asked == 1
     assert [m.name for m in store.catalogue(kind="mode", parent=base.id)] == ["Uncensored"]
+
+
+async def test_an_adapters_template_is_run_only_when_chosen_and_can_be_let_go(store, base):
+    repo = "org/Base-Uncensored-LoRA"
+    index = Recorded({repo: record(chat_template="chat_template.jinja")})
+    mode_id = await hub_index.use_template(store, index, {}, (), base, repo, True)
+    mode = store.get_entry(mode_id)
+    template = store.get_entry(mode.doc["chat_template"])
+    assert (template.kind, template.origin) == ("chat_template", "hub")
+    assert template.doc["path"] == "chat_template.jinja"
+    assert mode.doc["template_opt_in"] is True
+    await hub_index.use_template(store, index, {}, (), base, repo, False)
+    assert "chat_template" not in store.get_entry(mode_id).doc
+    # Chosen again, the same entry: its pin, once read, still means what it meant.
+    await hub_index.use_template(store, index, {}, (), base, repo, True)
+    assert store.get_entry(mode_id).doc["chat_template"] == template.id
+
+
+async def test_an_adapter_whose_template_is_the_base_models_has_none_to_run(store, base):
+    repo = "org/Base-Uncensored-LoRA"
+    index = Recorded({repo: record(chat_template="chat_template.jinja",
+                                   chat_template_base="b45e")})
+    with pytest.raises(HubIndexError, match="no template of its own"):
+        await hub_index.use_template(store, index, {}, (), base, repo, True)
+
+
+def test_a_hub_mode_bound_to_its_template_before_it_was_a_choice_lets_it_go(tmp_path):
+    """Modes made when choosing an adapter bound its template too are let go when the store
+    is next opened; one bound by choosing to keep it stays bound."""
+    path = tmp_path / "s.db"
+    store = Store(path)
+    base_id = store.upsert_shipped("model", "", "Org/Base", {})
+    lora = {"type": "hf_repo", "repo": "org/a", "standalone": False}
+    template = {"type": "hf_repo", "repo": "org/a", "path": "chat_template.jinja"}
+    kept = store.add_hub(base_id, "Kept", lora, template)
+    old = store.add_hub(base_id, "Old", {**lora, "repo": "org/b"}, {**template, "repo": "org/b"})
+    doc = {k: v for k, v in store.get_entry(old).doc.items() if k != "template_opt_in"}
+    store.db.execute("UPDATE catalogue SET doc = ? WHERE id = ?", (json.dumps(doc), old))
+    store.commit()
+    store.close()
+    store = Store(path)
+    assert "chat_template" not in store.get_entry(old).doc
+    assert "chat_template" in store.get_entry(kept).doc
+    store.close()
 
 
 async def test_a_catalogue_reload_keeps_what_was_chosen(store, base, tmp_path):

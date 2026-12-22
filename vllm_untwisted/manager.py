@@ -31,7 +31,7 @@ import httpx
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 
-from vllm_untwisted import adapters, ngram_share, placement, probe, templates
+from vllm_untwisted import adapters, ngram_share, pins, placement, probe, templates, uses
 from vllm_untwisted import fingerprint as fp
 from vllm_untwisted.engine import EngineConfig, EngineState, Supervisor, orphans
 from vllm_untwisted.engine.session import Recorded
@@ -509,7 +509,8 @@ class Manager:
             mode = self.store.get_entry(link.mode_id)
             lora_id = mode.doc.get("lora") if mode is not None else None
             if lora_id and lora_id not in [l.id for l in loras]:
-                loras.append(self.store.get_entry(lora_id))
+                entry = self.store.get_entry(lora_id)
+                loras.append(replace(entry, doc=pins.lora(self.store, entry.doc)))
         return loras
 
     def _outgrown(self, engine: Engine, config: EngineConfig) -> None:
@@ -704,6 +705,9 @@ class Manager:
         intent's adapters and templates. With `preview`, from the cache alone -- nothing
         fetched, pinned or downloaded, and no check refused: what it would start with."""
         config = self._sized(engine.entry.config, engine.slot, engine.utilization)
+        # At the commits it is held to: a branch that moved upstream is not what runs until
+        # someone approves it (`pins.py`).
+        config = pins.at_held(self.store, config)
         if engine.auto_context:
             config = config.with_options(max_model_len="auto")
         if OFFLINE_VAR not in config.env:
@@ -716,6 +720,8 @@ class Manager:
                                   launcher=config.launcher,
                                   env={**config.env, OFFLINE_VAR: "1"})
         if engine.intent is not None:
+            config = config.with_options(**await self._base_template(engine, config,
+                                                                     preview=preview))
             trust = (self._templates_wanted(engine) if preview
                      else await self._templates(engine, config.launcher))
             # Inside the engine, the model is called by the engine's id: an internal
@@ -928,6 +934,42 @@ class Manager:
                 return int(model["max_model_len"])
         return None
 
+    async def _base_template(self, engine: Engine, config: EngineConfig, *,
+                             preview: bool = False) -> dict:
+        """The base model's own chat template and generation config, in place of the quant's
+        (`docs/design/catalogue.md`, "The base model's template, not the quant's"): pinned
+        per model the first time, as a mode's template is, and refused rather than started
+        without where it cannot be had. Nothing where the catalogue trusts the quant's own,
+        where the configuration names its own, or where vLLM's Mistral tokenizer encodes
+        the conversation in code of its own and reads no template."""
+        base = uses.base_template_used(self.store, engine.intent, config)
+        if base is None:
+            return {}
+        pin = self.store.template_pin(base.id)
+        try:
+            got = await templates.fetch_base(
+                base.name, config.launcher, revision=pin["revision"] if pin else None,
+                path=pin["path"] if pin else base.doc.get("base_template_path"),
+                offline=preview)
+        except templates.TemplateError:
+            if preview:
+                return {}  # not in the cache: a start would fetch it
+            raise
+        digest = hashlib.sha256(got["text"].encode()).hexdigest()
+        if preview:
+            pass  # nothing pinned, and no check refused
+        elif pin is None:
+            self.store.pin_template(base.id, got["text"], got.get("revision"), got.get("path"))
+        elif pin["sha256"] != digest:
+            raise templates.TemplateError(
+                f"{base.name}'s chat template at its pinned revision {pin['revision']} is not "
+                f"what was pinned: the cache has a different file for the same commit")
+        out = {"chat_template": got["file"]}
+        if config.option("generation_config") is None:
+            # Its own, or none: the quant's is what is being set aside.
+            out["generation_config"] = got.get("generation") or "vllm"
+        return out
+
     async def _templates(self, engine: Engine, launcher) -> dict:
         """Read every template the intent's modes enforce, at its pinned revision -- the
         repo's current one, pinned now, the first time -- and hold the text for the
@@ -980,6 +1022,8 @@ class Manager:
                     tuple(adapters.saves_whole(found))))
         else:
             located = [await adapters.locate(l.doc, config.launcher) for l in loras]
+            for l in loras:  # one fetched by its branch now: held where it was fetched
+                pins.held(self.store, l.doc["repo"], l.doc.get("revision") or "main")
         for where in located:
             # Carried whole, a module is not a LoRA: vLLM would not serve it as one.
             if where.whole:

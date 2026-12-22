@@ -77,6 +77,11 @@ def load_shipped(store: Store, path: Path = SHIPPED) -> Loaded:
         if vram is not None and (isinstance(vram, bool) or not isinstance(vram, (int, float))
                                  or vram <= 0):
             raise ValueError(f"{model['model']}: min_vram {vram!r} is not a size in GiB")
+        _check_template_trust(model["model"], body)
+        path = body.get("base_template_path")
+        if path is not None and (not isinstance(path, str) or not path.strip()):
+            raise ValueError(f"{model['model']}: base_template_path {path!r} is not a path in "
+                             f"its repo")
         model_id = store.upsert_shipped(
             "model", "", model["model"], body, model.get("description"),
             model.get("renamed_from", ()))
@@ -88,6 +93,8 @@ def load_shipped(store: Store, path: Path = SHIPPED) -> Loaded:
             if kind == "mode":
                 continue
             for entry in model.get(plural, []):
+                if kind == "quant":
+                    _check_template_trust(f"{model['model']}: quant {entry['name']!r}", entry)
                 eid = store.upsert_shipped(kind, model_id, entry["name"], _body(entry, "name"),
                                            entry.get("description"),
                                            entry.get("renamed_from", ()))
@@ -155,6 +162,14 @@ def _inline(store: Store, model: dict, model_id: str, mode: dict, kind: str, par
     return store.upsert_shipped(kind, model_id, mode["name"],
                                 {**_body(part, "name"), "standalone": False},
                                 part.get("description"), mode.get("renamed_from", ()))
+
+
+def _check_template_trust(where: str, body: dict) -> None:
+    """`trust_quant_template` is a decision to run a quant publisher's template and
+    generation config instead of the base model's: said as a boolean, or not at all."""
+    value = body.get("trust_quant_template")
+    if value is not None and not isinstance(value, bool):
+        raise ValueError(f"{where}: trust_quant_template {value!r} is true or false")
 
 
 def _body(entry: dict, key: str) -> dict:

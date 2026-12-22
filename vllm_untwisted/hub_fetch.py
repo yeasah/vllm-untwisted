@@ -9,11 +9,14 @@ catalogue is for"): the hub is the authority and its cache is the cache. Each op
 answers with where the thing is and the revision it was read at, which is what callers pin.
 
     python -I hub_fetch.py '{"op": "template", "type": "hf_repo", "repo": ..., ...}'
+    python -I hub_fetch.py '{"op": "base_template", "repo": ..., "path": ..., "revision": ...}'
     python -I hub_fetch.py '{"op": "adapter", "repo": ..., "path": ..., "revision": ...}'
     python -I hub_fetch.py '{"op": "size", "repo": ..., "revision": ...}'
     python -I hub_fetch.py '{"op": "snapshot", "repo": ..., "revision": ...}'
     python -I hub_fetch.py '{"op": "shared", "cache": ..., "sweep": [...] | "all" | null}'
     python -I hub_fetch.py '{"op": "bucket_file", "bucket": ..., "path": ...}'
+    python -I hub_fetch.py '{"op": "commits", "repo": ..., "revision": ..., "since": ...}'
+    python -I hub_fetch.py '{"op": "text", "repo": ..., "path": ..., "revision": ...}'
 """
 
 from __future__ import annotations
@@ -81,6 +84,89 @@ def template(entry: dict) -> dict:
         raise SystemExit(f"cannot fetch {path} from {repo}: {exc}") from exc
     return {"text": local.read_text(), "revision": _commit(local, entry.get("revision")),
             "path": path}
+
+
+#: Where a base model's template may be, in the order Hugging Face reads them: its own file,
+#: a processor's `chat_template.json`, or a string in the tokenizer's config -- the oldest
+#: form. A catalogue entry names a path only for a template none of these hold (Qwen4's
+#: Jinja copy is in `tokenizer-compat/`, its own template being Python).
+BASE_TEMPLATE_SOURCES = (DEFAULT_TEMPLATE, "chat_template.json", "tokenizer_config.json")
+
+
+def _download(repo: str, path: str, revision: str | None,
+              offline: bool = False) -> Path | None:
+    """A file from the cache, else the hub -- unless `offline`; None where the repo has no
+    such file. Raises where it cannot be known -- not cached, and the hub not asked or not
+    reachable."""
+    from huggingface_hub import hf_hub_download
+    from huggingface_hub.errors import EntryNotFoundError, LocalEntryNotFoundError
+
+    try:
+        return Path(hf_hub_download(repo, path, revision=revision, local_files_only=True))
+    except LocalEntryNotFoundError:
+        pass
+    except EntryNotFoundError:  # the cache knows the commit has no such file
+        return None
+    if offline:
+        raise SystemExit(f"{path} from {repo} is not in the cache")
+    try:
+        return Path(hf_hub_download(repo, path, revision=revision))
+    except LocalEntryNotFoundError as exc:
+        raise SystemExit(f"cannot fetch {path} from {repo}: not in the cache, and the hub "
+                         f"is not reachable ({exc})") from None
+    except EntryNotFoundError:
+        return None
+    except Exception as exc:  # no such repo, no such revision, gated
+        raise SystemExit(f"cannot fetch {path} from {repo}: {_one_line(exc)}") from None
+
+
+def _embedded(local: Path) -> str | None:
+    """The template a JSON file holds: a string, or the default of several named ones."""
+    found = json.loads(local.read_text()).get("chat_template")
+    if isinstance(found, list):
+        named = {t.get("name"): t.get("template") for t in found if isinstance(t, dict)}
+        found = named.get("default")
+    return found if isinstance(found, str) and found.strip() else None
+
+
+def base_template(entry: dict) -> dict:
+    """A base model's own chat template, which an engine serving any quant of it starts with
+    in place of the quant's (`docs/design/catalogue.md`, "The base model's template, not the
+    quant's"): its text, the revision and path it was read at, a file holding it -- what
+    vLLM is given, since a template given as text is unescaped on the way in -- and the
+    directory of the same revision's `generation_config.json`, if it has one.
+
+    Each source is settled, cache then hub, before the next is tried: a template in the
+    tokenizer's config is the repo's only when it has no file of its own, which a cache
+    holding the one and not the other cannot say."""
+    import hashlib
+
+    from huggingface_hub import constants
+
+    repo, revision, offline = entry["repo"], entry.get("revision"), bool(entry.get("offline"))
+    for path in ([entry["path"]] if entry.get("path") else BASE_TEMPLATE_SOURCES):
+        local = _download(repo, path, revision, offline)
+        if local is None:
+            continue
+        text = local.read_text() if path.endswith(".jinja") else _embedded(local)
+        if text is None:
+            continue
+        revision = _commit(local, revision)
+        if not path.endswith(".jinja"):
+            digest = hashlib.sha256(text.encode()).hexdigest()
+            local = Path(constants.HF_HOME) / "untwisted" / "templates" / f"{digest}.jinja"
+            if not local.is_file():
+                local.parent.mkdir(parents=True, exist_ok=True)
+                part = local.with_name(f"{local.name}.{os.getpid()}.part")
+                part.write_text(text)
+                part.replace(local)
+        generation = _download(repo, "generation_config.json", revision, offline)
+        return {"text": text, "revision": revision, "path": path, "file": str(local),
+                "generation": str(generation.parent) if generation else None}
+    if entry.get("path"):
+        raise SystemExit(f"{repo} has no {entry['path']}")
+    raise SystemExit(f"{repo} has no chat template: none of {', '.join(BASE_TEMPLATE_SOURCES)} "
+                     f"holds one")
 
 
 def adapter(entry: dict) -> dict:
@@ -282,6 +368,13 @@ def snapshot(request: dict) -> dict:
         if extra:
             extra["tqdm_class"].flush(force=True)
     except Exception as exc:
+        from huggingface_hub.errors import RevisionNotFoundError
+        if isinstance(exc, RevisionNotFoundError):
+            # A commit held to that the hub has dropped: its history rewritten under it.
+            raise SystemExit(f"{request['repo']} no longer has {request.get('revision')}, "
+                             f"the commit it is held to -- its history was rewritten, or the "
+                             f"branch deleted: check for updates to review what is there "
+                             f"now") from None
         raise SystemExit(f"cannot download {request['repo']}@{request.get('revision')}: "
                          f"{exc}") from exc
     return {"path": str(local), "revision": _commit(local, request.get("revision"))}
@@ -350,11 +443,13 @@ def files(request: dict) -> dict:
     the cache's snapshot is compared with, file by file (`cache-freshness`)."""
     from huggingface_hub import HfApi
 
+    from huggingface_hub.errors import RevisionNotFoundError
+
     api, repo, revision = HfApi(), request["repo"], request.get("revision") or "main"
     try:
         info = api.model_info(repo, revision=revision)
         tree = api.list_repo_tree(repo, revision=revision, recursive=True)
-        out = {}
+        out, sizes = {}, {}
         for entry in tree:
             if getattr(entry, "type", "file") != "file" and not hasattr(entry, "blob_id"):
                 continue
@@ -363,9 +458,73 @@ def files(request: dict) -> dict:
                     if lfs is not None else None) or getattr(entry, "blob_id", None)
             if etag:
                 out[entry.path] = etag
+                sizes[entry.path] = getattr(entry, "size", None)
+    except RevisionNotFoundError:
+        # Asked of a commit held to: the hub has dropped it (`pins.py`).
+        return {"commit": None, "files": {}, "sizes": {}, "gone": True}
     except Exception as exc:
         raise SystemExit(f"cannot read {repo}@{revision}: {_one_line(exc)}") from exc
-    return {"commit": info.sha, "files": out}
+    return {"commit": info.sha, "files": out, "sizes": sizes}
+
+
+#: How far back a branch's history is read for the commits since one held to.
+COMMITS_LIMIT = 100
+
+
+def commits(request: dict) -> dict:
+    """A branch's commits, newest first, back to `since` -- what an update would take, to be
+    read before it is approved: each one's id, title, message, authors and date. `found`
+    says whether `since` was reached: not, where history was rewritten under it, or it is
+    further back than is read."""
+    from huggingface_hub import HfApi
+
+    repo, since = request["repo"], request.get("since")
+    try:
+        listed = HfApi().list_repo_commits(repo, revision=request.get("revision") or "main")
+    except Exception as exc:
+        raise SystemExit(f"cannot list {repo}'s commits: {_one_line(exc)}") from exc
+    out, found = [], False
+    for c in listed[:COMMITS_LIMIT]:
+        if since and c.commit_id == since:
+            found = True
+            break
+        out.append({"id": c.commit_id, "title": c.title, "message": c.message,
+                    "authors": list(c.authors or []),
+                    "date": c.created_at.isoformat() if c.created_at else None})
+    return {"commits": out, "found": found}
+
+
+#: The largest file shown as text in a review.
+TEXT_LIMIT = 512 * 1024
+
+
+def text(request: dict) -> dict:
+    """A small file's text at a commit, to be read beside another: what changed in a
+    config or a template is the point of reviewing it. Not for weights, nor anything over
+    `TEXT_LIMIT`; None where it is not text, or not there."""
+    from huggingface_hub import HfApi, hf_hub_download
+    from huggingface_hub.errors import EntryNotFoundError
+
+    repo, path, revision = request["repo"], request["path"], request["revision"]
+    try:
+        [info] = HfApi().get_paths_info(repo, [path], revision=revision) or [None]
+    except ValueError:
+        info = None
+    except Exception as exc:
+        raise SystemExit(f"cannot read {path} from {repo}@{revision}: {_one_line(exc)}") from exc
+    if info is None:
+        return {"text": None, "why": "not in that commit"}
+    if (getattr(info, "size", 0) or 0) > TEXT_LIMIT:
+        return {"text": None, "why": f"{info.size} bytes: too large to show"}
+    try:
+        local = Path(hf_hub_download(repo, path, revision=revision))
+        return {"text": local.read_text()}
+    except EntryNotFoundError:
+        return {"text": None, "why": "not in that commit"}
+    except UnicodeDecodeError:
+        return {"text": None, "why": "not text"}
+    except Exception as exc:
+        raise SystemExit(f"cannot read {path} from {repo}@{revision}: {_one_line(exc)}") from exc
 
 
 def bucket_hash(request: dict) -> dict:
@@ -426,6 +585,8 @@ def main(argv: list[str]) -> None:
     op = request.pop("op")
     if op == "template":
         out = template(request)
+    elif op == "base_template":
+        out = base_template(request)
     elif op == "adapter":
         out = adapter(request)
     elif op == "adapter_config":
@@ -450,6 +611,10 @@ def main(argv: list[str]) -> None:
         out = files(request)
     elif op == "bucket_hash":
         out = bucket_hash(request)
+    elif op == "commits":
+        out = commits(request)
+    elif op == "text":
+        out = text(request)
     else:
         raise SystemExit(f"no operation {op!r}")
     json.dump(out, sys.stdout)

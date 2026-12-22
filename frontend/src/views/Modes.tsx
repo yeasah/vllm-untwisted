@@ -10,9 +10,15 @@
 // popularity and category (docs/design/catalogue.md, "LoRAs come from an index of the hub").
 // One chosen there is named `hub:<org>/<repo>` until the intent is saved or surveyed, which
 // makes it a mode; one some intent already chose is that mode.
+//
+// Every adapter and template here is someone else's work, and says so where it is chosen: an
+// adapter can change what the model does in any way at all, and a template is a program run
+// on every request. An adapter's own template is never run for choosing the adapter; it is
+// a choice of its own, made beside a comparison with the base model's.
 import { useMemo, useState } from "react";
-import { HUB, type CatalogueEntry, type HubLora, type HubLoras, type Loras } from "../api/client";
+import { api, HUB, type CatalogueEntry, type HubLora, type HubLoras, type Loras } from "../api/client";
 import { ModelCard } from "../components/ModelCard";
+import { TemplateDiff } from "../components/TemplateDiff";
 
 export function loraBytes(loras: Loras, rank: number, batch: number, family = "",
                           embed = false): number | null {
@@ -43,7 +49,64 @@ const date = (d: number | null) => (d == null ? "?" : new Date(d * 864e5).toISOS
 /** What a browsed LoRA is chosen as: the mode it already is, or the reference that makes it. */
 export const hubRef = (l: HubLora) => l.mode ?? HUB + l.repo;
 
-export function Modes({ modes, entries, loras, hub, chosen, onChange, family, moe, batch }: {
+/** What choosing a LoRA trusts its publisher with. */
+function LoraCaution({ hub }: { hub?: boolean }) {
+  return (
+    <div className="caution">
+      <p>
+        <b>A LoRA can change what the model does in any way at all</b> -- what it says, what it
+        refuses, what it does with tools -- and nothing about it can be read to find out. A
+        change can be subtle, or wait for a particular prompt. Using one trusts its publisher
+        about as far as the base model's.
+      </p>
+      {hub && <p>Adapters here are listed as a scan of the hub found them: nobody has reviewed them.</p>}
+    </div>
+  );
+}
+
+/** What running a template trusts its author with. */
+function TemplateCaution({ who }: { who: string }) {
+  return (
+    <div className="caution">
+      <p>
+        <b>A chat template is a program</b>, from {who}, run on every request: it decides exactly
+        what the model is shown. It can add instructions nobody sees, drop or rewrite what is
+        sent, and change how tools are called. Running it trusts {who} with that.
+      </p>
+    </div>
+  );
+}
+
+/** Whether a browsed LoRA's mode runs the template its adapter brings: off unless chosen,
+ * with what it changes from the base model's beside the choice. */
+function HubTemplate({ l, model, onChange }: { l: HubLora; model: string; onChange: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const set = (on: boolean) => {
+    setBusy(true);
+    setError(null);
+    api.hubTemplate(model, l.repo, on).then(onChange).catch((e) => setError(String(e?.message ?? e)))
+      .finally(() => setBusy(false));
+  };
+  return (
+    <>
+      <p className="quiet">
+        It brings a chat template of its own, which may be what it was trained with.
+        {l.template_applied ? " Its mode runs it." : " Its mode does not run it unless that is chosen here; without it, the base model's is used."}
+      </p>
+      <TemplateCaution who={`the adapter's publisher (${l.repo.split("/")[0]})`} />
+      <label className="check">
+        <input type="checkbox" checked={l.template_applied} disabled={busy}
+               onChange={(e) => set(e.target.checked)} />
+        Run this adapter's chat template
+      </label>
+      {error && <p className="error">{error}</p>}
+      <TemplateDiff key={l.repo} model={model} of={{ repo: l.repo }} />
+    </>
+  );
+}
+
+export function Modes({ modes, entries, loras, hub, chosen, onChange, family, moe, batch, model, onHubChange }: {
   modes: CatalogueEntry[];
   /** The model's catalogue entries a mode names, by kind. */
   entries: { lora?: CatalogueEntry[]; chat_template?: CatalogueEntry[]; sampling?: CatalogueEntry[] };
@@ -58,6 +121,10 @@ export function Modes({ modes, entries, loras, hub, chosen, onChange, family, mo
   moe: boolean;
   /** Adapters one batch may mix. */
   batch: number;
+  /** The base model, by name: what a template is compared with, and a hub mode made under. */
+  model: string;
+  /** The hub's list has changed here (a template run or let go), and is to be read again. */
+  onHubChange: () => void;
 }) {
   const [focus, setFocus] = useState<string | null>(null);
   const browsed = hub?.loras ?? [];
@@ -165,8 +232,10 @@ export function Modes({ modes, entries, loras, hub, chosen, onChange, family, mo
                                          toggle={toggleHub} why={hubWhy} />}
         </div>
         <div className="modeldetail sticky">
-          {focusHub ? <HubDetail l={focusHub} why={hubWhy(focusHub)} />
-            : shown && <ModeDetail mode={shown} find={find} lora={lora(shown)} refused={refused(shown)} />}
+          {focusHub ? <HubDetail l={focusHub} why={hubWhy(focusHub)} model={model} onHubChange={onHubChange} />
+            : shown && <ModeDetail mode={shown} find={find} lora={lora(shown)} refused={refused(shown)} model={model}
+                                   hub={shown.origin === "hub" ? browsed.find((l) => l.mode === shown.id) : undefined}
+                                   onHubChange={onHubChange} />}
         </div>
       </div>
       {top != null && (
@@ -182,11 +251,15 @@ export function Modes({ modes, entries, loras, hub, chosen, onChange, family, mo
   );
 }
 
-function ModeDetail({ mode, find, lora, refused }: {
+function ModeDetail({ mode, find, lora, refused, model, hub, onHubChange }: {
   mode: CatalogueEntry;
   find: (kind: "lora" | "chat_template" | "sampling", id: unknown) => CatalogueEntry | undefined;
   lora?: Loras["loras"][number];
   refused: string | null;
+  model: string;
+  /** For a mode made from the hub index, the LoRA it was made from. */
+  hub?: HubLora;
+  onHubChange: () => void;
 }) {
   const adapter = mode.lora ? find("lora", mode.lora) : undefined;
   const template = mode.chat_template ? find("chat_template", mode.chat_template) : undefined;
@@ -219,17 +292,23 @@ function ModeDetail({ mode, find, lora, refused }: {
             {template && adapter.standalone === false ? " Trained with the template below, and only right with it." : ""}
           </p>
           {adapter.description && <p>{adapter.description}</p>}
+          <LoraCaution hub={mode.origin === "hub"} />
+          {hub?.template === "own" && <HubTemplate l={hub} model={model} onChange={onHubChange} />}
           {typeof adapter.repo === "string" && <ModelCard repo={adapter.repo} />}
         </>
       )}
-      {template && (
+      {template && !(hub?.template === "own") && (
         <>
           <p className="quiet">
             A chat template{mode.implicit ? "" : ` (${template.name})`}
             {template.type === "vllm" ? `, from vLLM's own (${String(template.path)})` : ""}: how
-            the conversation is laid out for the model.
+            the conversation is laid out for the model, in place of the base model's own.
           </p>
           {template.description && <p>{template.description}</p>}
+          {template.type === "hf_repo" && typeof template.repo === "string" && (
+            <TemplateCaution who={`its publisher (${template.repo.split("/")[0]})`} />
+          )}
+          <TemplateDiff key={String(mode.chat_template)} model={model} of={{ entry: String(mode.chat_template) }} />
           {template.type === "hf_repo" && typeof template.repo === "string" && !adapter && <ModelCard repo={template.repo} />}
         </>
       )}
@@ -282,6 +361,10 @@ function Browse({ hub, focus, setFocus, isChosen, toggle, why }: {
         Every adapter published for this model, as a scan of the hub found them -- {hub.loras.length} of
         them, unreviewed. Choosing one makes it a mode when the intent is kept.
         {hub.stale ? ` The hub could not be asked just now (${hub.stale}), so this is the list as last read.` : ""}
+      </p>
+      <p className="warn">
+        Anyone can publish an adapter, and one can change what the model does in any way: choosing
+        one trusts whoever published it. Popularity is not review.
       </p>
       <div className="row browsecontrols">
         <label>Order by
@@ -340,7 +423,9 @@ function HubItem({ l, on, checked, why, repo, onFocus, onCheck }: {
       <span className="badges">
         {l.category && <i>{l.category}</i>}
         {l.rank != null && <i>LoRA r{l.rank}</i>}
-        {l.template === "own" && <i>chat template</i>}
+        {l.template === "own" && <i title={l.template_applied ? "its mode runs the template it brings"
+                                              : "it brings a template, which its mode does not run unless chosen"}>
+          {l.template_applied ? "own chat template, run" : "own chat template"}</i>}
         <i>{l.likes ?? 0} likes</i>
         <i title="downloads in the last 30 days">{l.downloads ?? 0} dl</i>
         <i title="last updated">{date(l.modified)}</i>
@@ -350,7 +435,9 @@ function HubItem({ l, on, checked, why, repo, onFocus, onCheck }: {
   );
 }
 
-function HubDetail({ l, why }: { l: HubLora; why: string | null }) {
+function HubDetail({ l, why, model, onHubChange }: {
+  l: HubLora; why: string | null; model: string; onHubChange: () => void;
+}) {
   const dir = l.path?.includes("/") ? l.path.slice(0, l.path.lastIndexOf("/")) : null;
   return (
     <>
@@ -362,11 +449,11 @@ function HubDetail({ l, why }: { l: HubLora; why: string | null }) {
       {why && <p className="warn">Not with these quants: {why}.</p>}
       <p className="quiet">
         A LoRA adapter{l.rank != null ? ` of rank ${l.rank}` : ""}{dir ? `, the one at ${dir}/ in its repo` : ""}.
-        {l.template === "own" ? " It brings a chat template of its own, which the mode applies with it."
-          : l.template === "base" ? " The chat template it ships is a copy of the base model's, so it is left out."
-          : ""}
+        {l.template === "base" ? " The chat template it ships is a copy of the base model's, so it is left out." : ""}
         {l.routed_experts ? " Its config names routed experts among what it adapts." : ""}
       </p>
+      <LoraCaution hub />
+      {l.template === "own" && <HubTemplate l={l} model={model} onChange={onHubChange} />}
       <ModelCard repo={l.repo} />
     </>
   );

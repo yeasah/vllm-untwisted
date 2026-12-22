@@ -59,14 +59,61 @@ export class ApiError extends Error {
   }
 }
 
+/** A file an update changes, among those its component reads. */
+export interface UpdateFile {
+  path: string;
+  change: "added" | "removed" | "modified";
+  old_size: number | null;
+  new_size: number | null;
+}
+
+/** One component in use against the hub (`uses.py`): the commit it is held to, the hub's,
+ * and which files it reads changed between them. */
+export interface UpdateRow {
+  key: string;
+  kind: "weights" | "tables" | "draft" | "tokenizer" | "base_template" | "template" | "lora";
+  repo: string;
+  /** The branch it follows. */
+  ref: string;
+  held: string | null;
+  hub: string | null;
+  used_by: string[];
+  /** Whether taking it wants the fits on it refitted. */
+  weights: boolean;
+  /** What approving moves; "fixed" where the catalogue names the commit. */
+  target: "ref" | "template" | "hub_lora" | "fixed";
+  /** What of the repo is read: paths, or patterns. A template's own file first. */
+  reads: string[];
+  changed: UpdateFile[];
+  /** The hub has dropped the held commit: history rewritten under it. */
+  gone: boolean;
+  error: string | null;
+  approved: { commit?: string; at: number; downloading?: string | null } | null;
+}
+
+export interface UpdateBucket {
+  name: string; source: string; changed: boolean; error: string | null;
+  approved: { at: number } | null;
+}
+
 /** What the last check for updates found of what is in use (`cache-freshness`). */
 export interface Updates {
-  state: "never" | "checking" | "done" | "applied";
+  state: "never" | "checking" | "done";
   of?: number;
   checked_at?: number;
-  revisions: { repo: string; revision: string; used_by: string[]; cached: string | null;
-               hub: string | null; changed: string[]; error: string | null }[];
-  buckets: { name: string; source: string; changed: boolean; error: string | null }[];
+  components: UpdateRow[];
+  buckets: UpdateBucket[];
+}
+
+export interface UpdateCommit {
+  id: string; title: string; message: string; authors: string[]; date: string | null;
+}
+
+export interface UpdateReview extends UpdateRow {
+  /** Newest first, back to the held commit. */
+  commits: UpdateCommit[];
+  /** Whether the held commit was found in the branch's history. */
+  found: boolean;
 }
 
 /** What fits learned of a base model and believe now, each where it was learned. */
@@ -248,6 +295,8 @@ export interface HubLora {
   rank: number | null;
   /** Whether it brings a template of its own, or only a copy of the base model's. */
   template: "own" | "base" | null;
+  /** Whether its mode runs that template: only ever by choice, never for choosing it. */
+  template_applied: boolean;
   routed_experts: boolean;
   embed: boolean;
   /** The catalogue mode it is, once chosen by any intent. */
@@ -262,6 +311,22 @@ export interface HubLoras {
   /** Why the copy in hand may be out of date. */
   stale?: string | null;
   loras: HubLora[];
+}
+
+/** One side of a template comparison: its text, or why it could not be read. */
+export interface TemplateSide {
+  text: string | null;
+  why?: string;
+  repo: string | null;
+  revision?: string | null;
+  path?: string | null;
+  /** Whether this is the revision engines are held to, or only the repo's current one. */
+  pinned: boolean;
+}
+
+export interface TemplateCompare {
+  base: TemplateSide;
+  other: TemplateSide;
 }
 
 /** What a mode reference names when it is a LoRA from the hub index, not yet a mode. */
@@ -502,6 +567,10 @@ export const api = {
     call<{ repo: string; text: string; meta?: CardMeta }>("GET", `/api/readme?repo=${encodeURIComponent(repo)}`),
   loras: (model: string) => call<Loras>("GET", `/api/loras?model=${encodeURIComponent(model)}`),
   hubLoras: (model: string) => call<HubLoras>("GET", `/api/hub-loras?model=${encodeURIComponent(model)}`),
+  hubTemplate: (model: string, repo: string, on: boolean) =>
+    call<{ mode: string; template_applied: boolean }>("PUT", "/api/hub-loras/template", { model, repo, on }),
+  compareTemplates: (model: string, of: { repo: string } | { entry: string }) =>
+    call<TemplateCompare>("GET", `/api/chat-templates/compare?${new URLSearchParams({ model, ...of })}`),
   quants: (model: string) => call<Ladder[]>("GET", `/api/quants?model=${encodeURIComponent(model)}`),
   selectQuants: (body: { model: string; quant?: string | null; select: Select }) =>
     call<Selected>("POST", "/api/quants/select", body),
@@ -557,7 +626,11 @@ export const api = {
     call<Learned>("DELETE", `/api/learned?${new URLSearchParams({ model, ...what })}`),
   updates: () => call<Updates>("GET", "/api/updates"),
   checkUpdates: () => call<Updates>("POST", "/api/updates/check"),
-  applyUpdates: () => call<{ downloading: string[]; buckets: string[] }>("POST", "/api/updates/apply"),
+  reviewUpdate: (key: string) => call<UpdateReview>("GET", `/api/updates/review?${new URLSearchParams({ key })}`),
+  updateText: (key: string, path: string, side: "old" | "new") =>
+    call<{ text: string | null; why?: string }>("GET", `/api/updates/text?${new URLSearchParams({ key, path, side })}`),
+  approveUpdate: (key: string, commit = "") =>
+    call<{ key: string; commit?: string; downloading?: string }>("POST", "/api/updates/approve", { key, commit }),
   clearIncomplete: (kind: string, repo: string) =>
     call<{ freed: number }>("POST", "/api/storage/incomplete", { kind, repo }),
   hfToken: () => call<{ set: boolean; from: "settings" | "environment" | null; hint: string | null }>("GET", "/api/settings/hf-token"),

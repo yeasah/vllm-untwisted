@@ -40,6 +40,15 @@
 #                        it is usable on, in common card sizes (4, 8, 12, 16, 24, 32 ...),
 #                        not arithmetic on its smallest quant; omitted for one that fits
 #                        wherever the appliance runs
+#   base_template_path   on a model: where in its repo its chat template is, given only when
+#                        Hugging Face's places for one -- chat_template.jinja, chat_template.json,
+#                        tokenizer_config.json -- do not hold it. Every engine starts with the
+#                        base model's template and generation config, not the quant's
+#                        (docs/design/catalogue.md, "The base model's template, not the quant's")
+#   trust_quant_template on a model or a quant: true to run the quant's own template and
+#                        generation config instead -- trusting its publisher with what every
+#                        request is turned into. Where the base model's cannot be had, or a
+#                        quant needs its own; never by default
 #   description          optional free text on any named entry
 #   renamed_from         a list of an entry's earlier names, so a store loaded under one of
 #                        them keeps the entry's id instead of losing it. Removing an entry
@@ -101,6 +110,8 @@ models:
 # recipe: disable-flashinfer-autotune, attention-config.indexer_kv_dtype fp8
 - model: 'Qwen/Qwen4-35B-A3B'
   min_vram: 8
+  # Its own template is Python (encoding_qwen4.py, remote code); the Jinja one is kept apart.
+  base_template_path: 'tokenizer-compat/chat_template.jinja'
   use: 'agentic'
   tool_parser: qwen4
   reasoning_parser: qwen4
@@ -113,6 +124,11 @@ models:
     num_speculative_tokens: 7
     draft_sample_method: 'probabilistic'
     #draft_temperature_scale: 0.6
+  chat_templates:
+  - name: 'Qwen-Fixed-Chat-Templates'
+    type: 'hf_repo'
+    repo: 'froggeric/Qwen-Fixed-Chat-Templates'
+    path: 'qwen4/chat_template.jinja'
   modes:
   - name: 'Thinking'
     description: 'Thinking Mode'
@@ -179,6 +195,7 @@ models:
   - name: 'Qwen-Fixed-Chat-Templates'
     type: 'hf_repo'
     repo: 'froggeric/Qwen-Fixed-Chat-Templates'
+    path: 'qwen3/chat_template.jinja'
     description: 'Fixed jinja chat templates for Qwen 3.5, 3.6 & 3.8 (v22.5)'
   sampling_configs:
   - name: 'Non-thinking'
@@ -240,6 +257,7 @@ models:
   - name: 'Qwen-Fixed-Chat-Templates'
     type: 'hf_repo'
     repo: 'froggeric/Qwen-Fixed-Chat-Templates'
+    path: 'qwen3/chat_template.jinja'
     description: 'Fixed jinja chat templates for Qwen 3.5, 3.6 & 3.8 (v22.5)'
   sampling_configs:
   - name: 'Non-thinking'
@@ -416,6 +434,7 @@ models:
   - name: 'Qwen-Fixed-Chat-Templates'
     type: 'hf_repo'
     repo: 'froggeric/Qwen-Fixed-Chat-Templates'
+    path: 'qwen3/chat_template.jinja'
     description: 'Fixed jinja chat templates for Qwen 3.5, 3.6 & 3.8 (v22.5)'
   sampling_configs:
   - name: 'Thinking'
@@ -474,6 +493,7 @@ models:
   - name: 'Qwen-Fixed-Chat-Templates'
     type: 'hf_repo'
     repo: 'froggeric/Qwen-Fixed-Chat-Templates'
+    path: 'qwen3/chat_template.jinja'
     description: 'Fixed jinja chat templates for Qwen 3.5, 3.6 & 3.8 (v22.5)'
   sampling_configs:
   - name: 'General'
@@ -532,6 +552,7 @@ models:
   - name: 'Qwen-Fixed-Chat-Templates'
     type: 'hf_repo'
     repo: 'froggeric/Qwen-Fixed-Chat-Templates'
+    path: 'qwen3/chat_template.jinja'
     description: 'Fixed jinja chat templates for Qwen 3.5, 3.6 & 3.8 (v22.5)'
   sampling_configs:
   - name: 'General'
@@ -566,6 +587,7 @@ models:
   - name: 'Qwen-Fixed-Chat-Templates'
     type: 'hf_repo'
     repo: 'froggeric/Qwen-Fixed-Chat-Templates'
+    path: 'qwen3/chat_template.jinja'
     description: 'Fixed jinja chat templates for Qwen 3.5, 3.6 & 3.8 (v22.5)'
   sampling_configs:
   - name: 'Thinking'
@@ -624,6 +646,7 @@ models:
   - name: 'Qwen-Fixed-Chat-Templates'
     type: 'hf_repo'
     repo: 'froggeric/Qwen-Fixed-Chat-Templates'
+    path: 'qwen3/chat_template.jinja'
     description: 'Fixed jinja chat templates for Qwen 3.5, 3.6 & 3.8 (v22.5)'
   # harness-hub's adapters each ship the template they were trained with, and are only
   # correct with it: neither stands alone.

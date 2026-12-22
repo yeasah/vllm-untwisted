@@ -3,9 +3,10 @@
 // names or runs it -- removable one at a time; and the downloads under way. Snapshots of a
 // few small files -- a checkpoint's facts, a card, an adapter's config -- are not listed.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, type Updates } from "../api/client";
+import { api } from "../api/client";
 import { useEvents } from "../api/events";
 import { Act } from "../components/Act";
+import { UpdatesCheck } from "./Updates";
 
 interface Rev {
   commit: string; commits: string[]; names: string[]; files: number; bytes: number;
@@ -160,55 +161,6 @@ export function Storage() {
           </section>
         );
       })}
-    </div>
-  );
-}
-
-/** What is in use -- each revision a configuration that runs reads, the LoRA index, the eval
- * sets -- checked against the hub on asking, and what has changed taken on asking: a revision
- * downloaded again and the fits on it marked for refit. Nothing is fetched by the check. */
-function UpdatesCheck() {
-  const [found, setFound] = useState<Updates | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => { api.updates().then(setFound).catch(() => {}); }, []);
-  useEvents("updates.changed", ({ data }) => setFound(data as unknown as Updates));
-  if (!found) return null;
-  const moved = found.revisions.filter((r) => r.changed.length);
-  const failed = found.revisions.filter((r) => r.error);
-  const buckets = found.buckets.filter((b) => b.changed);
-  const checking = found.state === "checking";
-  return (
-    <div className="updates">
-      <p className="quiet">
-        {found.state === "never" ? "What is in use has not been checked against the hub."
-          : checking ? `Checking what is in use against the hub: ${found.revisions.length} of ${found.of ?? "?"}…`
-          : found.state === "applied" ? "The updates found were taken: downloads below, and the fits on them want a refit."
-          : moved.length || buckets.length
-            ? `${moved.length} revision${moved.length === 1 ? "" : "s"} in use changed upstream`
-              + (buckets.length ? `, and the ${buckets.map((b) => b.name).join(" and ")}` : "") + "."
-            : `Everything in use is as the hub has it${found.checked_at ? `, as of ${ago(found.checked_at)}` : ""}.`}{" "}
-        <Act className="add" disabled={checking}
-             run={() => api.checkUpdates().then(setFound).catch((e) => setError(e.message))}>check for updates</Act>
-        {found.state === "done" && (moved.length > 0 || buckets.length > 0) && (
-          <> <Act className="add" title="download what changed again, and mark the fits on it for refit"
-                  run={() => api.applyUpdates().catch((e) => setError(e.message))}>update them</Act></>
-        )}
-      </p>
-      {found.state !== "never" && moved.map((r) => (
-        <p key={`${r.repo}@${r.revision}`} className="note" title={r.changed.join("\n")}>
-          <span className="mono">{r.repo}@{r.revision}</span>: {r.changed.length} file{r.changed.length === 1 ? "" : "s"} changed
-          -- used by {r.used_by.join(", ")}
-        </p>
-      ))}
-      {failed.map((r) => (
-        <p key={`e-${r.repo}@${r.revision}`} className="warn">
-          <span className="mono">{r.repo}@{r.revision}</span> could not be checked: {r.error}
-        </p>
-      ))}
-      {found.buckets.filter((b) => b.error).map((b) => (
-        <p key={b.name} className="warn">The {b.name} could not be checked: {b.error}</p>
-      ))}
-      {error && <p className="error">{error}</p>}
     </div>
   );
 }

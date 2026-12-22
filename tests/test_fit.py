@@ -150,12 +150,16 @@ async def box(tmp_path, monkeypatch):
 
 
 def downloaded(cache: Path, repo: str, revision: str) -> Path:
+    """A revision in the cache: its snapshot named `c-<branch>`, the branch's commit -- and
+    asked for by that commit, as a download of a branch held to it is, only the snapshot."""
     root = cache / f"models--{repo.replace('/', '--')}"
-    snap = root / "snapshots" / f"c-{revision}"
+    commit = revision if revision.startswith("c-") else f"c-{revision}"
+    snap = root / "snapshots" / commit
     snap.mkdir(parents=True, exist_ok=True)
     (snap / "model.safetensors").write_bytes(b"")
     (root / "refs").mkdir(exist_ok=True)
-    (root / "refs" / revision).write_text(f"c-{revision}")
+    if commit != revision:
+        (root / "refs" / revision).write_text(commit)
     return snap
 
 
@@ -1097,11 +1101,41 @@ async def test_an_intent_naming_a_hub_lora_makes_its_mode_once(indexed):
     lora = store.get_entry(made.doc["lora"])
     assert (made.origin, lora.doc["repo"], lora.doc["revision"]) == \
         ("hub", "org/M-Terse-LoRA", "feed01")
-    assert store.get_entry(made.doc["chat_template"]).doc["path"] == "chat_template.jinja"
+    # Its adapter's template is not run for naming the adapter: that is a choice of its own.
+    assert "chat_template" not in made.doc
     r = await c.post("/api/intents", json={**body, "name": "Terse 2", "handle": "terse2"})
     assert r.json()["modes"][0]["id"] == mode["id"]
     listed = (await c.get("/api/hub-loras", params={"model": "Org/M"})).json()["loras"]
-    assert next(l for l in listed if l["repo"] == "org/M-Terse-LoRA")["mode"] == mode["id"]
+    terse = next(l for l in listed if l["repo"] == "org/M-Terse-LoRA")
+    assert (terse["mode"], terse["template"], terse["template_applied"]) == \
+        (mode["id"], "own", False)
+
+
+async def test_a_hub_loras_template_is_run_by_choice_and_shown_beside_the_base_models(
+        indexed, monkeypatch):
+    c, store, app = indexed
+    from vllm_untwisted import templates
+
+    async def fetch(entry, launcher, revision=None):
+        return {"text": "{{ 'the adapter template' }}", "revision": entry.get("revision"),
+                "path": entry.get("path")}
+    monkeypatch.setattr(templates, "fetch", fetch)
+    compared = (await c.get("/api/chat-templates/compare",
+                            params={"model": "Org/M", "repo": "org/M-Terse-LoRA"})).json()
+    assert compared["base"]["text"] == "{{ 'the base model template' }}"
+    assert compared["other"] == {"text": "{{ 'the adapter template' }}", "revision": "feed01",
+                                 "path": "chat_template.jinja", "repo": "org/M-Terse-LoRA",
+                                 "pinned": False}
+    r = await c.put("/api/hub-loras/template",
+                    json={"model": "Org/M", "repo": "org/M-Terse-LoRA", "on": True})
+    assert r.status_code == 200, r.text
+    made = store.get_entry(r.json()["mode"])
+    assert store.get_entry(made.doc["chat_template"]).doc["path"] == "chat_template.jinja"
+    listed = (await c.get("/api/hub-loras", params={"model": "Org/M"})).json()["loras"]
+    assert next(l for l in listed if l["repo"] == "org/M-Terse-LoRA")["template_applied"]
+    await c.put("/api/hub-loras/template",
+                json={"model": "Org/M", "repo": "org/M-Terse-LoRA", "on": False})
+    assert "chat_template" not in store.get_entry(made.id).doc
 
 
 async def test_a_hub_lora_that_cannot_be_served_is_refused_when_named(indexed):
@@ -2866,57 +2900,150 @@ async def test_a_quant_the_plan_passes_over_is_said_with_why(choosing, monkeypat
 
 
 async def test_what_is_in_use_is_checked_against_the_hub_and_taken_on_asking(box, monkeypatch, tmp_path):
-    """No way at all to update a model (the user, 2026-12-20): what is in use -- each revision
-    a kept configuration reads -- is checked file by file against the hub, a README's change
-    no change; and on asking, what moved is downloaded again and the fits on it want a
-    refit. The LoRA index and eval sets are checked too, and read afresh."""
-    import os
+    """No way at all to update a model (the user, 2026-12-20), and then no way to take one
+    update without the rest (2026-12-22): what is in use is checked component by component
+    against the commit each is held to, only files read counting -- a README's change, or
+    the quant's own template, no change. Each update is reviewed -- its commits, its changed
+    files' text -- and approved on its own, at the commit that was reviewed: downloaded,
+    held there once here, the fits on it wanting a refit."""
     from vllm_untwisted import templates
     c, store, app = box
     await run_fit(c, app, slot="card0")
     config = store.get("Coder @ card0").config
     repo, revision = config.option("model"), str(config.option("revision") or "main")
-    root = tmp_path / "hub" / f"models--{repo.replace('/', '--')}"
-    snap = root / "snapshots" / "c1"
-    snap.mkdir(parents=True, exist_ok=True)
-    (root / "blobs").mkdir(exist_ok=True)
-    for name, blob in (("model.safetensors", "aaa"), ("config.json", "bbb"), ("README.md", "ccc")):
-        (root / "blobs" / blob).write_text(name)
-        if (snap / name).exists():
-            (snap / name).unlink()
-        os.symlink(f"../../blobs/{blob}", snap / name)
-    (root / "refs").mkdir(exist_ok=True)
-    (root / "refs" / revision).write_text("c1")
+    held = store.ref_pin(repo, revision)
+    assert held                                     # held where the fit found it
+    later = "c2" + "0" * 38
+    old = {"model.safetensors": "aaa", "config.json": "bbb", "README.md": "ccc",
+           "chat_template.jinja": "t1"}
+    new = {"model.safetensors": "ddd", "config.json": "bbb", "README.md": "zzz",
+           "model-2.safetensors": "eee", "chat_template.jinja": "t2"}
     asked = []
 
     async def hub(request, launcher, timeout=0):
         asked.append(request)
-        if request["op"] == "files" and request["repo"] == repo:
-            return {"commit": "c2", "files": {"model.safetensors": "ddd", "config.json": "bbb",
-                                              "README.md": "zzz", "model-2.safetensors": "eee"}}
-        if request["op"] == "files":
-            return {"commit": "e1", "files": {}}
-        if request["op"] == "bucket_hash":
+        op = request["op"]
+        if op == "files" and request["repo"] == repo:
+            return ({"commit": held, "files": old, "sizes": {"model.safetensors": 10}}
+                    if request["revision"] == held else
+                    {"commit": later, "files": new, "sizes": {"model.safetensors": 12}})
+        if op == "files":
+            return {"commit": request.get("revision") or "e1", "files": {}}
+        if op == "commits":
+            return {"commits": [{"id": later, "title": "requantize", "message": "", "authors": ["q"],
+                                 "date": None}], "found": True}
+        if op == "text":
+            return {"text": f"{request['path']} at {request['revision']}"}
+        if op == "bucket_hash":
             return {"hub": "h2", "here": "h1"}
-        if request["op"] == "size":
-            return {"bytes": 1, "commit": "c2"}
-        return {"path": str(snap), "revision": "c2"}
+        if op == "size":
+            return {"bytes": 1, "commit": later}
+        if op == "snapshot":
+            downloaded(tmp_path / "hub", repo, request["revision"])
+            return {"path": "", "revision": request["revision"]}
+        raise AssertionError(op)
     monkeypatch.setattr(templates, "run", hub)
     await c.post("/api/updates/check")
     await app.state.updates_task
     found = (await c.get("/api/updates")).json()
-    [row] = [r for r in found["revisions"] if (r["repo"], r["revision"]) == (repo, revision)]
-    assert row["changed"] == ["model-2.safetensors", "model.safetensors"]   # not the README
+    key = f"weights:{repo}@{revision}"
+    [row] = [r for r in found["components"] if r["key"] == key]
+    # Not the README, nor the quant's template, which the base model's replaces.
+    assert [(f["path"], f["change"]) for f in row["changed"]] == \
+        [("model-2.safetensors", "added"), ("model.safetensors", "modified")]
+    assert (row["held"], row["hub"]) == (held, later)
     assert "Coder @ card0" in row["used_by"]
     assert any(b["changed"] for b in found["buckets"])
     assert not [r for r in asked if r["op"] == "snapshot"]                 # the check fetches nothing
-    got = (await c.post("/api/updates/apply")).json()
-    assert got["downloading"] == [f"{repo}@{revision}"]
+    assert (await c.post("/api/updates/apply")).status_code in (404, 405)  # never all at once
+
+    review = (await c.get("/api/updates/review", params={"key": key})).json()
+    assert [x["title"] for x in review["commits"]] == ["requantize"] and review["found"]
+    text = (await c.get("/api/updates/text", params={"key": key, "path": "model.safetensors",
+                                                     "side": "new"})).json()
+    assert text["text"] == f"model.safetensors at {later}"
+    # Only what the update changes: not a way to read the hub at large.
+    r = await c.get("/api/updates/text", params={"key": key, "path": "config.json", "side": "old"})
+    assert r.status_code == 404
+
+    r = await c.post("/api/updates/approve", json={"key": key, "commit": "f" * 40})
+    assert r.status_code == 409                                            # not what was reviewed
+    assert store.ref_pin(repo, revision) == held
+    got = (await c.post("/api/updates/approve", json={"key": key, "commit": later})).json()
+    assert got["downloading"] == f"{repo}@{revision}"
     await app.state.downloads[f"{repo}@{revision}"]["task"]
+    assert store.ref_pin(repo, revision) == later
+    assert [r for r in asked if r["op"] == "snapshot"][0]["revision"] == later
     needed = (await c.get("/api/fits/needed")).json()
     assert any("card0" in n["slots"] and n["why"] == "stale" for n in needed)
     [fitted] = [f for f in (await c.get("/api/intents/Coder/fits")).json() if f["slot"] == "card0"]
     assert any("changed upstream" in s for s in fitted["stale"])
+
+
+async def test_a_base_models_template_update_is_pinned_on_approval_without_a_refit(box, monkeypatch):
+    """The base model's template moved upstream: reviewed, and approved, it is read and
+    pinned at that commit -- nothing downloaded, no fit wanting a refit for it."""
+    from vllm_untwisted import templates
+    c, store, app = box
+    await run_fit(c, app, slot="card0")
+    later = "c3" + "0" * 38
+
+    async def hub(request, launcher, timeout=0):
+        if request["op"] == "files":
+            moved = request.get("revision", "main") == "main"
+            return {"commit": later if moved else request["revision"],
+                    "files": {"chat_template.jinja": "t2" if moved else "t1", "model.safetensors": "w"}}
+        if request["op"] == "bucket_hash":
+            return {"hub": "h", "here": "h"}
+        raise AssertionError(request["op"])
+    monkeypatch.setattr(templates, "run", hub)
+    await c.post("/api/updates/check")
+    await app.state.updates_task
+    [row] = [r for r in (await c.get("/api/updates")).json()["components"]
+             if r["kind"] == "base_template"]
+    assert [f["path"] for f in row["changed"]] == ["chat_template.jinja"]
+    got = await c.post("/api/updates/approve", json={"key": row["key"], "commit": later})
+    assert got.status_code == 202 and "downloading" not in got.json()
+    assert store.template_pin(row["key"].removeprefix("base_template:"))["revision"] == later
+    needed = (await c.get("/api/fits/needed")).json()
+    assert not any(n["why"] == "stale" for n in needed)
+
+
+async def test_a_branch_moved_upstream_is_not_what_starts_or_downloads(box, monkeypatch, tmp_path):
+    """A push to the hub reaches nothing here by itself: a start reads the commit the branch
+    is held to, and a download -- the cache pruned, say -- fetches that commit, not the
+    branch's newest."""
+    import shutil
+    from vllm_untwisted import templates
+    c, store, app = box
+    await run_fit(c, app, slot="card0")
+    config = store.get("Coder @ card0").config
+    repo, revision = config.option("model"), str(config.option("revision") or "main")
+    held = store.ref_pin(repo, revision)
+    # Upstream moved, and something followed the branch into the cache.
+    downloaded(tmp_path / "hub", repo, "c-moved")
+    (tmp_path / "hub" / f"models--{repo.replace('/', '--')}" / "refs" / revision).write_text("c-moved")
+    from vllm_untwisted import pins
+    started = pins.at_held(store, config)
+    assert started.option("revision") == held
+    asked = []
+
+    async def hub(request, launcher, timeout=0):
+        asked.append(request)
+        if request["op"] == "size":
+            return {"bytes": 1}
+        downloaded(tmp_path / "hub", repo, request["revision"])
+        return {"path": "", "revision": request["revision"]}
+    monkeypatch.setattr(templates, "run", hub)
+    shutil.rmtree(tmp_path / "hub" / f"models--{repo.replace('/', '--')}" / "snapshots" / held)
+    r = await c.post("/api/downloads", json={"repo": repo, "revision": revision})
+    assert r.status_code == 202
+    await app.state.downloads[f"{repo}@{revision}"]["task"]
+    assert [a["revision"] for a in asked if a["op"] == "snapshot"] == [held]
+    assert store.ref_pin(repo, revision) == held
+    # And the cache's branch points where it is held again.
+    ref = tmp_path / "hub" / f"models--{repo.replace('/', '--')}" / "refs" / revision
+    assert ref.read_text() == held
 
 
 async def test_the_image_sweep_starts_a_model_text_only_and_with_images(box, monkeypatch, capsys):

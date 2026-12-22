@@ -106,6 +106,90 @@ plugin. But if recipes are generated, the plugin has to carry the catalogue and 
 intent renderer, which is appliance business by any measure. **Open**; see
 `TODO: recipe-render`.
 
+## The base model's template, not the quant's
+
+Recorded 2026-12-22, from the user. vLLM lays out every request with the template the
+checkpoint it serves ships, and for a quant that is the quantizer's copy. Trusting it is a
+relationship nothing needs: a quant is weights, and the template -- with the generation
+config beside it -- is the part of a repo most easily changed and least often looked at. And
+the copies are stale more often than not: the base model's template is where fixes land, and
+of the catalogue's EXL3 quants first compared, Mistral-Small-4's, gemma-4-31B's and
+Muse-Glimmer's all carried an older one.
+
+So **every engine starts with the base model's template and generation config**
+(`Manager._base_template`): the template given to vLLM as its default (`chat_template`), which
+every endpoint renders with and a mode's template still replaces per request, and the base
+model's `generation_config.json` as its sampling defaults and stop tokens (`generation_config`
+-- `vllm`, none, where the base model has none). The template is read where Hugging Face would
+read it -- `chat_template.jinja`, a processor's `chat_template.json`, the tokenizer config --
+each settled, cache then hub, before the next is tried; and pinned per base model, as a mode's
+template is, the first time an engine needs it. It is always handed over as a file: vLLM
+unescapes a template given as text, which changes one with a backslash in it.
+
+What this gives up, knowingly: a template a quant changed on purpose -- which arguably does not
+belong in a quant -- and one changed alongside weights that need it. Both are rare enough to
+wait for evidence; where one turns up, `trust_quant_template: true` on the model or the quant
+runs the quant's own, and says that someone decided to.
+
+**Where the base model's cannot be had, the start is refused**, not run on the quant's: a
+gated base model without access, one with no template, or the hub unreachable before the first
+pin. Falling back would be trusting the quant without anyone having decided to.
+
+The exceptions are the ones that read no template. vLLM's Mistral tokenizer, which it chooses
+itself for a repo with Mistral's own weights and `tekken.json`, lays out the conversation in
+mistral_common's code, in the engine's own environment, and refuses a template, so none is
+given. (Mistral-Small-4's EXL3 quant has no consolidated weights, so vLLM reads it as a Hugging
+Face model, with the template -- the base model's, now.) Where a base model's real template is
+Python, as Qwen4's is (`encoding_qwen4.py`, which would take `trust_remote_code`), the
+catalogue names its Jinja copy with `base_template_path`.
+
+The tokenizer itself stays the quant's. It is tied to the weights, and swapping the whole of it
+for the base model's (`tokenizer`) would change more than the template -- for Mistral-Small-4,
+which tokenizer vLLM uses at all.
+
+## Every update is approved
+
+Recorded 2026-12-22, from the user. On the hub, a push to a repo is pulled and run at once by
+everyone following its branch. There is no signing, no named release, nothing between a
+publisher's account and its users -- so trusting a repo is also trusting its publisher to keep
+that account safe for as long as it is followed, which is a different thing from trusting what
+they published. That cannot be fixed here, but it need not be joined in. Engines already start
+offline and updates were already taken by hand; the rest of the appliance now behaves the
+same, and each update is looked at before it is taken.
+
+**Everything read is held to a commit** (`pins.py`). Each (repo, branch) in use has a pin: the
+commit first downloaded, or the one the cache held when pins began. A download -- the guide's,
+a fit's, one refetching after a prune -- fetches the held commit, never the branch's newest; an
+engine is started at it (`revision`, the draft's, the tokenizer's); and the cache's own
+`refs/<branch>` is kept there, so everything reading a branch through the cache reads the same
+commit. Templates were pinned already, and a LoRA made from the hub index names its commit. A
+branch never downloaded is fetched as it is now and held there: choosing it was the approval.
+
+**What a fit uses is a set of components** (`uses.py`), not "this quant at this revision". An
+engine reads the quant's weights and tokenizer but not its template; the base model's template
+and generation config and nothing else of that repo; an adapter's directory, not the trials
+beside it; a draft; another revision's n-gram tables; a mode's template. Each component is a
+repo, the branch it follows, the commit it is held to, and the files of it that are read. A
+branch that moved upstream is an update only where a file that is read changed -- a README, or
+a quant's own template now that the base model's is used, is not.
+
+**Each update is reviewed and approved on its own** (`/api/updates`): the check lists the
+components that moved and the files read that changed; a review shows the branch's commits
+since the held one -- title, message, authors, date, a link to each on the hub -- and each
+changed text file before and after; an approval names the commit that was reviewed, and is
+refused if the branch has moved again since. Approving weights downloads that commit and holds
+it there once it is here, and marks the fits on it for refit; a template is read and pinned at
+the commit; a tokenizer, a LoRA or n-gram tables are held there and fetched at their next
+start. Running engines are not touched. There is no "update everything": that is exactly the
+mass trust this is here to avoid. The LoRA index and the eval sets are data, not code, and are
+read afresh on approval too.
+
+**A held commit the hub has dropped** -- history squashed or force-pushed under it -- is not
+replaced quietly. A start that needs it downloaded is refused, saying so, and the component
+shows as an update to review, compared with what the cache still holds of the old commit.
+
+A shipped LoRA whose catalogue entry names a commit moves with the catalogue, not here.
+
 ## LoRAs come from an index of the hub, not from curation
 
 Recorded 2026-12-10, from the user. Curating LoRAs by hand stopped being possible: the rate
@@ -174,9 +258,18 @@ and category.
 **A browsed LoRA becomes catalogue entries when it is chosen**, not before: the index holds
 thousands, and nothing about one needs an id until an intent points at it. Choosing it
 makes, in the store, the LoRA (repo and adapter path, pinned to the commit the repo's file
-records), its chat template if it has one that is not the base model's, and a mode binding
-them -- origin `hub`, keyed by base model, repo and adapter path, so choosing it again finds
-the same entries. Neither the LoRA nor the template is offered on its own; only the mode.
+records) and a mode binding it -- origin `hub`, keyed by base model, repo and adapter path, so
+choosing it again finds the same entries. The LoRA is not offered on its own; only the mode.
+
+**An adapter's own template is run only by choice** (decided with the user, 2026-12-22). It
+is a program its publisher wrote, run on every request -- it decides what the model is shown,
+can add instructions nobody sees, and change how tools are called -- so choosing the adapter
+does not choose it. Where the adapter brings one that is not a copy of the base model's, the
+guide offers it beside a line-by-line comparison with the base model's (`/chat-templates/
+compare`), and running it makes the template entry, under the mode's name, and binds it
+(`template_opt_in`). Modes made when choosing the adapter bound its template too were let go
+when the store was next opened. The guide says, wherever an adapter is chosen, that one can
+change the model's behaviour arbitrarily and that using it trusts its publisher.
 The mode is named from the repo, without the org and without the base model's name and
 suffixes like `-LoRA` that only repeat what it is under; where that name is taken, the org
 is added back. Same-named repos from different orgs exist, mostly copies of one another,

@@ -307,6 +307,21 @@ class WatchResetIn(BaseModel):
     uuid: str | None = None
 
 
+class ApproveIn(BaseModel):
+    """One update, as reviewed: its component's key, and the commit the check found."""
+    model_config = ConfigDict(extra="forbid")
+    key: str
+    commit: str = ""
+
+
+class HubTemplateIn(BaseModel):
+    """Whether a browsed LoRA's mode runs the template its adapter brings."""
+    model_config = ConfigDict(extra="forbid")
+    model: str
+    repo: str
+    on: bool
+
+
 class DownloadIn(BaseModel):
     repo: str
     revision: str = "main"

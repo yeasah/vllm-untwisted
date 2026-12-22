@@ -225,7 +225,9 @@ renders with -- and refuse only the case that genuinely conflicts, two templates
 engine. The candidate because it needs nothing from vLLM and is exact where it applies; the
 alternative, carrying a request template on those APIs, is a vLLM change worth proposing
 upstream separately. See [docs/design.md](docs/design.md) ("Templates are the security
-boundary").
+boundary"). Since 2026-12-22 an engine's default is the base model's template
+(`docs/design/catalogue.md`, "The base model's template, not the quant's"), so the candidate
+now conflicts with the plain handle on the same engine too, which would render with the mode's.
 
 ## `media-fetch` -- A client cannot make the appliance fetch arbitrary URLs
 
@@ -400,8 +402,12 @@ gone bad, unless the appliance looks. The outcome wanted:
 **Done, by hand (2026-12-20):** check what is in use -- each revision a configuration that
 runs reads, the LoRA index, the eval sets -- file by file against the hub, and update it:
 what moved downloaded again, the fits on it marked for refit (`/api/updates`, the Storage
-page). Left: scheduled polling and the indicator, LoRA adapters and drafts in use, the health
-check, full verification, and the old snapshot an update leaves (Storage removes it).
+page). **Done (2026-12-22):** every branch in use held to a commit, and each update reviewed --
+commits, changed files read, text diffs -- and approved on its own, per component of what a
+fit reads: weights, n-gram tables, drafts, tokenizers, the base model's template, mode
+templates, LoRAs (`docs/design/catalogue.md`, "Every update is approved"). Left: scheduled
+polling and the indicator, the health check, full verification, and the old snapshot an
+update leaves (Storage removes it).
 
 Unblocks keeping a box current without starts reaching the network, and catching a bad
 download before an engine does. **Candidate approach:** a hub op per repo listing each

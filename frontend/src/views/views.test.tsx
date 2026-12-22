@@ -959,3 +959,59 @@ describe("the dashboard, on what the engines are built on", () => {
     expect(await screen.findByText(/Engines run on vLLM 0.35 · exllamav3 0.0.21/)).toBeTruthy();
   });
 });
+
+describe("updates, each reviewed and approved on its own", () => {
+  it("shows an update's commits and a changed file before and after, and approves what was reviewed", async () => {
+    const { UpdatesCheck } = await import("./Updates");
+    const held = "a".repeat(40), hub = "b".repeat(40);
+    const row = { key: "weights:org/m@4.0bpw", kind: "weights", repo: "org/m", ref: "4.0bpw", held, hub,
+                  used_by: ["coder @ card0"], weights: true, target: "ref", reads: ["*"], gone: false, error: null, approved: null,
+                  changed: [{ path: "config.json", change: "modified", old_size: 100, new_size: 120 },
+                            { path: "model.safetensors", change: "modified", old_size: 2 ** 30, new_size: 2 ** 30 }] };
+    serve("/api/updates", { state: "done", checked_at: Date.now() / 1000, components: [
+      row, { ...row, key: "tokenizer:org/t@main", kind: "tokenizer", repo: "org/t", ref: "main", changed: [] }],
+      buckets: [] });
+    serve(`/api/updates/review?key=${encodeURIComponent(row.key)}`, { ...row, found: true, commits: [
+      { id: hub, title: "fix rope scaling", message: "fix rope scaling\n\nit was wrong", authors: ["someone"], date: "2026-12-20T00:00:00" }] });
+    serve(`/api/updates/text?key=${encodeURIComponent(row.key)}&path=config.json&side=old`, { text: '{\n "rope": 1\n}' });
+    serve(`/api/updates/text?key=${encodeURIComponent(row.key)}&path=config.json&side=new`, { text: '{\n "rope": 2\n}' });
+    const approved: unknown[] = [];
+    const previous = globalThis.fetch;
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (path === "/api/updates/approve") { approved.push(JSON.parse(String(init?.body))); return new Response("{}"); }
+      return previous(path, init);
+    });
+    render(<UpdatesCheck />);
+    expect(await screen.findByText(/1 update to what is in use/)).toBeTruthy();
+    expect(screen.getByText(/1 more moved upstream without changing anything read here/)).toBeTruthy();
+    expect(screen.getByText(/the hub\s+signs nothing/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /approve/ })).toBeNull();   // not before it is reviewed
+    fireEvent.click(screen.getByText("review"));
+    expect(await screen.findByText("fix rope scaling")).toBeTruthy();
+    expect(screen.getByText("bbbbbbbbbb").closest("a")!.getAttribute("href"))
+      .toBe(`https://huggingface.co/org/m/commit/${hub}`);
+    // Weights are not shown as text; a config is.
+    const files = document.querySelectorAll(".changedfiles li");
+    expect(files[1].querySelector("button")).toBeNull();
+    fireEvent.click(files[0].querySelector("button")!);
+    expect(await screen.findByText(/"rope": 2/)).toBeTruthy();
+    expect(screen.getByText(/"rope": 2/).closest("div")!.className).toBe("diffadd");
+    fireEvent.click(screen.getByText("Approve bbbbbbbbbb"));
+    await vi.waitFor(() => expect(approved).toEqual([{ key: row.key, commit: hub }]));
+  });
+
+  it("says a template's file is gone from the new commit, and does not offer to approve it", async () => {
+    const { UpdatesCheck } = await import("./Updates");
+    const row = { key: "template:cat_t", kind: "template", repo: "org/templates", ref: "main",
+                  held: "a".repeat(40), hub: "b".repeat(40), used_by: ["coder:fixed"], weights: false,
+                  target: "template", reads: ["chat_template.jinja"], gone: false, error: null, approved: null,
+                  changed: [{ path: "chat_template.jinja", change: "removed", old_size: 900, new_size: null }] };
+    serve("/api/updates", { state: "done", components: [row], buckets: [] });
+    serve(`/api/updates/review?key=${encodeURIComponent(row.key)}`, { ...row, found: true, commits: [
+      { id: "b".repeat(40), title: "move templates into qwen3/ and qwen4/", message: "", authors: ["f"], date: null }] });
+    render(<UpdatesCheck />);
+    fireEvent.click(await screen.findByText("review"));
+    expect(await screen.findByText(/the template this reads, is not in bbbbbbbbbb/)).toBeTruthy();
+    expect((screen.getByText("Approve bbbbbbbbbb").closest("button") as HTMLButtonElement).disabled).toBe(true);
+  });
+});

@@ -41,3 +41,14 @@ async def fetch(entry: dict, launcher: Sequence[str], revision: str | None = Non
         return await run({"op": "template", **request}, launcher, timeout=120.0)
     except HubError as exc:
         raise TemplateError(str(exc)) from None
+
+
+async def fetch_base(repo: str, launcher: Sequence[str], revision: str | None = None,
+                     path: str | None = None, offline: bool = False) -> dict:
+    """A base model's own template (`hub_fetch.base_template`) -- at `revision` and `path`
+    if pinned, else wherever the repo keeps it now. `offline`, from the cache alone."""
+    try:
+        return await run({"op": "base_template", "repo": repo, "revision": revision,
+                          "path": path, "offline": offline}, launcher, timeout=120.0)
+    except HubError as exc:
+        raise TemplateError(f"the base model's chat template: {exc}") from None

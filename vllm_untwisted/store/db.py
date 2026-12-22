@@ -144,6 +144,16 @@ CREATE TABLE IF NOT EXISTS template_pins (
     sha256     TEXT NOT NULL,
     pinned_at  TEXT NOT NULL
 );
+-- The commit each branch of a repo in use is held to (pins.py): what an engine reads, and
+-- what a download fetches, until someone approves another. The hub's branches move whenever
+-- their publisher pushes; this does not.
+CREATE TABLE IF NOT EXISTS ref_pins (
+    repo       TEXT NOT NULL,
+    ref        TEXT NOT NULL,
+    commit_id  TEXT NOT NULL,
+    pinned_at  TEXT NOT NULL,
+    PRIMARY KEY (repo, ref)
+);
 -- A cache of model facts (facts.py): what a checkpoint's own files say, read through the
 -- plugin's tools. Never a source -- recomputable at any time, and stale when the commit or
 -- the plugin that judged it changes.
@@ -510,6 +520,14 @@ class Store:
             "INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', ?)",
             (str(SCHEMA_VERSION),),
         )
+        # A mode made from the hub index once bound its adapter's template as a matter of
+        # course; now only when someone chooses to run that publisher's template
+        # (`set_hub_template`). One bound before that choice existed is let go.
+        self.db.execute(
+            "UPDATE catalogue SET doc = json_remove(doc, '$.chat_template')"
+            " WHERE kind = 'mode' AND origin = 'hub'"
+            " AND json_extract(doc, '$.chat_template') IS NOT NULL"
+            " AND json_extract(doc, '$.template_opt_in') IS NULL")
         self.db.commit()
 
     def _has_meta(self) -> bool:
@@ -1115,7 +1133,7 @@ class Store:
     def add_hub(self, parent: str, name: str, lora: dict, template: dict | None,
                 description: str | None = None) -> str:
         """A LoRA chosen from the hub index, made into catalogue entries: the LoRA, its
-        template if it brings one, and the mode binding them -- all under `name`, and only
+        template if one is given, and the mode binding them -- all under `name`, and only
         the mode offered. Kept whatever the index later says; returns the mode's id."""
         now = _now()
         rows, mode = [], {}
@@ -1125,6 +1143,8 @@ class Store:
             eid = ids.mint(ids.CATALOGUE)
             rows.append((eid, kind, parent, name, None, json.dumps(doc), "hub", now, now))
             mode[kind] = eid
+        if template is not None:
+            mode["template_opt_in"] = True
         mode_id = ids.mint(ids.CATALOGUE)
         rows.append((mode_id, "mode", parent, name, description, json.dumps(mode), "hub", now,
                      now))
@@ -1135,6 +1155,38 @@ class Store:
             raise ValueError(f"{name!r} is taken in this model's catalogue") from exc
         self.db.commit()
         return mode_id
+
+    @_locked
+    def set_hub_template(self, mode_id: str, template: dict | None) -> None:
+        """Bind a hub mode's adapter's own template to it -- `template`, the entry it is
+        made from -- or, with None, let it go. Its entry is kept when let go, under the
+        mode's name, so binding it again finds it."""
+        mode = self.get_entry(mode_id)
+        if mode is None or mode.kind != "mode" or mode.origin != "hub":
+            raise ValueError(f"{mode_id!r} is not a mode made from the hub index")
+        doc = {k: v for k, v in mode.doc.items() if k not in ("chat_template", "template_opt_in")}
+        now = _now()
+        if template is not None:
+            found = self.find_entry("chat_template", mode.name, mode.parent)
+            if found is not None and found.origin != "hub":
+                raise ValueError(f"{mode.name!r} is taken by another template in this "
+                                 f"model's catalogue")
+            if found is None:
+                eid = ids.mint(ids.CATALOGUE)
+                self.db.execute("INSERT INTO catalogue VALUES (?,?,?,?,?,?,?,0,?,?)",
+                                (eid, "chat_template", mode.parent, mode.name, None,
+                                 json.dumps(template), "hub", now, now))
+            else:
+                eid = found.id
+                if found.doc != template:
+                    self.db.execute("UPDATE catalogue SET doc = ?, updated_at = ? WHERE id = ?",
+                                    (json.dumps(template), now, eid))
+                    # Another template than the one pinned: read and pinned afresh.
+                    self.db.execute("DELETE FROM template_pins WHERE entry_id = ?", (eid,))
+            doc.update(chat_template=eid, template_opt_in=True)
+        self.db.execute("UPDATE catalogue SET doc = ?, updated_at = ? WHERE id = ?",
+                        (json.dumps(doc), now, mode_id))
+        self.db.commit()
 
     def commit(self) -> None:
         with self._lock:
@@ -1194,6 +1246,34 @@ class Store:
         """Let the next engine that needs this template read it at the repo's current
         revision, and pin that."""
         self.db.execute("DELETE FROM template_pins WHERE entry_id = ?", (entry_id,))
+        self.db.commit()
+
+    @_locked
+    def ref_pin(self, repo: str, ref: str) -> str | None:
+        """The commit `repo`'s branch `ref` is held to, if it has been pinned."""
+        row = self.db.execute("SELECT commit_id FROM ref_pins WHERE repo = ? AND ref = ?",
+                              (repo, ref)).fetchone()
+        return None if row is None else row["commit_id"]
+
+    @_locked
+    def pin_ref(self, repo: str, ref: str, commit: str) -> None:
+        self.db.execute("INSERT OR REPLACE INTO ref_pins VALUES (?,?,?,?)",
+                        (repo, ref, commit, _now()))
+        self.db.commit()
+
+    @_locked
+    def ref_pins(self) -> list[dict]:
+        return [dict(r) for r in self.db.execute("SELECT * FROM ref_pins ORDER BY repo, ref")]
+
+    @_locked
+    def set_hub_revision(self, entry_id: str, commit: str) -> None:
+        """Move a LoRA made from the hub index to another commit of its repo: an update
+        approved. Only such an entry: a shipped one's revision is the catalogue's."""
+        entry = self.get_entry(entry_id)
+        if entry is None or entry.origin != "hub":
+            raise ValueError(f"{entry_id!r} is not an entry made from the hub index")
+        self.db.execute("UPDATE catalogue SET doc = ?, updated_at = ? WHERE id = ?",
+                        (json.dumps({**entry.doc, "revision": commit}), _now(), entry_id))
         self.db.commit()
 
     @_locked

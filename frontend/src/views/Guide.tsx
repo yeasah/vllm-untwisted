@@ -829,6 +829,7 @@ export function Guide({ edit = false }: { edit?: boolean }) {
         <h2>Modes</h2>
         <Modes modes={modes} entries={entry?.entries ?? {}} loras={loras} hub={hub} chosen={draft.modes}
                onChange={(m) => update({ modes: m })} batch={bounds.at_least.loras ?? 1} moe={moe}
+               model={model} onHubChange={() => api.hubLoras(model).then(setHub).catch(() => {})}
                family={quantMode === "exact" ? ladders.find((l) => l.name === quant)?.family ?? "" : rule.family} />
       </>)}
 

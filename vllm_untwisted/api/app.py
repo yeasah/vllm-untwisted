@@ -35,7 +35,7 @@ from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 
 from vllm_untwisted.api import access
 from vllm_untwisted.api.events import CLOSED, EventBus
-from vllm_untwisted import ngram_share
+from vllm_untwisted import ngram_share, pins, uses
 from vllm_untwisted import (adapters, choose, decode_cost, devices, engine_env, evals, facts, fit,
                             hub_index, placement, practical, probe, regress, render, selection,
                             storage, templates)
@@ -64,6 +64,8 @@ from vllm_untwisted.api.models import (
     SlotOut,
     RenameIn,
     DownloadIn,
+    HubTemplateIn,
+    ApproveIn,
     EvaluateIn,
     SlotPatch,
     DevicePatch,
@@ -1971,13 +1973,17 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
 
     async def _download(job: dict) -> None:
         bus: EventBus = app.state.events
-        request: dict = {"repo": job["repo"], "revision": job["revision"]}
+        store = app.state.store
+        # The commit it is held to, not wherever its branch has moved since (`pins.py`); a
+        # branch never downloaded is fetched as it is now, and held there.
+        request: dict = {"repo": job["repo"], "revision": job.get("commit") or job["revision"]}
         table = job.get("table")
         if table:
             # Its own files without its tables, then the chosen tables if not here.
             request["ignore"] = [ngram_share.NGRAM_FILE]
             if not _table_here(job["repo"], table):
-                request["then"] = [{"revision": table, "allow": [ngram_share.NGRAM_FILE]}]
+                request["then"] = [{"revision": pins.held(store, job["repo"], table) or table,
+                                    "allow": [ngram_share.NGRAM_FILE]}]
         blobs = hub_cache() / f"models--{job['repo'].replace('/', '--')}" / "blobs"
         try:
             size = await templates.run({"op": "size", **request}, DEFAULT_LAUNCHER,
@@ -1986,7 +1992,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
             # Room for it, before a byte is fetched: a download that fills the disk part
             # way leaves a snapshot of some shards, which reads as the revision until
             # something looks closely (2026-12-11).
-            there = _snapshot_bytes(job["repo"], job["revision"],
+            there = _snapshot_bytes(job["repo"], job.get("commit") or job["revision"],
                                     without=ngram_share.NGRAM_FILE if table else None)
             on = hub_cache()
             while not on.exists() and on != on.parent:
@@ -2062,8 +2068,14 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                                 if job["rate"] else None)
                 job["stalled_s"] = round(now - busy_at)
                 bus.publish("download.progress", **_download_out(job))
-            await fetching
-            job.update(state="done", bytes=job["total"])
+            got = (await fetching).get("revision") or job.get("commit")
+            if got:
+                pins.hold(store, job["repo"], job["revision"], got)
+            else:
+                pins.held(store, job["repo"], job["revision"])
+            if table:
+                pins.held(store, job["repo"], table)
+            job.update(state="done", bytes=job["total"], commit=got)
         except asyncio.CancelledError:
             # The fetch is a task of its own: cancelled too, or it would go on downloading
             # with nobody to say so (its process is killed with it).
@@ -2523,17 +2535,21 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
 
     app.state.ensure_local = _ensure_local
 
-    def _download_job(repo: str, revision: str, table: str | None | type = ...) -> dict:
+    def _download_job(repo: str, revision: str, table: str | None | type = ...,
+                      commit: str | None = None) -> dict:
         """The download of a revision in progress, or a new one: one at a time per revision,
         whoever asks -- the guide, or a fit about to start it. Without its n-gram tables
         where it loads another revision's (`table`, as `_ngram_source` says unless given),
-        and those after, if they are not here."""
+        and those after, if they are not here. At the commit it is held to (`pins.py`), or
+        `commit`, an update approved -- which it is held to once it is here."""
         key = f"{repo}@{revision}"
         job = app.state.downloads.get(key)
         if job is not None and job["state"] == "running":
             return job
         table = _ngram_source(repo, revision) if table is ... else table
-        job = {"key": key, "repo": repo, "revision": revision, "table": table, "state": "running",
+        commit = commit or pins.held(app.state.store, repo, revision)
+        job = {"key": key, "repo": repo, "revision": revision, "commit": commit,
+               "table": table, "state": "running",
                "bytes": 0, "total": None, "error": None, "waiting": 0,
                "rate": None, "eta_s": None, "stalled_s": 0.0}
         app.state.downloads[key] = job
@@ -2578,6 +2594,13 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         return {"repo": repo, "revision": revision, "text": got["text"],
                 "meta": got.get("meta") or {}}
 
+    def _base_model(ref: str):
+        store = app.state.store
+        base = store.get_entry(ref) or store.find_entry("model", ref)
+        if base is None or base.kind != "model":
+            raise HTTPException(404, f"no base model {ref!r} in the catalogue")
+        return base
+
     def _embedding_ok() -> bool:
         """Whether this vLLM serves LoRA on the embedding and the head (`probe.LORA_EMBEDDING`)."""
         return app.state.manager.software.get(probe.LORA_EMBEDDING) == "yes"
@@ -2612,13 +2635,14 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         loras = store.catalogue(kind="lora", parent=base.id)
 
         async def one(entry) -> dict:
+            doc = pins.lora(store, entry.doc)
             out = {"id": entry.id, "name": entry.name, "repo": entry.doc["repo"],
                    "description": entry.description,
                    "standalone": entry.doc.get("standalone", True),
-                   "downloaded": adapters.cached(entry.doc) is not None,
+                   "downloaded": adapters.cached(doc) is not None,
                    "rank": None, "targets": None, "error": None}
             try:
-                found = await adapters.config(entry.doc, DEFAULT_LAUNCHER)
+                found = await adapters.config(doc, DEFAULT_LAUNCHER)
             except adapters.AdapterError as exc:
                 return {**out, "error": str(exc)}
             targets = found.get("target_modules")
@@ -2689,6 +2713,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                 "path": a.get("path"), "rank": a.get("max_rank"),
                 "template": ("base" if a.get("chat_template_base") else
                              "own" if a.get("chat_template") else None),
+                # Whether its mode runs that template: only ever by choice.
+                "template_applied": bool(chosen and chosen.doc.get("chat_template")),
                 "routed_experts": bool(a.get("routed_experts")), "embed": bool(a.get("embed")),
                 "mode": chosen.id if chosen else None, "refused": refused})
         return {"available": True, "stale": index.stale, "loras": out}
@@ -2706,6 +2732,65 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                                                     base.name, repo)
         except hub_index.HubIndexError as exc:
             raise HTTPException(404, str(exc)) from exc
+
+    @api.put("/hub-loras/template")
+    async def hub_lora_template(body: HubTemplateIn) -> dict:
+        """Run a browsed LoRA's own template in its mode, or stop -- a choice apart from
+        choosing the adapter, since the template is its publisher's program, run on every
+        request. Makes the mode first if it has not been made."""
+        store = app.state.store
+        base = _base_model(body.model)
+        try:
+            mode_id = await hub_index.use_template(
+                store, app.state.hub_index, store.settings(), DEFAULT_LAUNCHER, base,
+                body.repo, body.on, embedding_ok=_embedding_ok())
+        except (hub_index.HubIndexError, ValueError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return {"mode": mode_id, "template_applied": body.on}
+
+    @api.get("/chat-templates/compare")
+    async def compare_templates(model: str, repo: str | None = None,
+                                entry: str | None = None) -> dict:
+        """A template beside the base model's own, to be told apart: a browsed LoRA's
+        (`repo`), or a catalogue template's (`entry`). The base model's is the one its
+        engines start with -- at its pin, once pinned. Either side is null, with why, where
+        it cannot be read."""
+        store = app.state.store
+        base = _base_model(model)
+        if (repo is None) == (entry is None):
+            raise HTTPException(422, "compare with a hub repo or a catalogue template")
+        if repo is not None:
+            try:
+                record = await app.state.hub_index.record(store.settings(), DEFAULT_LAUNCHER,
+                                                          base.name, repo)
+            except hub_index.HubIndexError as exc:
+                raise HTTPException(404, str(exc)) from exc
+            other = hub_index.template_of(repo, record)
+            if other is None:
+                raise HTTPException(404, f"{repo} brings no template of its own")
+            pin = None
+        else:
+            found = store.get_entry(entry)
+            if found is None or found.kind != "chat_template" or found.parent != base.id:
+                raise HTTPException(404, f"{base.name} has no template {entry!r}")
+            other, pin = found.doc, store.template_pin(found.id)
+
+        async def read(fetch) -> dict:
+            try:
+                got = await fetch
+            except templates.TemplateError as exc:
+                return {"text": None, "why": str(exc)}
+            return {k: got.get(k) for k in ("text", "revision", "path")}
+
+        base_pin = store.template_pin(base.id)
+        return {
+            "base": {**await read(templates.fetch_base(
+                base.name, DEFAULT_LAUNCHER, revision=base_pin and base_pin["revision"],
+                path=base_pin["path"] if base_pin else base.doc.get("base_template_path"))),
+                     "repo": base.name, "pinned": base_pin is not None},
+            "other": {**await read(templates.fetch(other, DEFAULT_LAUNCHER,
+                                                   revision=pin and pin["revision"])),
+                      "repo": other.get("repo"), "pinned": pin is not None}}
 
     async def _hub_modes(model_ref: str | None, refs: list[str]) -> list[str]:
         """Mode references with each `hub:<org>/<repo>` made into the mode it is -- made
@@ -3258,26 +3343,6 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
 
     # -- updates: what is in use, against the hub (`cache-freshness`) -----------------------
 
-    def _in_use() -> dict[tuple[str, str], list[str]]:
-        """Each (repo, revision) a configuration that runs reads -- an intent's linked by
-        hand, or one a fit keeps -- and the n-gram tables it loads from another revision; with
-        what names it."""
-        store = app.state.store
-        run = {i.configuration_id for i in store.intents()} | \
-            {f.config_id for f in store.fits() if f.config_id}
-        out: dict[tuple[str, str], list[str]] = {}
-        for entry in store.list():
-            if entry.id not in run:
-                continue
-            model = entry.config.option("model")
-            if not isinstance(model, str) or Path(model).is_dir():
-                continue
-            revision = str(entry.config.option("revision") or "main")
-            out.setdefault((model, revision), []).append(entry.name)
-            if table := entry.config.env.get(ngram_share.ENV):
-                out.setdefault((model, table), []).append(f"{entry.name} (its n-gram tables)")
-        return out
-
     def _snapshot_files(repo: str, revision: str) -> tuple[str | None, dict[str, str]]:
         """The cached snapshot's commit, and each file by its blob's name."""
         snap = snapshot(repo, revision)
@@ -3290,29 +3355,40 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                                                  else "")
         return snap.name, out
 
-    #: What a change to which is no change to what an engine serves.
-    UPDATE_IGNORED = re.compile(r"(?:^|/)(?:README[^/]*|LICENSE[^/]*|\.gitattributes)$|\.(?:md|png|jpe?g|gif)$",
-                                re.I)
-
-    async def _check_revision(repo: str, revision: str, names: list[str]) -> dict:
-        commit, here = _snapshot_files(repo, revision)
-        row = {"repo": repo, "revision": revision, "used_by": names, "cached": commit,
-               "hub": None, "changed": [], "error": None}
+    async def _check_component(c: uses.Component) -> dict:
+        """One component against the hub: whether its branch has moved from the commit it is
+        held to, and which of the files it reads that changed -- added, removed or
+        different. Where the hub has dropped the held commit, what the cache holds of it is
+        compared instead."""
+        row = {"key": c.key, "kind": c.kind, "repo": c.repo, "ref": c.ref, "held": c.commit,
+               "hub": None, "used_by": c.used_by, "weights": c.weights, "target": c.target,
+               "reads": list(c.files),
+               "changed": [], "gone": False, "error": None, "approved": None}
+        if c.commit is None:
+            return row                      # nothing fetched yet: nothing to be held to
         try:
-            got = await templates.run({"op": "files", "repo": repo, "revision": revision},
+            head = await templates.run({"op": "files", "repo": c.repo, "revision": c.ref},
+                                       DEFAULT_LAUNCHER, timeout=120.0)
+            row["hub"] = head["commit"]
+            if head["commit"] == c.commit:
+                return row
+            was = await templates.run({"op": "files", "repo": c.repo, "revision": c.commit},
                                       DEFAULT_LAUNCHER, timeout=120.0)
         except engine_env.EngineEnvError as exc:
             row["error"] = str(exc)
             return row
-        row["hub"] = got["commit"]
-        hub = got["files"]
-        # What the cache holds and the hub now has otherwise -- and weights the hub has that
-        # it lacks, but n-gram tables taken from another revision.
-        changed = [path for path, blob in here.items()
-                   if path in hub and hub[path] != blob and not UPDATE_IGNORED.search(path)]
-        changed += [path for path in hub if path not in here and path.endswith(".safetensors")
-                    and path != ngram_share.NGRAM_FILE]
-        row["changed"] = sorted(changed)
+        old, old_sizes = was.get("files") or {}, was.get("sizes") or {}
+        if was.get("gone"):
+            row["gone"] = True
+            _, old = _snapshot_files(c.repo, c.commit)
+        new, new_sizes = head.get("files") or {}, head.get("sizes") or {}
+        for path in sorted(set(old) | set(new)):
+            if not c.reads(path) or old.get(path) == new.get(path):
+                continue
+            row["changed"].append({
+                "path": path, "change": ("added" if path not in old else "removed"
+                                         if path not in new else "modified"),
+                "old_size": old_sizes.get(path), "new_size": new_sizes.get(path)})
         return row
 
     async def _check_buckets() -> list[dict]:
@@ -3320,7 +3396,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         out = []
         if settings.get("loras_bucket") and not settings.get("loras_dir"):
             row = {"name": "LoRA index", "source": settings["loras_bucket"], "changed": False,
-                   "error": None}
+                   "error": None, "approved": None}
             try:
                 got = await templates.run({"op": "bucket_hash", "bucket": settings["loras_bucket"],
                                            "path": "lora_index.json.gz"}, DEFAULT_LAUNCHER,
@@ -3331,7 +3407,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
             out.append(row)
         if settings.get("evals_repo") and not settings.get("evals_dir"):
             repo = settings["evals_repo"]
-            row = {"name": "eval sets", "source": repo, "changed": False, "error": None}
+            row = {"name": "eval sets", "source": repo, "changed": False, "error": None,
+                   "approved": None}
             try:
                 got = await templates.run({"op": "files", "repo": repo}, DEFAULT_LAUNCHER,
                                           timeout=120.0)
@@ -3343,7 +3420,40 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         return out
 
     def _updates_out() -> dict:
-        return app.state.updates or {"state": "never", "revisions": [], "buckets": []}
+        found = app.state.updates or {"state": "never", "components": [], "buckets": []}
+        return {k: v for k, v in found.items() if k != "uses"}
+
+    def _update_row(key: str) -> tuple[dict, uses.Component]:
+        found = app.state.updates or {}
+        if found.get("state") != "done":
+            raise HTTPException(409, "check for updates first")
+        row = next((r for r in found["components"] if r["key"] == key), None)
+        if row is None:
+            raise HTTPException(404, f"the last check found nothing for {key!r}")
+        return row, found["uses"][key]
+
+    def _mark_refit(repo: str, revision: str) -> None:
+        """The fits resting on `repo@revision` want a refit: new weights may not measure as
+        the old did."""
+        store = app.state.store
+        mark = f"{repo}@{revision} changed upstream: refit it"
+        for f in store.fits():
+            config = store.get(f.config_id) if f.config_id else None
+            names = config is not None and config.config.option("model") == repo and (
+                str(config.config.option("revision") or "main") == revision
+                or config.config.env.get(ngram_share.ENV) == revision)
+            spec = config.config.option("speculative_config") if config is not None else None
+            drafts = isinstance(spec, dict) and spec.get("model") == repo and \
+                str(spec.get("revision") or "main") == revision
+            # Or what it rests on, measured and keeping nothing (`fit.evidence_in`):
+            # a catalogue quant's name and revision.
+            quant, _, rev = (fit.evidence_in(f.doc) or "").partition("@")
+            intent = store.get_intent(f.intent_id)
+            entry = store.find_entry("quant", quant, intent.model_id or "") \
+                if rev == revision and intent is not None else None
+            rests = entry is not None and entry.doc.get("repo") == repo
+            if names or drafts or rests:
+                store.mark_fit(f.intent_id, f.slot_id, upstream=mark)
 
     @api.get("/updates")
     def get_updates() -> dict:
@@ -3352,65 +3462,134 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
 
     @api.post("/updates/check", status_code=202)
     async def check_updates() -> dict:
-        """Check what is in use against the hub -- each revision a configuration that runs
-        reads, file by file, and the LoRA index and eval sets -- and say what has changed.
-        Nothing is fetched; `apply` does that. Each revision is said as it is checked."""
+        """Check everything in use against the hub, component by component (`uses.py`):
+        each branch against the commit it is held to, and of what moved, which files that
+        are read changed; and the LoRA index and eval sets. Nothing is fetched or moved --
+        each update is reviewed and approved on its own. Each is said as it is checked."""
         if (app.state.updates or {}).get("state") == "checking":
             raise HTTPException(409, "a check is under way")
-        uses = _in_use()
-        app.state.updates = {"state": "checking", "started_at": time.time(), "revisions": [],
-                             "buckets": [], "of": len(uses)}
+        found = uses.in_use(app.state.store)
+        app.state.updates = {"state": "checking", "started_at": time.time(), "components": [],
+                             "buckets": [], "of": len(found),
+                             "uses": {c.key: c for c in found}}
 
         async def run() -> None:
             done = app.state.updates
 
-            async def one(key, names):
-                done["revisions"].append(await _check_revision(*key, names))
+            async def one(c):
+                done["components"].append(await _check_component(c))
                 app.state.events.publish("updates.changed", **_updates_out())
-            await asyncio.gather(*(one(k, v) for k, v in uses.items()))
+            await asyncio.gather(*(one(c) for c in found))
+            done["components"].sort(key=lambda r: (r["kind"], r["repo"], r["ref"]))
             done["buckets"] = await _check_buckets()
             done.update(state="done", checked_at=time.time())
             app.state.events.publish("updates.changed", **_updates_out())
         app.state.updates_task = asyncio.create_task(run(), name="check for updates")
         return _updates_out()
 
-    @api.post("/updates/apply", status_code=202)
-    async def apply_updates() -> dict:
-        """Take what the last check found changed: each revision downloaded again -- a
-        download, said as any is -- and the fits resting on it marked for refit, since new
-        weights may not measure as the old did; the LoRA index and eval sets read afresh at
-        their next use."""
-        found = app.state.updates or {}
-        if found.get("state") != "done":
-            raise HTTPException(409, "check for updates first")
+    @api.get("/updates/review")
+    async def review_update(key: str) -> dict:
+        """What an update would take, to be read before it is approved: the branch's commits
+        since the one held to -- each with its message, authors and date -- and the files
+        read that changed. `found` false where the held commit is not in the branch's
+        history: rewritten under it, or further back than is read."""
+        row, c = _update_row(key)
+        try:
+            got = await templates.run({"op": "commits", "repo": c.repo, "revision": c.ref,
+                                       "since": c.commit}, DEFAULT_LAUNCHER, timeout=120.0)
+        except engine_env.EngineEnvError as exc:
+            raise HTTPException(502, str(exc)) from exc
+        return {**row, "commits": got["commits"], "found": got["found"]}
+
+    @api.get("/updates/text")
+    async def update_text(key: str, path: str, side: str) -> dict:
+        """A changed file's text before (`old`, the held commit) or after (`new`, the hub's)
+        -- only of what the update changes, and only small text files. Before, where the hub
+        has dropped the held commit, is what the cache holds of it."""
+        row, c = _update_row(key)
+        if side not in ("old", "new"):
+            raise HTTPException(422, "side is old or new")
+        if path not in [f["path"] for f in row["changed"]]:
+            raise HTTPException(404, f"{path} is not among what {key} changes")
+        if side == "old" and row["gone"]:
+            snap = snapshot(c.repo, c.commit)
+            local = snap / path if snap is not None else None
+            if local is None or not local.is_file():
+                return {"text": None, "why": "the hub no longer has it, nor the cache"}
+            try:
+                return {"text": local.read_text()}
+            except UnicodeDecodeError:
+                return {"text": None, "why": "not text"}
+        try:
+            return await templates.run({"op": "text", "repo": c.repo, "path": path,
+                                        "revision": c.commit if side == "old" else row["hub"]},
+                                       DEFAULT_LAUNCHER, timeout=120.0)
+        except engine_env.EngineEnvError as exc:
+            raise HTTPException(502, str(exc)) from exc
+
+    @api.post("/updates/approve", status_code=202)
+    async def approve_update(body: ApproveIn) -> dict:
+        """Take one update, as reviewed: `commit` is the one the check found, and if the
+        branch has moved again since, it is refused -- what is approved is what was read.
+        Weights are downloaded at that commit and held to it once here, and the fits on them
+        marked for refit; a template is read and pinned there; a tokenizer or a LoRA held
+        there, fetched at its next start. An engine running is not touched: what it starts
+        with next is."""
         store = app.state.store
-        moved = [r for r in found["revisions"] if r["changed"]]
-        for r in moved:
-            _download_job(r["repo"], r["revision"])
-            mark = f"{r['repo']}@{r['revision']} changed upstream: refit it"
-            for f in store.fits():
-                config = store.get(f.config_id) if f.config_id else None
-                names = config is not None and config.config.option("model") == r["repo"] and (
-                    str(config.config.option("revision") or "main") == r["revision"]
-                    or config.config.env.get(ngram_share.ENV) == r["revision"])
-                # Or what it rests on, measured and keeping nothing (`fit.evidence_in`):
-                # a catalogue quant's name and revision.
-                quant, _, rev = (fit.evidence_in(f.doc) or "").partition("@")
-                intent = store.get_intent(f.intent_id)
-                entry = store.find_entry("quant", quant, intent.model_id or "") \
-                    if rev == r["revision"] and intent is not None else None
-                rests = entry is not None and entry.doc.get("repo") == r["repo"]
-                if names or rests:
-                    store.mark_fit(f.intent_id, f.slot_id, upstream=mark)
-        for b in found["buckets"]:
-            if b["changed"] and b["name"] == "LoRA index":
-                app.state.hub_index = hub_index.HubIndex()
-            if b["changed"] and b["name"] == "eval sets":
-                app.state.evalsets.clear()
-        app.state.updates = {**found, "state": "applied", "applied_at": time.time()}
+        if body.key.startswith("bucket:"):
+            return _approve_bucket(body.key.removeprefix("bucket:"))
+        row, c = _update_row(body.key)
+        if not row["hub"] or row["hub"] == c.commit:
+            raise HTTPException(409, f"{body.key} has no update to approve")
+        if body.commit != row["hub"]:
+            raise HTTPException(409, f"the check found {row['hub'][:12]}, not "
+                                f"{body.commit[:12]}: check again")
+        out: dict = {"key": body.key, "commit": body.commit}
+        if c.target == "fixed":
+            raise HTTPException(422, f"{c.repo} is held at {c.commit[:12]} by the catalogue")
+        if c.target == "template":
+            entry = store.get_entry(c.entry)
+            try:
+                if c.kind == "base_template":
+                    got = await templates.fetch_base(entry.name, DEFAULT_LAUNCHER,
+                                                     revision=body.commit, path=c.files[0])
+                else:
+                    got = await templates.fetch(entry.doc, DEFAULT_LAUNCHER, revision=body.commit)
+            except templates.TemplateError as exc:
+                raise HTTPException(422, str(exc)) from exc
+            store.pin_template(entry.id, got["text"], got.get("revision"), got.get("path"))
+        elif c.target == "hub_lora":
+            store.set_hub_revision(c.entry, body.commit)
+        elif c.kind in ("weights", "draft"):
+            running = app.state.downloads.get(f"{c.repo}@{c.ref}")
+            if running is not None and running["state"] == "running" \
+                    and running.get("commit") != body.commit:
+                raise HTTPException(409, f"{c.repo}@{c.ref} is downloading at the commit it is "
+                                    f"held to: approve this when that is done")
+            job = _download_job(c.repo, c.ref, commit=body.commit)
+            out["downloading"] = job["key"]
+        else:
+            # Small, or (tables) fetched with the revision that loads them: at the next start.
+            pins.hold(store, c.repo, c.ref, body.commit)
+        if c.weights:
+            _mark_refit(c.repo, c.ref)
+        row["approved"] = {"commit": body.commit, "at": time.time(),
+                           "downloading": out.get("downloading")}
         app.state.events.publish("updates.changed", **_updates_out())
-        return {"downloading": [f"{r['repo']}@{r['revision']}" for r in moved],
-                "buckets": [b["name"] for b in found["buckets"] if b["changed"]]}
+        return out
+
+    def _approve_bucket(name: str) -> dict:
+        found = app.state.updates or {}
+        row = next((b for b in found.get("buckets", []) if b["name"] == name), None)
+        if found.get("state") != "done" or row is None or not row["changed"]:
+            raise HTTPException(409, f"the last check found no update to {name}")
+        if name == "LoRA index":
+            app.state.hub_index = hub_index.HubIndex()
+        elif name == "eval sets":
+            app.state.evalsets.clear()
+        row["approved"] = {"at": time.time()}
+        app.state.events.publish("updates.changed", **_updates_out())
+        return {"key": f"bucket:{name}"}
 
     @api.get("/storage")
     async def list_storage() -> dict:
@@ -3712,8 +3891,8 @@ def base_version(version: str | None) -> str | None:
 
 
 def _download_out(job: dict) -> dict:
-    return {k: job.get(k) for k in ("key", "repo", "revision", "state", "bytes", "total",
-                                    "error", "waiting", "rate", "eta_s", "stalled_s",
+    return {k: job.get(k) for k in ("key", "repo", "revision", "commit", "state", "bytes",
+                                    "total", "error", "waiting", "rate", "eta_s", "stalled_s",
                                     "net_rate")}
 
 

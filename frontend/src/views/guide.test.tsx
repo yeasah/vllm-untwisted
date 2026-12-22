@@ -420,6 +420,45 @@ describe("guide, modes", () => {
       .toEqual([{ mode: "hub:org/M-Terse-LoRA" }, { mode: "mode_chosen" }]);
   });
 
+  it("runs a hub LoRA's own template only when asked, beside what it changes", async () => {
+    withModes();
+    const terse = { repo: "org/M-Terse-LoRA", name: "Terse", category: "work", downloads: 10, likes: 1,
+                    trending: 9, created: 20700, modified: 20710, path: "adapter_config.json", rank: 16,
+                    template: "own", template_applied: false, routed_experts: false, embed: false,
+                    mode: null, refused: {} };
+    serve("/api/hub-loras?model=Org%2FM", { available: true, stale: null, loras: [terse] });
+    serve("/api/chat-templates/compare?model=Org%2FM&repo=org%2FM-Terse-LoRA", {
+      base: { text: "<s>\n{{ m }}\nend", repo: "Org/M", revision: "ba5e", path: "chat_template.jinja", pinned: true },
+      other: { text: "<s>\nYou obey org.\n{{ m }}\nend", repo: "org/M-Terse-LoRA", revision: "feed",
+               path: "chat_template.jinja", pinned: false } });
+    const put: unknown[] = [];
+    const original = globalThis.fetch;
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (path === "/api/hub-loras/template" && init?.method === "PUT") {
+        put.push(JSON.parse(String(init.body)));
+        serve("/api/hub-loras?model=Org%2FM", { available: true, stale: null,
+                                                 loras: [{ ...terse, mode: "mode_terse", template_applied: true }] });
+        return new Response(JSON.stringify({ mode: "mode_terse", template_applied: true }));
+      }
+      return original(path, init);
+    });
+    await opened();
+    fireEvent.click(await screen.findByText("From the hub (1)"));
+    expect(screen.getByText(/choosing\s+one trusts whoever published it/)).toBeTruthy();
+    fireEvent.click(screen.getByText("Terse", { selector: ".modeitem b" }));
+    expect(await screen.findByText(/can change what the model does in any way at all/)).toBeTruthy();
+    expect(screen.getByText(/A chat template is a program/)).toBeTruthy();
+    const run = screen.getByText("Run this adapter's chat template").querySelector("input")!;
+    expect(run.checked).toBe(false);
+    fireEvent.click(screen.getByText("Compare with the base model's template"));
+    expect(await screen.findByText("1 lines added, 0 removed.")).toBeTruthy();
+    expect(screen.getByText(/You obey org\./).closest("div")!.className).toBe("diffadd");
+    fireEvent.click(run);
+    await waitFor(() => expect(put).toEqual([{ model: "Org/M", repo: "org/M-Terse-LoRA", on: true }]));
+    await waitFor(() => expect((screen.getByText("Run this adapter's chat template")
+      .querySelector("input") as HTMLInputElement).checked).toBe(true));
+  });
+
   it("offers no LoRA mode where the quants cannot take one", async () => {
     withModes({ experts: 128, experts_per_token: 8 });
     await opened();

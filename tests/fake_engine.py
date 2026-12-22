@@ -318,6 +318,10 @@ def main() -> int:
     ap.add_argument("--spawn-child", action="store_true",
                     help="leave a grandchild behind, as vLLM's EngineCore does")
     args, _unknown = ap.parse_known_args(expand_config(sys.argv[1:]))
+    if args.revision:
+        # Started at the commit its branch is held to, which the suite's caches name
+        # `c-<branch>` (test_fit.downloaded): read as the branch it is.
+        args.revision = args.revision.removeprefix("c-")
     if not (args.positional_model or args.model):
         print("ValueError: No model specified!", flush=True)
         return 2

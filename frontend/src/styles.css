@@ -1,12 +1,14 @@
 :root {
   --bg: #fafaf9; --fg: #1c1917; --muted: #78716c; --line: #e7e5e4; --card: #ffffff;
   --accent: #4f46e5; --ok: #15803d; --bad: #b91c1c; --warn: #b45309;
+  --add-bg: #dcfce7; --del-bg: #fee2e2; --caution-bg: #fffbeb;
   font: 14px/1.5 system-ui, sans-serif; color: var(--fg); background: var(--bg);
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #0c0a09; --fg: #e7e5e4; --muted: #a8a29e; --line: #292524; --card: #1c1917;
     --accent: #818cf8; --ok: #4ade80; --bad: #f87171; --warn: #fbbf24;
+    --add-bg: #052e16; --del-bg: #450a0a; --caution-bg: #1c1408;
   }
 }
 body { margin: 0; }
@@ -313,3 +315,25 @@ label.check.inline { display: inline-flex; margin-right: 10px; }
 table.report td { vertical-align: top; }
 table.report td.verdict { font-weight: 600; white-space: nowrap; }
 td.verdict.fitted { color: var(--ok); } td.verdict.degraded { color: var(--warn); } td.verdict.stale { color: var(--bad); }
+
+/* What trusting a third party's adapter or template means, said where it is chosen. */
+.caution { border-left: 3px solid var(--warn); background: var(--caution-bg); padding: 6px 10px; margin: 8px 0; }
+.caution p { margin: 2px 0; }
+.templatediff { margin: 6px 0; }
+pre.diff { font: 12px/1.45 ui-monospace, monospace; border: 1px solid var(--line); background: var(--card);
+           padding: 6px 0; overflow: auto; max-height: 60vh; white-space: pre; }
+pre.diff > div { padding: 0 8px; }
+.diffadd { background: var(--add-bg); }
+.diffdel { background: var(--del-bg); }
+pre.diff .difffold { color: var(--muted); font-style: italic; }
+
+/* Updates, each reviewed on its own. */
+.updatelist { list-style: none; padding: 0; margin: 6px 0; }
+.update { border: 1px solid var(--line); background: var(--card); padding: 6px 10px; margin: 6px 0; }
+.updatehead { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; justify-content: space-between; }
+.update .review h4 { margin: 10px 0 4px; font-size: 13px; }
+.update .commits, .update .changedfiles { padding-left: 18px; margin: 4px 0; }
+.update .commits li, .update .changedfiles li { margin: 3px 0; overflow-wrap: anywhere; }
+.update pre.message { white-space: pre-wrap; margin: 2px 0 4px; color: var(--muted); font: 12px/1.4 ui-monospace, monospace; }
+.update .approve { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 8px; }
+.update .approve p { margin: 0 0 6px; }

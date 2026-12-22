@@ -75,3 +75,34 @@ def _guarded():
     finally:
         signal.alarm(0)
         signal.signal(signal.SIGALRM, previous)
+
+
+#: The base model's template every engine starts with (`Manager._base_template`), as the
+#: suite sees it: the hub is not asked for it. `test_templates.py` reads the real thing.
+BASE_TEMPLATE = "{{ 'the base model template' }}"
+
+
+@pytest.fixture(autouse=True)
+def base_templates(request, monkeypatch, tmp_path_factory):
+    """Every base model has a template, read without asking the hub -- unless the test is
+    marked `real_base_templates`. Returns the calls made, (repo, revision, path)."""
+    asked: list[tuple] = []
+    if request.node.get_closest_marker("real_base_templates"):
+        return asked
+    from vllm_untwisted import templates
+
+    local = tmp_path_factory.mktemp("base-template") / "chat_template.jinja"
+    local.write_text(BASE_TEMPLATE)
+
+    async def fetch_base(repo, launcher, revision=None, path=None, offline=False):
+        asked.append((repo, revision, path))
+        return {"text": BASE_TEMPLATE, "revision": revision or "b45e" + "0" * 36,
+                "path": path or "chat_template.jinja", "file": str(local),
+                "generation": None}
+    monkeypatch.setattr(templates, "fetch_base", fetch_base)
+    return asked
+
+
+def pytest_configure(config):
+    config.addinivalue_line("markers", "real_base_templates: read base models' templates "
+                                       "through hub_fetch, not the suite's stand-in")
