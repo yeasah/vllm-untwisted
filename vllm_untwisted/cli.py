@@ -758,13 +758,18 @@ def slot_vram(slot: dict) -> float:
     return (slot.get("vram_gib") or 0) * cards
 
 
+def spec_label(entry: dict) -> str:
+    """A catalogue speculator as the sweep names it: its method, and its drafter's repo."""
+    return f"{entry.get('method') or 'draft'} {entry.get('model') or '(its own head)'}"
+
+
 def spec_variants(entries: list[dict], lengths: list[int] | None) -> list[tuple[dict, str]]:
     """Each catalogue speculator, labelled -- at each draft length asked for, if any: what a
     longer draft is economical for is a measured speedup, not its acceptance alone (an MoE
     verifies a draft through more of its experts; the user, 2026-12-21)."""
     out = []
     for entry in entries:
-        label = f"{entry.get('method') or 'draft'} {entry.get('model') or '(its own head)'}"
+        label = spec_label(entry)
         if not lengths:
             out.append((entry, label))
         for k in lengths or ():
@@ -800,8 +805,13 @@ async def cmd_spec_sweep(client: httpx.AsyncClient, args) -> int:
     from vllm_untwisted.engine.logscan import LogScanner
     from vllm_untwisted.fit import OFFLOAD_FAMILY
     out_dir = Path(args.out or f"spec-sweep-{_time.strftime('%Y%m%d-%H%M%S')}")
-    catalogue = {m["name"]: m for m in (await client.get("/api/catalogue")).json()
-                 if m.get("spec_models")}
+    catalogue = {}
+    for m in (await client.get("/api/catalogue")).json():
+        # Only the speculators asked for, if any were: a model with none of them, not at all.
+        if wanted := [e for e in m.get("spec_models") or ()
+                      if not args.speculators or any(w in spec_label(e)
+                                                     for w in args.speculators)]:
+            catalogue[m["name"]] = {**m, "spec_models": wanted}
     slots = {x["name"]: x for x in (await client.get("/api/slots")).json()}
     kept: dict[str, list[dict]] = {}
     for intent in (await client.get("/api/intents")).json():
@@ -1583,12 +1593,17 @@ def build_parser() -> argparse.ArgumentParser:
                                           "each started on a kept configuration of its model")
     p.add_argument("--only", nargs="*", help="only models whose name holds one of these")
     p.add_argument("--slot", help="measure every one on this slot (default: each on its fit's)")
-    p.add_argument("--tokens", type=int, default=512, help="tokens of reply asked for (512)")
+    p.add_argument("--tokens", type=int, default=2048,
+                   help="tokens of reply asked for (2048): a drafter guesses better with "
+                        "more of the reply behind it, so a short one reads low")
     p.add_argument("--context", type=int, default=8192,
                    help="the most context a start has: room left for the drafter (8192)")
     p.add_argument("--out", help="where the results and failed starts' logs go "
                                  "(spec-sweep-<time>)")
     p.add_argument("--timeout", type=float, default=900.0, help="seconds a start may take (900)")
+    p.add_argument("--speculators", nargs="+", metavar="TEXT",
+                   help="only speculators whose method or drafter repo holds one of these "
+                        "(e.g. dflash, z-lab/)")
     p.add_argument("--lengths", type=int, nargs="+", metavar="K",
                    help="run each speculator at each of these draft lengths, not its "
                         "catalogue one: whether a longer draft pays, by speedup")

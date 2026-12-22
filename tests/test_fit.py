@@ -3020,7 +3020,8 @@ async def test_the_spec_sweep_runs_each_speculator_and_keeps_what_failed(box, mo
     monkeypatch.setenv("FAKE_SPEC_FAIL", "dflash")
     out = tmp_path / "sweep"
     args = SimpleNamespace(only=None, slot=None, tokens=64, context=8192, out=str(out),
-                           timeout=60.0, dry_run=False, lengths=None)
+                           timeout=60.0, dry_run=False, lengths=None,
+                           speculators=None)
     assert await cli.cmd_spec_sweep(c, args) == 0
     rows = {r["speculator"]: r for r in j.loads((out / "results.json").read_text())}
     mtp = rows["mtp (its own head)"]
@@ -3039,6 +3040,13 @@ async def test_the_spec_sweep_runs_each_speculator_and_keeps_what_failed(box, mo
                          "dflash (its own head) k=2"}
     assert len(rows["mtp (its own head) k=4"]["per_position"]) == 4
     assert rows["mtp (its own head) k=2"]["config"]["num_speculative_tokens"] == 2
+    # Only the speculators asked for -- and a model with none of them, not at all.
+    args.lengths, args.speculators, args.out = [3], ["mtp"], str(tmp_path / "only")
+    assert await cli.cmd_spec_sweep(c, args) == 0
+    rows = {r["speculator"] for r in j.loads((tmp_path / "only" / "results.json").read_text())}
+    assert rows == {"none", "mtp (its own head) k=3"}
+    args.speculators = ["eagle"]
+    assert await cli.cmd_spec_sweep(c, args) == 1
 
 
 def test_a_failed_start_is_said_by_its_root_error_not_its_wrappers():
@@ -3105,7 +3113,7 @@ async def test_speculators_on_cached_experts_are_compared_at_one_slot_count(offl
     monkeypatch.setenv("FAKE_DRAFT_GIB", "2")
     args = SimpleNamespace(only=None, slot=None, tokens=64, context=8192,
                            out=str(tmp_path / "sweep"), timeout=60.0, dry_run=False,
-                           lengths=None)
+                           lengths=None, speculators=None)
     assert await cli.cmd_spec_sweep(c, args) == 0
     rows = {r["speculator"]: r for r in j.loads((tmp_path / "sweep" / "results.json").read_text())}
     mtp, plain = rows["mtp (its own head)"], rows["none"]
