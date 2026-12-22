@@ -51,6 +51,8 @@ AUTO_LEN = 172032
 MAX_LEN = 4096
 #: Draft positions of a speculative start, for its /metrics: none without one.
 SPEC_TOKENS = 0
+#: Replies made: a drafter's counters grow with them.
+REPLIES = 0
 #: Tokens of KV per token of `auto`'s, by cache dtype: what a smaller cache buys.
 KV_SCALE = {"auto": 1.0, "fp8": 2.0, "nvfp4": 3.6, "turboquant_4bit_nc": 3.6}
 
@@ -147,10 +149,13 @@ class Engine(BaseHTTPRequestHandler):
             # A drafter's counters, as vLLM's: accepted and verified tokens by position,
             # 100 drafts, each position kept less often than the one before.
             lines = []
+            # 100 more with each reply, so a sweep reads a point by their growth.
+            n = REPLIES
             for i in range(SPEC_TOKENS):
-                lines.append(f'vllm:spec_decode_num_verified_tokens_per_pos_total{{position="{i}"}} 100.0')
+                lines.append(f'vllm:spec_decode_num_verified_tokens_per_pos_total{{position="{i}"}} '
+                             f'{100 * n}.0')
                 lines.append(f'vllm:spec_decode_num_accepted_tokens_per_pos_total{{position="{i}"}} '
-                             f'{int(100 * 0.7 ** (i + 1))}.0')
+                             f'{n * int(100 * 0.7 ** (i + 1))}.0')
             raw = ("\n".join(lines) + "\n").encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/plain")
@@ -179,6 +184,25 @@ class Engine(BaseHTTPRequestHandler):
         # Test controls, riding in the request body the way vLLM's own extras do.
         if not self._wait(body.get("delay", 0.0)):
             return record("aborted")
+        global REPLIES
+        REPLIES += 1
+        if body.get("stream") and body.get("stream_options", {}).get("include_usage"):
+            # As vLLM streams a reply asking its usage: a chunk a token, then the usage.
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            made = body.get("max_tokens") or 1
+            for i in range(made):
+                chunk = {"object": "chat.completion.chunk", "model": body.get("model"),
+                         "choices": [{"delta": {"content": f"t{i}"}}]}
+                self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+                time.sleep(0.001)
+            usage = {"completion_tokens": made, "prompt_tokens": sum(
+                len(str(m.get("content", "")).split()) for m in body.get("messages") or ())}
+            self.wfile.write(f"data: {json.dumps({'choices': [], 'usage': usage})}\n\n".encode())
+            self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
+            return record("completed")
         if not body.get("stream"):
             self._json(200, {"object": "chat.completion", "model": body.get("model"),
                              "choices": [{"message": {"role": "assistant", "content": "hi"}}],

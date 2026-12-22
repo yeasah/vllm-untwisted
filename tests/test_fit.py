@@ -3021,7 +3021,7 @@ async def test_the_spec_sweep_runs_each_speculator_and_keeps_what_failed(box, mo
     out = tmp_path / "sweep"
     args = SimpleNamespace(only=None, slot=None, tokens=64, context=8192, out=str(out),
                            timeout=60.0, dry_run=False, lengths=None,
-                           speculators=None)
+                           speculators=None, concurrency=[1], fill=[0])
     assert await cli.cmd_spec_sweep(c, args) == 0
     rows = {r["speculator"]: r for r in j.loads((out / "results.json").read_text())}
     mtp = rows["mtp (its own head)"]
@@ -3047,6 +3047,19 @@ async def test_the_spec_sweep_runs_each_speculator_and_keeps_what_failed(box, mo
     assert rows == {"none", "mtp (its own head) k=3"}
     args.speculators = ["eagle"]
     assert await cli.cmd_spec_sweep(c, args) == 1
+    # Where a drafter pays and where it costs: at each number of streams and depth of
+    # context, each point against the start without one at the same point.
+    args.speculators, args.lengths, args.out = ["mtp"], None, str(tmp_path / "grid")
+    args.concurrency, args.fill = [1, 2], [0, 2048]
+    assert await cli.cmd_spec_sweep(c, args) == 0
+    rows = {r["speculator"]: r for r in j.loads((tmp_path / "grid" / "results.json").read_text())}
+    assert set(rows) == {f"{who}{c}{f}" for who in ("none", "mtp (its own head)")
+                         for c in ("", " c=2") for f in ("", " fill=2K")}
+    deep = rows["mtp (its own head) c=2 fill=2K"]
+    assert deep["concurrency"] == 2 and deep["tokens"] == 128 and deep["speedup"]
+    assert deep["per_position"] == [0.7, 0.48, 0.34]     # its own replies' drafts only
+    assert deep["prompt_tokens"] > rows["mtp (its own head) c=2"]["prompt_tokens"] + 1000
+    assert deep["config"] is not None and rows["none fill=2K"]["prefill_s"] is not None
 
 
 def test_a_failed_start_is_said_by_its_root_error_not_its_wrappers():
@@ -3113,7 +3126,8 @@ async def test_speculators_on_cached_experts_are_compared_at_one_slot_count(offl
     monkeypatch.setenv("FAKE_DRAFT_GIB", "2")
     args = SimpleNamespace(only=None, slot=None, tokens=64, context=8192,
                            out=str(tmp_path / "sweep"), timeout=60.0, dry_run=False,
-                           lengths=None, speculators=None)
+                           lengths=None, speculators=None,
+                           concurrency=[1], fill=[0])
     assert await cli.cmd_spec_sweep(c, args) == 0
     rows = {r["speculator"]: r for r in j.loads((tmp_path / "sweep" / "results.json").read_text())}
     mtp, plain = rows["mtp (its own head)"], rows["none"]
@@ -3135,3 +3149,10 @@ def test_a_long_speculator_label_keeps_its_draft_length():
     assert len(fit_label(long)) == 44 and fit_label(long).endswith("… k=15")
     assert fit_label("mtp (its own head) k=3") == "mtp (its own head) k=3"
     assert fit_label("x" * 50).endswith("…") and len(fit_label("x" * 50)) == 44
+
+
+def test_a_context_fill_is_about_the_tokens_asked_and_the_same_each_time():
+    from vllm_untwisted.cli import FILL_TOKENS_PER_WORD, fill_text
+    text = fill_text(4096)
+    assert abs(len(text.split()) * FILL_TOKENS_PER_WORD - 4096) < 10
+    assert fill_text(4096) == text and fill_text(0) == ""

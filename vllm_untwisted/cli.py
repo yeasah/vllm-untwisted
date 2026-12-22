@@ -665,6 +665,25 @@ async def cmd_image_cost(client: httpx.AsyncClient, args) -> int:
 #: exercised at every position, the same each time.
 SPEC_PROMPT = ("Write a detailed account, of about {words} words, of how a lighthouse keeper "
                "on a remote island prepares for a winter storm, hour by hour.")
+#: Concurrent streams each ask their own: the same reply on every stream would route every
+#: token through the same experts, and price a batch's expert traffic at one stream's.
+SPEC_PROMPTS = (
+    SPEC_PROMPT,
+    "Write a detailed account, of about {words} words, of how a small bakery gets through "
+    "its busiest morning of the year, from before dawn to the last loaf.",
+    "Write a detailed account, of about {words} words, of how a river ferry crew handles a "
+    "day of spring flooding, crossing by crossing.",
+    "Write a detailed account, of about {words} words, of how a mountain hut warden prepares "
+    "for a party of climbers caught out by an early snowfall.",
+)
+#: Words a context fill is made of: plain ones, in an order nothing can predict.
+FILL_WORDS = ("harbour field ledger copper window season orchard signal market winter "
+              "bridge garden letter engine valley candle meadow pocket thunder lantern "
+              "village shadow whistle marble harvest kettle compass ribbon tunnel blanket "
+              "granite feather mirror cottage beacon saddle basket chimney ladder pebble "
+              "quarry timber velvet anchor barrel canvas furnace glacier hammer island").split()
+#: Tokens a fill word comes to, about: a fill is sized by it where the engine cannot count.
+FILL_TOKENS_PER_WORD = 1.3
 #: vLLM's counters of what the drafter proposed and what was kept, by draft position.
 SPEC_ACCEPTED = "vllm:spec_decode_num_accepted_tokens_per_pos_total"
 SPEC_VERIFIED = "vllm:spec_decode_num_verified_tokens_per_pos_total"
@@ -706,6 +725,70 @@ async def why_failed(client: httpx.AsyncClient, cid: str, eid: str, engine: dict
         if run["id"] == eid:
             return run.get("failure_summary") or run.get("failure_kind") or "failed"
     return engine.get("failure_kind") or "did not become ready"
+
+
+async def stream_reply(direct: httpx.AsyncClient, served: str, content: str,
+                       tokens: int) -> dict:
+    """One reply, streamed: when its first token came and its last, and how many -- its
+    decode timed apart from its prefill, which at a deep fill is seconds."""
+    import time as _time
+    began = _time.monotonic()
+    first = end = None
+    made = prompt = 0
+    async with direct.stream("POST", "/v1/chat/completions", json={
+            "model": served, "temperature": 0, "max_tokens": tokens, "stream": True,
+            "stream_options": {"include_usage": True},
+            "messages": [{"role": "user", "content": content}]}) as reply:
+        if reply.status_code != 200:
+            return {"error": (await reply.aread()).decode(errors="replace")[:500]}
+        async for line in reply.aiter_lines():
+            if not line.startswith("data: ") or line == "data: [DONE]":
+                continue
+            chunk = json.loads(line[6:])
+            # A token of thinking is a token: reasoning streams apart from the answer.
+            if any((c.get("delta") or {}).get(k) for c in chunk.get("choices") or ()
+                   for k in ("content", "reasoning_content", "reasoning")):
+                end = _time.monotonic()
+                first = first or end
+            if chunk.get("usage"):
+                made = chunk["usage"].get("completion_tokens") or made
+                prompt = chunk["usage"].get("prompt_tokens") or prompt
+    return {"tokens": made, "prompt_tokens": prompt, "began": began,
+            "first": first, "end": end}
+
+
+async def measure_point(direct: httpx.AsyncClient, served: str, streams: int, fill: int,
+                        tokens: int) -> dict:
+    """One point of a sweep: `streams` replies at once, each its own prompt after `fill`
+    tokens of context -- the decode rate of them all, and of what the drafter proposed in
+    them, how much was kept at each position (its counters' growth over the point)."""
+    before = spec_positions((await direct.get("/metrics")).text)
+    filler = fill_text(fill)
+    asks = [(f"{filler}\n\n" if filler else "")
+            + SPEC_PROMPTS[i % len(SPEC_PROMPTS)].format(words=tokens // 2)
+            for i in range(streams)]
+    got = await asyncio.gather(*(stream_reply(direct, served, a, tokens) for a in asks))
+    after = spec_positions((await direct.get("/metrics")).text)
+    point = {"concurrency": streams, "fill": fill}
+    if failed := next((g["error"] for g in got if g.get("error")), None):
+        return {**point, "error": failed}
+    # Each stream's decode, from its first token: summed, what the streams decode at once.
+    rates = [(g["tokens"] - 1) / (g["end"] - g["first"]) for g in got
+             if g["first"] and g["end"] and g["end"] > g["first"] and g["tokens"] > 1]
+    accepted = [a - b for a, b in zip(after[0], before[0] + [0] * len(after[0]))]
+    verified = [a - b for a, b in zip(after[1], before[1] + [0] * len(after[1]))]
+    drafts = verified[0] if verified else 0
+    return {**point, "tokens": sum(g["tokens"] for g in got),
+            "prompt_tokens": max(g["prompt_tokens"] for g in got),
+            "tokens_per_s": round(sum(rates), 1) if rates else None,
+            "per_stream": round(sum(rates) / len(rates), 1) if rates else None,
+            "prefill_s": round(max(g["first"] - g["began"] for g in got if g["first"]), 2)
+            if any(g["first"] for g in got) else None,
+            "accepted": accepted, "verified": verified,
+            # Of the drafts, how many kept each position: the rate a longer draft is
+            # worth having for.
+            "per_position": [round(a / drafts, 3) for a in accepted] if drafts else [],
+            "mean_accepted": round(1 + sum(accepted) / drafts, 2) if drafts else None}
 
 
 def root_error(lines: list[str]) -> str | None:
@@ -758,19 +841,36 @@ def slot_vram(slot: dict) -> float:
     return (slot.get("vram_gib") or 0) * cards
 
 
+def fill_text(tokens: int) -> str:
+    """About `tokens` of context the reply does not depend on: a drafter is then guessing
+    the reply at that depth, and the step attending over all of it."""
+    import random
+    rng = random.Random(tokens)
+    words = [rng.choice(FILL_WORDS) for _ in range(int(tokens / FILL_TOKENS_PER_WORD))]
+    lines = (" ".join(words[i:i + 12]) + "." for i in range(0, len(words), 12))
+    return "\n".join(lines)
+
+
+def point_label(label: str, concurrency: int, fill: int) -> str:
+    """A speculator's label, with where it was measured, if not at one stream and no fill."""
+    return label + (f" c={concurrency}" if concurrency != 1 else "") + (
+        f" fill={fill // 1024}K" if fill >= 1024 else f" fill={fill}" if fill else "")
+
+
 def spec_label(entry: dict) -> str:
     """A catalogue speculator as the sweep names it: its method, and its drafter's repo."""
     return f"{entry.get('method') or 'draft'} {entry.get('model') or '(its own head)'}"
 
 
 def fit_label(label: str, width: int = 44) -> str:
-    """A speculator's label in the table's column: cut in its repo's name, never its draft
-    length -- `k=7` is what tells a --lengths run's rows apart."""
+    """A speculator's label in the table's column: cut in its repo's name, never where it
+    was measured -- `k=7 c=4` is what tells a sweep's rows apart."""
     if len(label) <= width:
         return label
-    head, sep, k = label.rpartition(" k=")
-    tail = f"{sep}{k}" if sep else ""
-    return (head if sep else label)[:width - len(tail) - 1] + "…" + tail
+    cut = min([i for m in (" k=", " c=", " fill=") if (i := label.find(m)) >= 0]
+              or [len(label)])
+    head, tail = label[:cut], label[cut:]
+    return head[:width - len(tail) - 1] + "…" + tail
 
 
 def spec_variants(entries: list[dict], lengths: list[int] | None) -> list[tuple[dict, str]]:
@@ -897,26 +997,16 @@ async def cmd_spec_sweep(client: httpx.AsyncClient, args) -> int:
                     # engine started from a configuration serves its model's repo name.
                     listed = (await direct.get("/v1/models")).json().get("data") or [{}]
                     served = listed[0].get("id") or eid
-                    began = _time.monotonic()
-                    reply = await direct.post("/v1/chat/completions", json={
-                        "model": served, "temperature": 0, "max_tokens": args.tokens,
-                        "messages": [{"role": "user",
-                                      "content": SPEC_PROMPT.format(words=args.tokens // 2)}]})
-                    took = _time.monotonic() - began
-                    metrics = (await direct.get("/metrics")).text
-                if reply.status_code != 200:
-                    row.update(state="request failed", error=reply.text[:500])
+                    points = []
+                    for fill in args.fill:
+                        for streams in args.concurrency:
+                            points.append(await measure_point(direct, served, streams, fill,
+                                                              args.tokens))
+                failed = next((pt["error"] for pt in points if pt.get("error")), None)
+                if failed:
+                    row.update(state="request failed", error=failed)
                 else:
-                    made_tokens = reply.json().get("usage", {}).get("completion_tokens") or 0
-                    accepted, verified = spec_positions(metrics)
-                    drafts = verified[0] if verified else 0
-                    row.update(state="ready", tokens=made_tokens,
-                               tokens_per_s=round(made_tokens / took, 1) if took else None,
-                               accepted=accepted, verified=verified,
-                               # Of the drafts, how many kept each position: the rate a
-                               # longer draft is worth having for.
-                               per_position=[round(a / drafts, 3) for a in accepted] if drafts else [],
-                               mean_accepted=round(1 + sum(accepted) / drafts, 2) if drafts else None)
+                    row.update(state="ready", points=points)
             await client.post(f"/api/engines/{eid}/stop")
             for _ in range(int(args.timeout / 2)):
                 left = await client.get(f"/api/engines/{eid}")
@@ -942,7 +1032,12 @@ async def cmd_spec_sweep(client: httpx.AsyncClient, args) -> int:
             if base.get("cpu_offload_params"):
                 base["cpu_offload_params"] = [x for x in base["cpu_offload_params"]
                                               if x not in OFFLOAD_FAMILY["vision"]]
-        base["max_model_len"] = min(int(base.get("max_model_len") or args.context), args.context)
+        # Room for the deepest fill and its reply; else the sweep's own, smaller, context.
+        deepest = max(args.fill) + args.tokens + 1024 if max(args.fill) else 0
+        base["max_model_len"] = max(min(int(base.get("max_model_len") or args.context),
+                                        args.context), deepest)
+        if base.get("max_num_seqs") and int(base["max_num_seqs"]) < max(args.concurrency):
+            base["max_num_seqs"] = max(args.concurrency)
         revision = str(base.get("revision") or "main")
         print(f"measuring {model} ...", flush=True)
 
@@ -994,12 +1089,20 @@ async def cmd_spec_sweep(client: httpx.AsyncClient, args) -> int:
                 drafted.append((entry, label, row))
                 if row["state"] != "ready":
                     break
-        rows.append(plain)
-        for _, _, row in drafted:
-            if row.get("tokens_per_s") and plain.get("tokens_per_s"):
-                row["speedup"] = round(row["tokens_per_s"] / plain["tokens_per_s"], 2)
+        unaided = {(pt["concurrency"], pt["fill"]): pt for pt in plain.get("points") or ()}
+        for row in (plain, *(r for _, _, r in drafted)):
             row["experts_resident"] = plan["resident"]
-            rows.append(row)
+            if not row.get("points"):
+                rows.append(row)
+                continue
+            for pt in row["points"]:
+                out = {**{k: v for k, v in row.items() if k != "points"}, **pt,
+                       "speculator": point_label(row["speculator"], pt["concurrency"],
+                                                 pt["fill"])}
+                ref = unaided.get((pt["concurrency"], pt["fill"])) or {}
+                if row is not plain and pt.get("tokens_per_s") and ref.get("tokens_per_s"):
+                    out["speedup"] = round(pt["tokens_per_s"] / ref["tokens_per_s"], 2)
+                rows.append(out)
         (out_dir / "results.json").write_text(_json.dumps(rows, indent=1))
     print()
     print(f"{'model':<34} {'speculator':<44} {'tok/s':>6} {'x':>5} {'mean':>5}  per position")
@@ -1611,6 +1714,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out", help="where the results and failed starts' logs go "
                                  "(spec-sweep-<time>)")
     p.add_argument("--timeout", type=float, default=900.0, help="seconds a start may take (900)")
+    p.add_argument("--concurrency", type=int, nargs="+", default=[1], metavar="N",
+                   help="measure at each of these numbers of streams at once (1): a drafter "
+                        "pays at small batches, and costs at large ones")
+    p.add_argument("--fill", type=int, nargs="+", default=[0], metavar="TOKENS",
+                   help="measure after each of these many tokens of context (0): a drafter's "
+                        "gain fades at depth")
     p.add_argument("--speculators", nargs="+", metavar="TEXT",
                    help="only speculators whose method or drafter repo holds one of these "
                         "(e.g. dflash, z-lab/)")
