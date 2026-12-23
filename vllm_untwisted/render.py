@@ -212,12 +212,15 @@ class Unrenderable(ValueError):
 def render(name: str, req: Requirements, model: CatalogueEntry, quant: CatalogueEntry,
            facts: dict, slot: Slot, gpus: Sequence[Gpu],
            ngram_revision: str | None = None,
-           processor: dict | None = None, parts: bool = False) -> list[Candidate]:
+           processor: dict | None = None, parts: bool = False,
+           drafter: dict | None = None) -> list[Candidate]:
     """The candidates for one slot, ranked: those the estimate says fit first, the most
     precise KV first, then the least offload. `ngram_revision`: another revision of the
     quant's repo whose n-gram tables it loads instead of its own (`ngram_share`).
     `processor`: the model's, where the quant's facts have none (`inputs.py`). `parts`:
-    the plugin's offload selectors take parts (`probe.PART_SELECTORS`)."""
+    the plugin's offload selectors take parts (`probe.PART_SELECTORS`). `drafter`: the facts
+    of the intent's speculator's own checkpoint, where it has one -- its weights and KV
+    counted beside the target's; a head of the model's own is in the target's."""
     cards = _cards(slot, gpus)
     degree = len(cards)
     vision = req.vision and F.multimodal(facts)
@@ -239,7 +242,13 @@ def render(name: str, req: Requirements, model: CatalogueEntry, quant: Catalogue
     overhead = (OVERHEAD_PER_GPU + (TP_EXTRA_PER_GPU if degree > 1 else 0)) * max(degree, 1)
     # The plugin keeps an EXL3 checkpoint's token embedding in host RAM (re-quantized,
     # `EXL3_EMBED_HOST`, on by default): bf16 in the file, next to nothing in VRAM.
-    weights = F.weight_bytes(facts, vision=vision, embedding=not F.exl3(facts))
+    entry = speculator_entry(req.speculator, model.doc.get("spec_models"))
+    own_head = entry is not None and not entry.get("model")
+    weights = F.weight_bytes(facts, vision=vision, embedding=not F.exl3(facts), mtp=own_head)
+    if entry is not None and entry.get("model") and drafter is not None:
+        # A drafter's weights as stored: an EXL3 one at its quantized size; DFlash shares
+        # its target's embedding and head, and stores none.
+        weights += F.weight_bytes(drafter, embedding=True)
     offloadable = _offloadable(req, facts, vision)
 
     if req.speculator and speculator_entry(req.speculator, model.doc.get("spec_models")) is None:
@@ -255,6 +264,9 @@ def render(name: str, req: Requirements, model: CatalogueEntry, quant: Catalogue
         # top of the tokens (`facts.effective_reserve`).
         reserve = F.sliding_reserve(facts, dtype, req.context, req.kv_reserve, req.concurrency)
         kv = F.kv_bytes(facts, req.context, dtype) * reserve
+        if entry is not None and (own_head or drafter is not None):
+            kv += F.draft_kv_bytes(facts, drafter if not own_head else None, req.context,
+                                   dtype) * reserve
         if degree > 1 and F.kv_replicated(facts):
             kv *= degree            # an MLA latent is every rank's whole, not its share
         short = weights + kv + overhead - budget

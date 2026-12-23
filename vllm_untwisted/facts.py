@@ -169,6 +169,35 @@ def kv_bytes(facts: dict, context: int, dtype: str = "auto") -> float:
     return full + sliding
 
 
+def head_layers(facts: dict) -> int:
+    """Layers a model's own draft head has (MTP): what its config says, else one."""
+    c = text_config(facts)
+    for key in ("num_nextn_predict_layers", "mtp_num_hidden_layers", "num_mtp_layers",
+                "mtp_num_layers"):
+        if isinstance(c.get(key), int) and c[key] > 0:
+            return c[key]
+    return 1
+
+
+def draft_kv_bytes(facts: dict, drafter: dict | None, context: int,
+                   dtype: str = "auto") -> float:
+    """A speculator's KV for one sequence of `context` tokens, beside its target's: a
+    drafter's own by its config -- DFlash2's sliding layers hold their window, not the
+    context -- or a head of the model's own, each layer a full-attention layer of the
+    target's shape."""
+    if drafter is not None:
+        return kv_bytes(drafter, context, dtype)
+    return head_layers(facts) * layer_bytes(facts, dtype)[0] * context
+
+
+def draft_token_bytes(facts: dict, drafter: dict | None, dtype: str = "auto") -> float:
+    """What a token more of context costs a speculator in KV: its full-attention layers only,
+    sliding ones being held to their window."""
+    if drafter is not None:
+        return layer_kinds(drafter)["full"] * layer_bytes(drafter, dtype)[0]
+    return head_layers(facts) * layer_bytes(facts, dtype)[0]
+
+
 def _request_window(facts: dict) -> dict[str, float] | None:
     out = {}
     for dtype in ("auto", "fp8"):

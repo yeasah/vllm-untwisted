@@ -1013,7 +1013,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                 cands = render.render(intent.name, req, model, quant, found, slot,
                                       manager.as_vllm_sees(),
                                       _ngram_source(quant.doc["repo"], req.revision),
-                                      _processor_of(model, found), _parts_offload())
+                                      _processor_of(model, found), _parts_offload(),
+                                      drafter=await _drafter_facts(req, model))
             except render.Unrenderable as exc:
                 out.append((slot, [], str(exc)))
                 continue
@@ -1466,7 +1467,9 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                     stop=lambda engine_id: stop_engines(app, engine_id),
                     publish=bus.publish, limit=body.limit, moe=moe,
                     max_context=max_context, survey=body.survey, quants=quants,
-                    kv_bytes=_kv_bytes(checkpoint), kv_shape=_kv_shape(checkpoint),
+                    kv_bytes=_kv_bytes(checkpoint, await _drafting(
+                        intent.requirements, store.get_entry(intent.model_id))),
+                    kv_shape=_kv_shape(checkpoint),
                     kv_split=not (checkpoint and facts.kv_replicated(checkpoint)), fetch=_fetch_weights,
                     confirms=fit.CONFIRMS if body.confirms is None else body.confirms,
                     bandwidth=lambda slot=slot, repo=quant.doc["repo"], revision=revision:
@@ -1803,11 +1806,37 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
             return None
         return lambda dtype: facts.sliding_shape(checkpoint, dtype)
 
-    def _kv_bytes(checkpoint):
-        """The headers' KV bytes a token, by dtype -- None without headers."""
+    def _kv_bytes(checkpoint, drafting: tuple[bool, dict | None] = (False, None)):
+        """The headers' KV bytes a token, by dtype -- None without headers. With a
+        speculator (`drafting`: whether, and its drafter's facts if it has its own), its
+        KV's too: vLLM's tokens of KV are both's, and predicted from the target's alone every
+        one was too many."""
         if not checkpoint:
             return None
-        return lambda dtype: facts.kv_bytes(checkpoint, 1, dtype)
+        speculating, drafter = drafting
+        return lambda dtype: facts.kv_bytes(checkpoint, 1, dtype) + (
+            facts.draft_token_bytes(checkpoint, drafter, dtype) if speculating else 0.0)
+
+    async def _drafter_facts(req, model) -> dict | None:
+        """The facts of an intent's speculator's own checkpoint, where it has one: its
+        weights and KV, counted beside the target's. None for a head of the model's own,
+        or a drafter whose facts cannot be read -- it is then measured, not predicted."""
+        from vllm_untwisted.requirements import speculator_entry
+        entry = speculator_entry(req.speculator if req else None,
+                                 (model.doc if model else {}).get("spec_models"))
+        if entry is None or not entry.get("model"):
+            return None
+        try:
+            return await _facts(entry["model"], str(entry.get("revision") or "main"))
+        except HTTPException:
+            return None
+
+    async def _drafting(req, model) -> tuple[bool, dict | None]:
+        """Whether an intent speculates, and its drafter's facts where it has its own."""
+        from vllm_untwisted.requirements import speculator_entry
+        entry = speculator_entry(req.speculator if req else None,
+                                 (model.doc if model else {}).get("spec_models"))
+        return entry is not None, await _drafter_facts(req, model)
 
     def _shape_of(checkpoint):
         """The longest context a checkpoint takes, and its MoE routing, if any."""
@@ -1911,7 +1940,9 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                 launch=lambda engine: launch(app, engine),
                 stop=lambda engine_id: stop_engines(app, engine_id),
                 publish=bus.publish, moe=moe, survey=True, quants=quants,
-                kv_bytes=_kv_bytes(checkpoint), kv_shape=_kv_shape(checkpoint),
+                kv_bytes=_kv_bytes(checkpoint, await _drafting(
+                    stand_in.requirements, store.get_entry(stand_in.model_id))),
+                kv_shape=_kv_shape(checkpoint),
                     kv_split=not (checkpoint and facts.kv_replicated(checkpoint)), fetch=_fetch_weights,
                 max_context=max_context,
                 bandwidth=lambda: fit.box_link(
@@ -2946,7 +2977,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                     cands = render.render(intent.name, one, model, entry, found[c.key], slot,
                                           manager.as_vllm_sees(),
                                           _ngram_source(entry.doc["repo"], c.revision),
-                                          _processor_of(model, found[c.key]), _parts_offload())
+                                          _processor_of(model, found[c.key]), _parts_offload(),
+                                          drafter=await _drafter_facts(req, model))
                 except render.Unrenderable as exc:
                     passed.append((c.key, f"it renders nothing here: {exc}"))
                     continue

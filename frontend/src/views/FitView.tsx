@@ -304,6 +304,23 @@ function SlotProgress({ slot, events }: { slot: string; events: FitEvent[] }) {
   );
 }
 
+interface SpecPoint { fill: number; tokens_per_s: number | null; mean_accepted: number | null }
+interface Speculation { shallow: SpecPoint; deep: SpecPoint | null; collapses?: boolean }
+
+/** What a start's speculator did: its rate and the tokens a step it kept, at no context and
+ * at depth (`speculation.probe`). */
+function SpeculationLine({ s }: { s: Speculation }) {
+  const at = (p: SpecPoint, where: string) => `${p.tokens_per_s ?? "?"} tok/s`
+    + (p.mean_accepted != null ? `, ${p.mean_accepted} a step` : "") + ` ${where}`;
+  return (
+    <span className={s.collapses ? "warn" : "quiet"}
+          title="decoding with its speculator, as the fit probed it once started">
+      {" "}· speculating: {at(s.shallow, "at no context")}
+      {s.deep ? `; ${at(s.deep, `at ${k(s.deep.fill)}`)}` : ""}
+    </span>
+  );
+}
+
 /** One start of a fit: what it was and how it went -- and, once stopped, its engine's last
  * lines, the only place why it came up short is often said. */
 function AttemptLine({ a }: { a: Record<string, unknown> }) {
@@ -318,6 +335,7 @@ function AttemptLine({ a }: { a: Record<string, unknown> }) {
       {a.backend ? <span className="quiet" title="the attention backend its log says it got"> ({String(a.backend)})</span> : null}
       {a.context ? ` at ${k(Number(a.context))}` : ""}: <b>{String(a.outcome)}</b>
       {a.detail ? ` -- ${String(a.detail)}` : ""}
+      {a.speculation ? <SpeculationLine s={a.speculation as Speculation} /> : null}
       {/* Under way: its engine's own page, with the log as it is written. */}
       {a.outcome === "starting" && a.run_id ? (
         <a className="quietlink" href={`#/engine/${encodeURIComponent(String(a.run_id))}`}> its engine →</a>

@@ -460,3 +460,24 @@ def test_a_speculator_never_verifies_on_fa2():
     for known, conf in (({"fp8": "FLASHINFER"}, c), ({}, c),
                         ({"fp8": "FLASH_ATTN"}, c.with_options(speculative_config=None))):
         assert R.speculation_backend(conf, known) == (conf, None)
+
+
+def test_a_speculator_s_weights_and_kv_are_counted_beside_the_target_s():
+    """A head of the model's own: its weights, left out unless it drafts, and a layer of the
+    target's KV a token. A drafter of its own: its weights as stored, and its KV by its own
+    config -- a sliding drafter's held to its window, whatever the context."""
+    f = facts(mtp=0.5)
+    plain = best(model=SPECULATING, facts=f).estimate
+    head = best(model=SPECULATING, facts=f, speculator={"method": "mtp"}).estimate
+    assert head.weights - plain.weights == pytest.approx(0.5 * GiB)
+    assert head.kv - plain.kv == pytest.approx(F.layer_bytes(f, "auto")[0] * 8192)
+    drafter = {**facts(weights=1.0), "config": {
+        "num_hidden_layers": 5, "num_key_value_heads": 8, "head_dim": 128,
+        "layer_types": ["sliding_attention"] * 5, "sliding_window": 2048}}
+    own = R.render("n", req(speculator={"method": "eagle", "model": "org/s-eagle"}),
+                   SPECULATING, QUANT, f, CARD, TWO, drafter=drafter)[0].estimate
+    assert own.weights - plain.weights == pytest.approx(1.0 * GiB)
+    window = 2047 + F.SLIDING_IN_FLIGHT
+    assert own.kv - plain.kv == pytest.approx(5 * F.layer_bytes(drafter, "auto")[1] * window)
+    assert F.draft_token_bytes(f, drafter) == 0.0                 # no full layer: no growth
+    assert F.draft_token_bytes(f, None) == F.layer_bytes(f, "auto")[0]

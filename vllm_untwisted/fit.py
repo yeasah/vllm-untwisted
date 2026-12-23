@@ -42,7 +42,7 @@ import httpx
 from vllm_untwisted import choose as C
 from vllm_untwisted import decode_cost as D
 from vllm_untwisted import facts as F
-from vllm_untwisted import selection
+from vllm_untwisted import selection, speculation
 from vllm_untwisted.engine import EngineConfig
 from vllm_untwisted.engine.state import FailureKind
 from vllm_untwisted.manager import Engine, NoRoom, Started
@@ -174,6 +174,12 @@ class Attempt:
     need: int | None = None
     #: The attention backend its language model got, as its log said (`logscan`).
     backend: str | None = None
+    #: Started with a speculator: its decode is not one token a step, so it is not timed as
+    #: the expert cache's (`measure_decode`) -- its slowdown is predicted from its placement
+    #: -- and teaches nothing of the model's resident time.
+    speculating: bool = False
+    #: Its speculator's rate and acceptance at no context and at depth (`speculation.probe`).
+    speculation: dict | None = None
     #: Its drafter's attention backend, where it has one: a workspace of its own -- Gemma's
     #: DFlash drafter on FlashInfer, its target on Triton (the user, 2026-12-23).
     draft_backend: str | None = None
@@ -742,7 +748,11 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
             record = started.record if started is not None else None
             facts = dict(record.facts) if record is not None else {}
             failure = record.failure if record is not None else None
-            if ready and "experts_vram_gib" in facts:
+            attempt.speculating = isinstance(config.option("speculative_config"), dict)
+            if ready and attempt.speculating:
+                attempt.speculation = await speculation.probe(record.port, engine.id,
+                                                              need.context)
+            elif ready and "experts_vram_gib" in facts:
                 attempt.decode = await measure_decode(record.port, engine.id)
                 if attempt.decode is not None:
                     hits = [m for line in engine.supervisor.log_tail(400)
@@ -775,6 +785,11 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
             failure_kind=failure.kind if failure else None,
             failure=(failure.summary if failure else engine.error))
         attempt.need = need_tokens(promised)
+        if (spec := attempt.speculation) and spec.get("collapses"):
+            attempt.detail += (f" -- its speculator collapses at depth: "
+                               f"{spec['deep']['tokens_per_s']:g} tok/s at "
+                               f"{spec['deep']['fill']:,} tokens of context, "
+                               f"{spec['shallow']['tokens_per_s']:g} at none")
         if promised.kv_reserve > need.kv_reserve + 1e-9 and attempt.outcome == SHORT:
             attempt.detail += (f" -- {max(need.concurrency, math.ceil(need.kv_reserve))} "
                                f"requests at once, each with its sliding window")
@@ -830,11 +845,13 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
 
     async def estimate(attempt: Attempt) -> D.Estimate | None:
         nonlocal link
-        if attempt.decode is None or moe is None or bandwidth is None:
+        if (attempt.decode is None and not attempt.speculating) or moe is None \
+                or bandwidth is None:
             return None
         if link is None:
             link = await bandwidth()   # with the trial stopped: the probe needs the card
-        est = _estimate(attempt, moe, link, prior)
+        est = (_predicted(attempt, moe, link, prior) if attempt.speculating
+               else _estimate(attempt, moe, link, prior))
         if est is not None:
             attempt.slowdown = round(est.slowdown, 4)
             attempt.resident_ms = round(est.resident_ms, 2)
@@ -1892,6 +1909,24 @@ def _shape(experts: dict[str, str], moe: tuple[int, int]) -> D.Shape | None:
 #: the model's starts with fewer misses say 13 -- and from that, every smaller quant
 #: predicted over 90% slower, 3.10bpw among them, which held within 35% (2026-12-13).
 TRUSTED_SLOWDOWN = 0.6
+
+
+def _predicted(attempt: Attempt, moe: tuple[int, int], link: D.Link | None,
+               prior: Prior | None) -> D.Estimate | None:
+    """A start with a speculator's slowdown: its experts' placement, as measured, costed
+    from the resident time measured before (`prior`) -- not from a decode of its own, whose
+    steps are a draft verified, not a token. The slowdown allowed is the expert cache's to
+    answer for, until it is judged with the speculator's gain (the user, 2026-12-23)."""
+    e = attempt.experts or {}
+    placement, shape = D.Placement.of(e), _shape(e, moe)
+    if placement is None or shape is None or link is None or prior is None:
+        return None
+    base = D.Estimate(prior.resident_ms, 0.0, prior.resident_ms)
+    est = D.predict(base, shape, placement, link, prior.scale)
+    # Its KV's decode cost lost performance too, as `predicted_slowdown` has it.
+    token = est.token_ms + prior.resident_ms * (F.kv_decode_time(attempt.kv_cache_dtype) - 1.0)
+    attempt.resident_from = prior.source      # never a source of a resident time itself
+    return D.Estimate(token, token - prior.resident_ms, prior.resident_ms)
 
 
 def _estimate(attempt: Attempt, moe: tuple[int, int], link: D.Link | None,

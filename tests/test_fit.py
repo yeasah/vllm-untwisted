@@ -3471,3 +3471,39 @@ async def test_a_draft_on_triton_by_vllm_s_choice_is_started_again_held_to_7(box
     assert kept.option("attention_backend") is None
     [f] = (await c.get("/api/intents/Coder/fits")).json()
     assert any("draft longer than 7" in a["detail"] for a in f["attempts"])
+
+
+async def test_a_speculator_s_start_is_probed_shallow_and_deep(box):
+    """Its rate and acceptance at no context and at depth -- what step 4 is to decide with --
+    kept with the fit; its decode not timed as the expert cache's."""
+    c, store, app = box
+    req = store.get_intent("Coder").requirements
+    store.update_intent("Coder", requirements=dataclasses.replace(
+        req, speculator={"method": "mtp", "tokens": 3}))
+    await run_fit(c, app, slot="card0")
+    [f] = (await c.get("/api/intents/Coder/fits")).json()
+    kept = [a for a in f["attempts"] if a["outcome"] == "fits"][-1]
+    spec = kept["speculation"]
+    assert spec["shallow"]["tokens_per_s"] and spec["shallow"]["per_position"] == [0.7, 0.48, 0.34]
+    assert spec["deep"]["fill"] == 32768 and spec["deep"]["prompt_tokens"] > 20_000
+    assert spec["collapses"] is False and kept["decode"] is None
+
+
+async def test_a_speculator_s_slowdown_is_predicted_from_its_placement(trading):
+    """Its decode is a draft verified a step, not a token: the slowdown allowed is judged by
+    its experts' placement as measured, at the resident time measured without one -- which
+    its own start never teaches (the user, 2026-12-23)."""
+    c, store, app = trading
+    slowdown_allowed(store, 0.20)
+    await run_fit(c, app, slot="card0")                       # resident time measured here
+    [plain] = [a for a in (await c.get("/api/intents/Coder/fits")).json()[0]["attempts"]
+               if a["outcome"] == "fits"][-1:]
+    req = store.get_intent("Coder").requirements
+    store.update_intent("Coder", requirements=dataclasses.replace(
+        req, speculator={"method": "mtp", "tokens": 2}))
+    await run_fit(c, app, slot="card0")
+    [f] = (await c.get("/api/intents/Coder/fits")).json()
+    spec = [a for a in f["attempts"] if a["outcome"] == "fits"][-1]
+    assert spec["decode"] is None and spec["speculation"] is not None
+    assert spec["slowdown"] == pytest.approx(plain["slowdown"], abs=0.02)
+    assert spec["resident_from"]

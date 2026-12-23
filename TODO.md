@@ -461,6 +461,29 @@ The event stream is the candidate because it already exists and the status page 
 another client of it. Not fake reasoning deltas -- rejected, see
 [docs/design.md](docs/design.md).
 
+## `speculator-fitting` -- The fit chooses whether to speculate, and how far
+
+A speculator chosen by hand is fitted (2026-12-23): rendered from the catalogue, never on FA2
+(Triton held to 7 drafts, FlashInfer where Triton refuses), never with turboquant KV, its
+weights and KV counted, and each start probed at no context and at depth
+(`speculation.probe`), a collapse flagged. Its slowdown is judged by its experts' placement,
+at the resident time measured without one; spec starts teach no resident time.
+
+What remains, the crux (the user, 2026-12-23):
+
+- **A holistic slowdown.** The bound is on effective speed against the model fully resident
+  with no speculator, not on placement alone: a 30% expert cache with a draft head that nets
+  15% is preferred over a 20% cache with none, under a 25% bound. Needs the speculator's gain
+  predicted for unstarted points -- acceptance (portable, pre-measured in the catalogue) and
+  the verify step's cost, which a plain decode at concurrency B(k+1) prices, expert traffic
+  included.
+- **The choice itself**: which speculator, if any, and its draft length, from the intent; a
+  way to force it off; manual until it is reliable.
+- **vLLM's knobs**: `num_speculative_tokens_per_batch_size` (k by batch, 0 past the
+  crossover) and a drafter `max_model_len` (speculation skipped past it, unconfirmed here).
+- **A prompt set** for acceptance: one prose prompt flatters it; code and tool calls differ.
+- Turboquant with a speculator stays banned until its wrong output is understood.
+
 ## `recipe-render` -- Recipes generated, not gathered by hand
 
 The plugin's recipes rendered from catalogue intents plus benchmark results, instead of
