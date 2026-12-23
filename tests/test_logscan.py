@@ -298,8 +298,20 @@ def test_a_start_s_attention_backend_is_its_language_model_s():
         (["(EngineCore pid=1) INFO [utils.py:415]   attention |    30 | GDN_ATTN "
           "| model.layers.[0-38].linear_attn",
           "(EngineCore pid=1) INFO [utils.py:415]   attention |    10 | FLASH_ATTN "
-          "| model.layers.[3-39].self_attn.attn"], "FLASH_ATTN")):
+          "| model.layers.[3-39].self_attn.attn"], "FLASH_ATTN"),
+        # A drafter's table after the target's, and its FlashInfer line: the target's still
+        # (Gemma on Triton, its DFlash drafter on FlashInfer, the user, 2026-12-23).
+        (["(EngineCore pid=1) INFO [utils.py:415] Backends selected for Gemma4ForConditionalGeneration (x):",
+          "(EngineCore pid=1) INFO [utils.py:415]   attention |    30 | TRITON_ATTN [kv_cache=fp8] "
+          "| language_model.model.layers.[0-29].self_attn.attn",
+          "(EngineCore pid=1) INFO [utils.py:415] Backends selected for DFlashQwen3ForCausalLM (z):",
+          "(EngineCore pid=1) INFO [utils.py:415]   attention |     5 | FLASHINFER [kv_cache=fp8] "
+          "| model.layers.[0-4].self_attn.attn",
+          "(EngineCore pid=1) INFO [flashinfer.py:1287] FlashInfer resolved query dtypes: "
+          "prefill=torch.bfloat16, decode=torch.bfloat16"], "TRITON_ATTN")):
         s = LogScanner()
         for line in lines:
             s.feed(line)
         assert s.facts.get("attention_backend") == want, lines
+        if any("DFlash" in line for line in lines):
+            assert s.facts.get("draft_attention_backend") == "FLASHINFER"

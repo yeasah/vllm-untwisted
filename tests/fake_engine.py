@@ -350,8 +350,20 @@ def main() -> int:
               f"token full attention not supported']", flush=True)
         return 1
     if chosen:
+        print("(EngineCore pid=1) INFO [utils.py:415] Backends selected for M (org/m):",
+              flush=True)
         print(f"(EngineCore pid=1) INFO [utils.py:415]   attention |    16 | {chosen:<14} "
               f"| model.layers.[0-15].self_attn.attn", flush=True)
+    # FAKE_DRAFT_BACKEND=BACKEND: a drafter's own table, after the target's -- and FlashInfer's
+    # line, which a drafter on it prints as a target would.
+    if args.speculative_config and (draft := os.environ.get("FAKE_DRAFT_BACKEND")):
+        print("(EngineCore pid=1) INFO [utils.py:415] Backends selected for DFlashQwen3ForCausalLM "
+              "(org/m-dflash):", flush=True)
+        print(f"(EngineCore pid=1) INFO [utils.py:415]   attention |     5 | {draft:<14} "
+              f"| model.layers.[0-4].self_attn.attn", flush=True)
+        if draft == "FLASHINFER":
+            print("(EngineCore pid=1) INFO [flashinfer.py:1287] FlashInfer resolved query dtypes: "
+                  "prefill=torch.bfloat16, decode=torch.bfloat16, decode_backend=xqa", flush=True)
     # FAKE_BACKEND_GIB=dtype=gib: a KV type whose attention backend takes that much past
     # the profile -- the summary above the same, less free after warmup (FlashInfer's
     # workspaces for nvfp4, 2026-12-13).

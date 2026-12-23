@@ -2622,6 +2622,10 @@ def test_types_all_on_flashinfer_are_not_priced_by_their_noise():
     assert set(costs) == {"auto", "fp8", "nvfp4"} and len(set(costs.values())) == 1
     assert costs["auto"] == pytest.approx(0.76, abs=0.02)
     assert fit.backend_costs(starts[:1]) == pytest.approx({"auto": 0.76})
+    # A drafter on FlashInfer costs its workspace, its target on Triton or not.
+    drafted = [fit.Attempt(n, d, 0.0, backend="TRITON_ATTN", draft_backend="FLASHINFER",
+                           memory=starts[n - 1].memory) for n, d in ((1, "auto"), (2, "fp8"))]
+    assert fit.backend_costs(drafted) == pytest.approx({"auto": 0.76, "fp8": 0.76}, abs=0.03)
     # A type on a free backend among them anchors as before, whichever it is.
     tri = start(4, "fp8", 2.27, "TRITON_ATTN")
     assert fit.backend_costs([starts[0], tri]) == pytest.approx({"auto": 0.76, "fp8": 0.0})
@@ -3409,3 +3413,23 @@ async def test_a_speculator_triton_will_not_take_goes_to_flashinfer(box, monkeyp
     assert kept.option("speculative_config")["num_speculative_tokens"] == 10
     model = store.find_entry("model", "Org/M").id
     assert not (store.observation(f"refused:{model}") or {}).get("kv")
+
+
+async def test_a_drafter_s_backend_cost_is_learned_apart(box, monkeypatch):
+    """A drafter's backend has a workspace of its own, which an engine without the drafter
+    does not pay: what a fit with a speculator measured is kept apart from the model's other
+    costs. Which backend each type gets is the target's, either way."""
+    c, store, app = box
+    monkeypatch.setenv("FAKE_DEFAULT_BACKEND", "auto=TRITON_ATTN,fp8=TRITON_ATTN")
+    monkeypatch.setenv("FAKE_DRAFT_BACKEND", "FLASHINFER")
+    monkeypatch.setenv("FAKE_BACKEND_GIB", "auto=0.0,fp8=0.0")
+    req = store.get_intent("Coder").requirements
+    store.update_intent("Coder", requirements=dataclasses.replace(
+        req, speculator={"method": "mtp"}))
+    await run_fit(c, app, slot="card0")
+    model = store.find_entry("model", "Org/M").id
+    [scope] = store.observation(f"backend:{model}")["scopes"]
+    assert scope["backends"] == {"auto": "TRITON_ATTN", "fp8": "TRITON_ATTN"}
+    assert not scope.get("costs") and scope["draft_costs"]
+    learned = (await c.get("/api/learned", params={"model": "Org/M"})).json()
+    assert learned["backend"][0]["draft_costs"] == scope["draft_costs"]

@@ -1449,7 +1449,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                 app.state.fit_accept = (slot.name, accept)
                 refused_before, learn_refusal = await _refusals(intent.model_id, slot)
                 measured_before = await _measured_before(intent, slot)
-                backend_before, backends_before, learn_backend = await _backend_costs(intent.model_id, slot)
+                backend_before, backends_before, learn_backend = await _backend_costs(
+                    intent.model_id, slot, bool(intent.requirements and intent.requirements.speculator))
                 result = await fit.fit_slot(
                     measured_before=measured_before,
                     backend_before=backend_before, backends_before=backends_before,
@@ -1667,10 +1668,13 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                         if g.index in slot.gpus})
         return tag, " ".join(cards)
 
-    async def _backend_costs(model_id: str | None, slot):
+    async def _backend_costs(model_id: str | None, slot, speculating: bool = False):
         """What each KV type's attention backend cost this base model's engines past the
         profile, as measured before (`fit.backend_costs`) -- on this software and kind of
-        card -- and how to keep what a fit measures."""
+        card -- and how to keep what a fit measures. With a speculator, its own: a drafter's
+        backend has a workspace of its own, not every engine of the model's (the user,
+        2026-12-23). Which backend each type gets is the target's, either way."""
+        field = "draft_costs" if speculating else "costs"
         if model_id is None:
             return {}, {}, None
         tag, hardware = await _scope(slot)
@@ -1680,7 +1684,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
             return (app.state.store.observation(key) or {}).get("scopes", [])
         mine = lambda s: (s.get("software"), s.get("hardware")) == (tag, hardware)  # noqa: E731
         here = next((s for s in scopes() if mine(s)), {})
-        before, backends = here.get("costs", {}), here.get("backends", {})
+        before, backends = here.get(field, {}), here.get("backends", {})
 
         def learn(costs: dict[str, float], seen: dict[str, str]) -> None:
             # And which backend each KV type got: what a cost belongs to, observed here --
@@ -1688,8 +1692,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
             now = scopes()
             kept = next((s for s in now if mine(s)), {})
             app.state.store.observe(key, {"scopes": [s for s in now if not mine(s)][
-                -(REFUSAL_SCOPES - 1):] + [{"software": tag, "hardware": hardware,
-                                            "costs": {**kept.get("costs", {}), **costs},
+                -(REFUSAL_SCOPES - 1):] + [{**kept, "software": tag, "hardware": hardware,
+                                            field: {**kept.get(field, {}), **costs},
                                             "backends": {**kept.get("backends", {}), **seen}}]})
         return before, backends, learn
 
@@ -1744,7 +1748,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                                 "why": s.get("why"), "software": s.get("software"),
                                 "hardware": s.get("hardware")})
         backend = [{"software": s.get("software"), "hardware": s.get("hardware"),
-                    "costs": s.get("costs") or {}, "backends": s.get("backends") or {}}
+                    "costs": s.get("costs") or {}, "backends": s.get("backends") or {},
+                    "draft_costs": s.get("draft_costs") or {}}
                    for s in (store.observation(f"backend:{base.id}") or {}).get("scopes", [])]
         return {"model": base.name, "refused": refused, "backend": backend}
 
@@ -1893,7 +1898,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
             checkpoint = await _facts(quant.doc["repo"], revision)
             max_context, moe = _shape_of(checkpoint)
             refused_before, learn_refusal = await _refusals(stand_in.model_id, slot)
-            backend_before, backends_before, learn_backend = await _backend_costs(stand_in.model_id, slot)
+            backend_before, backends_before, learn_backend = await _backend_costs(
+                stand_in.model_id, slot, bool(stand_in.requirements and stand_in.requirements.speculator))
             result = await fit.fit_slot(
                 backend_before=backend_before, backends_before=backends_before,
                     learn_backend=learn_backend,

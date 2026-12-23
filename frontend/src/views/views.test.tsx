@@ -610,14 +610,15 @@ describe("what fits learned of backends", () => {
     serve("/api/intents/int_1/fits", []);
     serve("/api/fit", null);
     serve("/api/learned?model=Org%2FM", { model: "Org/M", refused: [], backend: [
-      { costs: {}, backends: { auto: "FLASH_ATTN" }, software: "0.35", hardware: "sm_120" },
+      { costs: {}, backends: { auto: "FLASH_ATTN" }, draft_costs: { auto: 0.78 }, software: "0.35",
+        hardware: "sm_120" },
       { costs: { fp8: 0.76 }, backends: { fp8: "FLASHINFER", nvfp4: "FLASHINFER" }, software: "0.34",
         hardware: "sm_120" }] });
     vi.stubGlobal("fetch", async (path: string) => (path in responses
       ? new Response(JSON.stringify(responses[path])) : new Response("{}", { status: 404 })));
     render(<FitView />);
     const plain = (await screen.findByText("attention backends")).closest("li")!;
-    expect(plain.textContent).toContain("auto (FLASH_ATTN)");
+    expect(plain.textContent).toContain("auto (FLASH_ATTN); with a drafter auto 0.78 GiB");
     const costly = screen.getByText("backend costs").closest("li")!;
     expect(costly.textContent).toContain("fp8 0.76 GiB (FLASHINFER), nvfp4 (FLASHINFER)");
     window.location.hash = "";

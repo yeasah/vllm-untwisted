@@ -259,6 +259,10 @@ function LearnedFacts({ model }: { model: string }) {
               {[...new Set([...Object.keys(b.costs ?? {}), ...Object.keys(b.backends ?? {})])]
                 .map((d) => `${d}${b.costs?.[d] != null ? ` ${b.costs[d]} GiB` : ""}`
                   + (b.backends?.[d] ? ` (${b.backends[d]})` : "")).join(", ")}
+              {/* With a drafter, what its backend costs besides: kept apart, as engines
+                  without one do not pay it. */}
+              {Object.keys(b.draft_costs ?? {}).length > 0 && <>; with a drafter{" "}
+                {Object.entries(b.draft_costs!).map(([d, g]) => `${d} ${g} GiB`).join(", ")}</>}
               <span className="quiet"> ({where(b)})</span>{" "}
               <Act className="add" run={() => forget({ kind: "backend" })}>forget</Act>
             </li>

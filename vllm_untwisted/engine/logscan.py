@@ -194,6 +194,8 @@ EXPERTS: tuple[Pattern, ...] = (
 #: KV type another backend (the user, 2026-12-20).
 ATTENTION_ROW = re.compile(r"\battention\s*\|\s*\d+\s*\|\s*([A-Z][A-Z0-9_]*)[^|]*\|\s*(\S+)")
 FLASHINFER_RESOLVED = re.compile(r"FlashInfer resolved query dtypes")
+#: The head of a model's table of backends selected: one for the target, one for a drafter.
+BACKENDS_TABLE = re.compile(r"Backends selected for ")
 VISION_MODULES = re.compile(r"visual|vision|vit\.", re.I)
 #: A hybrid's linear layers' backends: no KV cache, so not what a KV type's cost is of --
 #: and listed first, ahead of its attention layers' (Qwen3.6's GDN, LFM3's short convs).
@@ -274,6 +276,8 @@ class LogScanner:
         self.facts: dict[str, str] = {}
         self.failure_kind: FailureKind | None = None
         self.failure_line: str | None = None
+        #: Tables of backends selected seen so far: the target's, then a drafter's.
+        self._tables = 0
 
     @property
     def compile_state(self) -> str:
@@ -297,12 +301,20 @@ class LogScanner:
         return "unknown"
 
     def _backend(self, line: str) -> None:
+        # One table of backends selected a model: the target's first, a drafter's after it.
+        # Gemma's on TRITON_ATTN, its DFlash drafter's on FlashInfer -- whose line said the
+        # whole start was FlashInfer's (the user, 2026-12-23).
+        if BACKENDS_TABLE.search(line):
+            self._tables += 1
+            return
         if FLASHINFER_RESOLVED.search(line):
-            self.facts["attention_backend"] = "FLASHINFER"
-        elif "attention_backend" not in self.facts and (m := ATTENTION_ROW.search(line)) \
-                and not VISION_MODULES.search(m.group(2)) \
+            # FlashInfer's own word: the target's where its table named nothing of its
+            # language model, else a drafter's, which its table says.
+            self.facts.setdefault("attention_backend", "FLASHINFER")
+        elif (m := ATTENTION_ROW.search(line)) and not VISION_MODULES.search(m.group(2)) \
                 and not LINEAR_BACKENDS.search(m.group(1)):
-            self.facts["attention_backend"] = m.group(1)
+            key = "attention_backend" if self._tables <= 1 else "draft_attention_backend"
+            self.facts.setdefault(key, m.group(1))
 
     def feed(self, line: str) -> None:
         self._backend(line)

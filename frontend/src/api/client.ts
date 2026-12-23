@@ -123,7 +123,9 @@ export interface Learned {
              software: string | null; hardware: string | null }[];
   backend: { software: string | null; hardware: string | null; costs: Record<string, number>;
              /** The attention backend each KV type got, as starts' logs said. */
-             backends?: Record<string, string> }[];
+             backends?: Record<string, string>;
+             /** With a drafter: its backend's cost besides, kept apart. */
+             draft_costs?: Record<string, number> }[];
 }
 
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
