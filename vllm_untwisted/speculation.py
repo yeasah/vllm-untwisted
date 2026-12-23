@@ -8,8 +8,11 @@ What `untwisted spec-sweep` measures with, and a fit measures a speculator's sta
 from __future__ import annotations
 
 import asyncio
+import functools
+import gzip
 import json
 import re
+from pathlib import Path
 
 import httpx
 
@@ -28,26 +31,51 @@ SPEC_PROMPTS = (
     "Write a detailed account, of about {words} words, of how a mountain hut warden prepares "
     "for a party of climbers caught out by an early snowfall.",
 )
-#: Words a context fill is made of: plain ones, in an order nothing can predict.
-FILL_WORDS = ("harbour field ledger copper window season orchard signal market winter "
-              "bridge garden letter engine valley candle meadow pocket thunder lantern "
-              "village shadow whistle marble harvest kettle compass ribbon tunnel blanket "
-              "granite feather mirror cottage beacon saddle basket chimney ladder pebble "
-              "quarry timber velvet anchor barrel canvas furnace glacier hammer island").split()
-#: Tokens a fill word comes to, about: a fill is sized by it where the engine cannot count.
+#: The context a deep point is measured at: a novel, in the public domain (`data/README.md`).
+NOVEL = Path(__file__).with_name("data") / "pride_and_prejudice.txt.gz"
+#: What is asked of it: about what was read, as the plugin's own bench asks for an analysis
+#: of a novel -- a realistic prompt, and a reply that depends on it (the user, 2026-12-23).
+FILL_TASK = ("Summarize the story so far, then say what you think happens next, in about "
+             "{words} words.")
+#: How much of a reply is kept with its figures: enough to see a loop in.
+SAMPLE_CHARS = 400
+#: Tokens a word of prose comes to, about: a fill is sized by it where the engine cannot
+#: count -- its prompt's tokens, as the engine counted them, are kept beside it.
 FILL_TOKENS_PER_WORD = 1.3
 #: vLLM's counters of what the drafter proposed and what was kept, by draft position.
 SPEC_ACCEPTED = "vllm:spec_decode_num_accepted_tokens_per_pos_total"
 SPEC_VERIFIED = "vllm:spec_decode_num_verified_tokens_per_pos_total"
 
-def fill_text(tokens: int) -> str:
-    """About `tokens` of context the reply does not depend on: a drafter is then guessing
-    the reply at that depth, and the step attending over all of it."""
-    import random
-    rng = random.Random(tokens)
-    words = [rng.choice(FILL_WORDS) for _ in range(int(tokens / FILL_TOKENS_PER_WORD))]
-    lines = (" ".join(words[i:i + 12]) + "." for i in range(0, len(words), 12))
-    return "\n".join(lines)
+@functools.cache
+def _novel() -> list[str]:
+    return gzip.decompress(NOVEL.read_bytes()).decode("utf-8").split("\n\n")
+
+
+def fill_text(tokens: int, start: float = 0.0) -> str:
+    """About `tokens` of a novel's text, whole paragraphs, from a share `start` of the way
+    through it -- wrapping round to its beginning: a real document at that depth, rather
+    than noise a model may only echo. Another `start` for each stream at once: the same text
+    on every stream would route every token through the same experts."""
+    if tokens <= 0:
+        return ""
+    paragraphs = _novel()
+    want = tokens / FILL_TOKENS_PER_WORD
+    out, words, at = [], 0, int(start % 1.0 * len(paragraphs))
+    while words < want and len(out) < len(paragraphs):
+        para = paragraphs[(at + len(out)) % len(paragraphs)]
+        out.append(para)
+        words += len(para.split())
+    return "\n\n".join(out)
+
+
+def ask(fill: int, stream: int, streams: int, tokens: int) -> str:
+    """What one stream of a point asks: with no fill, its own writing prompt; with one, a
+    part of the novel of its own and a task about what it read."""
+    words = tokens // 2
+    if not fill:
+        return SPEC_PROMPTS[stream % len(SPEC_PROMPTS)].format(words=words)
+    text = fill_text(fill, stream / max(streams, 1))
+    return f"Read the following text:\n\n{text}\n\n{FILL_TASK.format(words=words)}"
 
 
 def spec_positions(metrics: str) -> tuple[list[int], list[int]]:
@@ -72,6 +100,7 @@ async def stream_reply(direct: httpx.AsyncClient, served: str, content: str,
     began = _time.monotonic()
     first = end = None
     made = prompt = 0
+    sample = ""
     async with direct.stream("POST", "/v1/chat/completions", json={
             "model": served, "temperature": 0, "max_tokens": tokens, "stream": True,
             "stream_options": {"include_usage": True},
@@ -83,15 +112,19 @@ async def stream_reply(direct: httpx.AsyncClient, served: str, content: str,
                 continue
             chunk = json.loads(line[6:])
             # A token of thinking is a token: reasoning streams apart from the answer.
-            if any((c.get("delta") or {}).get(k) for c in chunk.get("choices") or ()
-                   for k in ("content", "reasoning_content", "reasoning")):
+            said = "".join(str((c.get("delta") or {}).get(k) or "")
+                           for c in chunk.get("choices") or ()
+                           for k in ("reasoning_content", "reasoning", "content"))
+            if said:
                 end = _time.monotonic()
                 first = first or end
+                if len(sample) < SAMPLE_CHARS:
+                    sample += said
             if chunk.get("usage"):
                 made = chunk["usage"].get("completion_tokens") or made
                 prompt = chunk["usage"].get("prompt_tokens") or prompt
     return {"tokens": made, "prompt_tokens": prompt, "began": began,
-            "first": first, "end": end}
+            "first": first, "end": end, "sample": sample[:SAMPLE_CHARS]}
 
 
 async def measure_point(direct: httpx.AsyncClient, served: str, streams: int, fill: int,
@@ -100,10 +133,7 @@ async def measure_point(direct: httpx.AsyncClient, served: str, streams: int, fi
     tokens of context -- the decode rate of them all, and of what the drafter proposed in
     them, how much was kept at each position (its counters' growth over the point)."""
     before = spec_positions((await direct.get("/metrics")).text)
-    filler = fill_text(fill)
-    asks = [(f"{filler}\n\n" if filler else "")
-            + SPEC_PROMPTS[i % len(SPEC_PROMPTS)].format(words=tokens // 2)
-            for i in range(streams)]
+    asks = [ask(fill, i, streams, tokens) for i in range(streams)]
     got = await asyncio.gather(*(stream_reply(direct, served, a, tokens) for a in asks))
     after = spec_positions((await direct.get("/metrics")).text)
     point = {"concurrency": streams, "fill": fill}
@@ -121,6 +151,9 @@ async def measure_point(direct: httpx.AsyncClient, served: str, streams: int, fi
             "per_stream": round(sum(rates) / len(rates), 1) if rates else None,
             "prefill_s": round(max(g["first"] - g["began"] for g in got if g["first"]), 2)
             if any(g["first"] for g in got) else None,
+            # How a reply began: a drafter's figures too good to be true beside a reply
+            # caught in a loop are the loop's, not the drafter's.
+            "sample": got[0].get("sample") or "",
             "accepted": accepted, "verified": verified,
             # Of the drafts, how many kept each position: the rate a longer draft is
             # worth having for.

@@ -3320,10 +3320,18 @@ def test_a_long_speculator_label_keeps_its_draft_length():
 
 
 def test_a_context_fill_is_about_the_tokens_asked_and_the_same_each_time():
-    from vllm_untwisted.cli import FILL_TOKENS_PER_WORD, fill_text
+    """A novel's text, whole paragraphs, at least the tokens asked and about that many; each
+    stream of a point its own part of it, and a task about what it read (the user,
+    2026-12-23) -- not random words, which a model may only echo."""
+    from vllm_untwisted.speculation import FILL_TOKENS_PER_WORD, ask, fill_text
     text = fill_text(4096)
-    assert abs(len(text.split()) * FILL_TOKENS_PER_WORD - 4096) < 10
+    tokens = len(text.split()) * FILL_TOKENS_PER_WORD
+    assert 4096 <= tokens < 4096 + 600 and text.startswith("Chapter I.")
     assert fill_text(4096) == text and fill_text(0) == ""
+    assert fill_text(4096, 0.5) != text                      # another stream, another part
+    deep = ask(4096, 1, 2, 256)
+    assert deep.startswith("Read the following text:") and "Summarize the story" in deep
+    assert "lighthouse" in ask(0, 0, 1, 256)                 # no fill: a writing prompt
 
 
 def test_a_sweep_option_is_read_as_json_where_it_is():
@@ -3487,6 +3495,7 @@ async def test_a_speculator_s_start_is_probed_shallow_and_deep(box):
     assert spec["shallow"]["tokens_per_s"] and spec["shallow"]["per_position"] == [0.7, 0.48, 0.34]
     assert spec["deep"]["fill"] == 32768 and spec["deep"]["prompt_tokens"] > 20_000
     assert spec["collapses"] is False and kept["decode"] is None
+    assert spec["shallow"]["sample"].startswith("t0t1")        # how its reply began
 
 
 async def test_a_speculator_s_slowdown_is_predicted_from_its_placement(trading):
