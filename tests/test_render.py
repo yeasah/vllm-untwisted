@@ -403,3 +403,36 @@ def test_offload_names_parts_where_the_plugin_takes_them():
     assert parted.config.option("cpu_offload_params") == ["part:experts", "part:vision"]
     assert R.render("n", r, MODEL, QUANT, f, CARD, TWO)[0].config.option(
         "cpu_offload_params") == ["experts", "visual"]
+
+
+SPECULATING = CatalogueEntry("cat_s", "model", "", "Org/S", None, {"spec_models": [
+    {"method": "mtp", "num_speculative_tokens": 3},
+    {"method": "eagle", "model": "org/s-eagle", "num_speculative_tokens": 3,
+     "max_model_len": 65536}]}, "shipped", False)
+
+
+def test_a_speculator_is_rendered_as_the_catalogue_lists_it():
+    """The model's own head read at the target's revision -- a repo of a branch per bit rate
+    would give it another's -- a drafter's repo at its own; a draft length the intent asks;
+    a drafter's context no longer than the target's, which vLLM refuses rather than caps."""
+    o = best(model=SPECULATING, speculator={"method": "mtp"}).config.options
+    assert o["speculative_config"] == {"method": "mtp", "num_speculative_tokens": 3,
+                                       "revision": "4.0bpw"}
+    o = best(model=SPECULATING, speculator={"method": "eagle", "model": "org/s-eagle",
+                                            "tokens": 2}).config.options
+    assert o["speculative_config"] == {"method": "eagle", "model": "org/s-eagle",
+                                       "num_speculative_tokens": 2, "max_model_len": 8192}
+    assert "speculative_config" not in best(model=SPECULATING).config.options
+
+
+def test_turboquant_is_never_rendered_with_a_speculator():
+    """It gave dramatically wrong output with one (the user, 2026-12-23)."""
+    dtypes = lambda **kw: [c.config.option("kv_cache_dtype") or "auto" for c in  # noqa: E731
+                           R.render("n", req(**kw), SPECULATING, QUANT, facts(), CARD, TWO)]
+    assert "turboquant_4bit_nc" in dtypes()
+    assert "turboquant_4bit_nc" not in dtypes(speculator={"method": "mtp"})
+
+
+def test_a_speculator_the_catalogue_no_longer_lists_is_unrenderable():
+    with pytest.raises(R.Unrenderable, match="no longer lists"):
+        best(model=SPECULATING, speculator={"method": "dflash", "model": "gone/drafter"})

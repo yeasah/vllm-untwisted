@@ -20,6 +20,12 @@ from vllm_untwisted.store import Store
 CATALOGUE = """\
     models:
     - model: 'Org/Base'
+      spec_models:
+      - method: 'mtp'
+        num_speculative_tokens: 3
+      - method: 'dflash'
+        model: 'org/base-dflash'
+        num_speculative_tokens: 7
       quants:
       - name: 'EXL3'
         repo: 'org/base-exl3'
@@ -82,6 +88,9 @@ def test_an_intent_needs_requirements_or_a_configuration(store):
     ({"prefer": ("speed",)}, "cannot prefer"),
     ({"prefer": ("context", "context")}, "at most once"),
     ({"max_slowdown": 1.5}, "between 0 and 1"),
+    ({"speculator": {"method": "eagle"}}, "no speculator eagle"),
+    ({"speculator": {"method": "dflash", "model": "org/other-dflash"}}, "no speculator"),
+    ({"speculator": {"method": "mtp", "tokens": 0}}, "1 to 32"),
 ])
 def test_requirements_are_checked_when_stated(store, kw, why):
     with pytest.raises(ValueError, match=why):
@@ -213,3 +222,14 @@ def test_loras_in_a_batch_are_between_one_and_one_per_sequence(store):
     assert store.get_intent(add(store, concurrency=4, loras=4)).requirements.loras == 4
     with pytest.raises(ValueError, match="LoRAs in one batch"):
         add(store, handle="more", concurrency=2, loras=3)
+
+
+def test_a_speculator_is_one_the_catalogue_lists_for_the_base_model(store):
+    """Named by what it is -- its method, and its drafter's repo where it has one -- with a
+    draft length of its own if asked; stored as said, and kept through the document."""
+    iid = add(store, speculator={"method": "dflash", "model": "org/base-dflash", "tokens": 5})
+    got = store.get_intent(iid).requirements
+    assert got.speculator == {"method": "dflash", "model": "org/base-dflash", "tokens": 5}
+    assert Requirements.from_doc(got.to_doc()).speculator == got.speculator
+    assert add(store, "h2", speculator={"method": "mtp"}).startswith("int")
+    assert Requirements.from_doc({"quant": "q"}).speculator is None

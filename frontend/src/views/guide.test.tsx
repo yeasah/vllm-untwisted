@@ -12,8 +12,9 @@ const point = (dtype: string, context: number, slowdown: number, feasible: boole
 interface Asked { at_least: { context: number }; at_most: { slowdown: number };
                   exclude: { kv_cache_dtype?: string[] } }
 
-function setup({ toolParser = false } = {}) {
+function setup({ toolParser = false, specModels = undefined as unknown[] | undefined } = {}) {
   serve("/api/catalogue", [{ id: "cat_m", name: "Org/M", ...(toolParser ? { tool_parser: "x" } : {}),
+                             ...(specModels ? { spec_models: specModels } : {}),
                              entries: { quant: [{ id: "cat_q", name: "EXL3", repo: "org/m" }] } }]);
   serve("/api/box", {
     gpus: [{ index: 0, total_gib: 15.9, name: "RTX" }],
@@ -715,6 +716,8 @@ describe("guide, waiting rather than guessing", () => {
       weights_gib: 4, vision_gib: 0 } }))));
     const select = (await screen.findByText(/^At least this context/)).closest("label")!.querySelector("select")!;
     expect([...select.options].map((o) => Number(o.value))).toContain(1048576);
+    // Not held for the tests after: they would each wait on an answer that never comes.
+    vi.stubGlobal("fetch", previous);
   });
 
   it("takes a handle, and goes straight to fitting, without a survey", async () => {
@@ -874,5 +877,43 @@ describe("guide, a sliding-window model's concurrency", () => {
     await chooseModel("N");
     fireEvent.click(screen.getByText(/· Concurrency$/));
     await waitFor(() => expect(most().value).toBe("4"));
+  });
+});
+
+describe("guide, a speculator", () => {
+  it("is none until chosen, then one the catalogue lists, with a draft length if asked", async () => {
+    const { created } = setup({ specModels: [{ method: "mtp", num_speculative_tokens: 3 },
+      { method: "dflash", model: "org/m-dflash", num_speculative_tokens: 7 }] });
+    render(<Guide />);
+    await chooseModel();
+    fireEvent.click(screen.getByText(/· Use$/));
+    const pick = (await screen.findByText(/^Speculative decoding/)).closest("label")!.querySelector("select")!;
+    expect(pick.value).toBe("-1");
+    expect([...pick.options].map((o) => o.textContent)).toEqual(
+      ["none", "mtp (its own head)", "dflash org/m-dflash"]);
+    fireEvent.change(pick, { target: { value: "1" } });
+    const tokens = screen.getByText(/^Draft tokens/).closest("label")!.querySelector("input")!;
+    expect(tokens.placeholder).toBe("7");
+    fireEvent.change(tokens, { target: { value: "5" } });
+    fireEvent.click(screen.getByText(/· Priorities$/));
+    fireEvent.change(screen.getByPlaceholderText("e.g. coder"), { target: { value: "coder" } });
+    fireEvent.click(screen.getByText("Create it"));
+    await waitFor(() => expect(created.length).toBe(1));
+    expect((created[0].requirements as { speculator: unknown }).speculator).toEqual(
+      { method: "dflash", model: "org/m-dflash", tokens: 5 });
+  });
+
+  it("is not asked for where the model lists none", async () => {
+    const { created } = setup();
+    render(<Guide />);
+    await chooseModel();
+    fireEvent.click(screen.getByText(/· Use$/));
+    await screen.findByText(/^At least this context/);
+    expect(screen.queryByText(/^Speculative decoding/)).toBeNull();
+    fireEvent.click(screen.getByText(/· Priorities$/));
+    fireEvent.change(screen.getByPlaceholderText("e.g. coder"), { target: { value: "coder" } });
+    fireEvent.click(screen.getByText("Create it"));
+    await waitFor(() => expect(created.length).toBe(1));
+    expect((created[0].requirements as { speculator: unknown }).speculator).toBeNull();
   });
 });

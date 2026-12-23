@@ -218,6 +218,12 @@ export interface Settings {
   models_owned_by: string;
 }
 
+export interface SpecModel {
+  method?: string;
+  model?: string;
+  num_speculative_tokens?: number;
+}
+
 export interface CatalogueModel {
   id: string;
   name: string;
@@ -227,6 +233,9 @@ export interface CatalogueModel {
   use?: "agentic";
   /** A practical minimum card, GiB, in common sizes; absent for one that fits anywhere. */
   min_vram?: number;
+  /** Its speculators, as the catalogue lists them: a method, a drafter's repo (none for a
+   * head of the model's own), a draft length. */
+  spec_models?: SpecModel[];
   entries: {
     quant: { id: string; name: string; repo: string; revisions?: string }[];
     mode?: CatalogueEntry[];

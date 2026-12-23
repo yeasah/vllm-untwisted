@@ -65,7 +65,11 @@ interface Draft {
   surveyKey: string | null;
   /** The intent being edited, if this draft is one -- saved over it rather than anew. */
   editing: string | null;
+  /** A catalogue speculator, and a draft length other than its own; null for none. */
+  speculator?: Speculator | null;
 }
+
+interface Speculator { method?: string; model?: string; tokens?: number }
 
 // Tools and reasoning on: they cost nothing, and most harnesses assume both (offered only
 // where the model has the parser). Four requests at once: next to nothing on its own, and
@@ -112,6 +116,7 @@ export function draftOf(intent: {
     degraded: (req as { degraded?: number }).degraded ?? 0,
     minSlotGib: (req as { min_slot_gib?: number }).min_slot_gib ?? 0,
     steadySlowdown: (req as { steady_slowdown?: number }).steady_slowdown ?? 0.02,
+    speculator: req.speculator ?? null,
     // On the last pane, where saving is: an edit seldom starts from the model.
     pane: "explore",
   };
@@ -406,6 +411,12 @@ export function Guide({ edit = false }: { edit?: boolean }) {
   const hostCap = box?.memory ? Math.round(((box.memory.limit_gib ?? box.memory.total_gib)
     - (wanted.vision ? PROCESSOR_CACHE_GIB * 2 : 0)) * 10) / 10 : null;
   const offloadTotal = moe ? offloadGib : families.includes("vision") ? visionGib : 0;
+  // A speculator the model still lists: one chosen for another model, or since withdrawn, is
+  // not asked for.
+  const specModels = entry?.spec_models ?? [];
+  const specOf = (s: Speculator | null | undefined) => s ? specModels.find((m) =>
+    (m.model ?? null) === (s.model ?? null) && (!s.method || m.method === s.method)) ?? null : null;
+  const speculator = specOf(draft.speculator) ? draft.speculator ?? null : null;
 
   /** The intent as drafted. `broad` is what a survey resolves: the rule without its limits,
    * so every evaluation after can apply the limits as they move, without another start.
@@ -431,11 +442,12 @@ export function Guide({ edit = false }: { edit?: boolean }) {
       degraded: draft.degraded ?? 0,
       min_slot_gib: draft.minSlotGib ?? 0,
       steady_slowdown: draft.steadySlowdown ?? 0.02,
+      speculator,
     };
   };
   // What the survey measured: the quant choice, and the modes -- whose adapters take VRAM.
   const surveyKey = JSON.stringify([...(quantMode === "exact" ? [model, "exact", quant, revision]
-    : [model, quantMode, rule.family]), [...draft.modes].sort()]);
+    : [model, quantMode, rule.family]), [...draft.modes].sort(), speculator]);
 
   // -- download, then survey -----------------------------------------------------------
   const [download, setDownload] = useState<{ bytes: number; total: number | null } | null>(null);
@@ -820,6 +832,31 @@ export function Guide({ edit = false }: { edit?: boolean }) {
                        onChange={(e) => update({ features: { ...features, [f]: e.target.checked } })} /> {FEATURE_LABELS[f]}
               </label>
             ))}
+          </div>
+        )}
+        {specModels.length > 0 && (
+          <div className="row">
+            <label title={SPECULATOR_HINT}>Speculative decoding
+              <select value={speculator ? specModels.indexOf(specOf(speculator)!) : -1}
+                      onChange={(e) => {
+                        const m = specModels[Number(e.target.value)];
+                        update({ speculator: m ? { method: m.method, model: m.model } : null });
+                      }}>
+                <option value={-1}>none</option>
+                {specModels.map((m, i) => <option key={i} value={i}>{specLabel(m)}</option>)}
+              </select>
+              <span className="hint">{SPECULATOR_HINT}</span>
+            </label>
+            {speculator && (
+              <label>Draft tokens
+                <input type="number" min={1} max={32}
+                       placeholder={String(specOf(speculator)?.num_speculative_tokens ?? "")}
+                       value={speculator.tokens ?? ""}
+                       onChange={(e) => update({ speculator: { ...speculator,
+                         tokens: e.target.value ? Number(e.target.value) : undefined } })} />
+                <span className="hint">empty: the catalogue's</span>
+              </label>
+            )}
           </div>
         )}
         </>}
@@ -1275,6 +1312,15 @@ const FEATURE_HINTS: Record<string, string> = {
   vision: "take images, held to about 1 megapixel each -- what its vision tower is profiled for; "
     + "video and audio, where the model takes them, are kept off",
 };
+/** What a speculator is for, and where it does not pay: chosen by hand until fitting can be
+ * trusted to choose (the user's sweeps, `untwisted spec-sweep`, 2026-12-22). */
+const SPECULATOR_HINT = "faster replies to one or two requests at a time, most on dense models; "
+  + "little or a loss at high concurrency, and on MoE models with experts in host RAM";
+
+export function specLabel(m: { method?: string; model?: string }): string {
+  return `${m.method ?? "draft"} ${m.model ?? "(its own head)"}`;
+}
+
 /** vLLM's processor cache with images on, GiB: kept twice (`inputs.PROCESSOR_CACHE_GIB`). */
 const PROCESSOR_CACHE_GIB = 0.5;
 

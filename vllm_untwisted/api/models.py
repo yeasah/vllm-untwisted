@@ -217,6 +217,15 @@ class Offload(BaseModel):
     families: list[str] = Field(default_factory=list)
 
 
+class Speculator(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    method: str | None = None
+    #: The drafter's repo; None for a head of the model's own (MTP, DFly).
+    model: str | None = None
+    #: Draft tokens; None for the catalogue's.
+    tokens: int | None = None
+
+
 class RequirementsIn(BaseModel):
     """What an intent needs (`requirements.py`): floors and ceilings that must hold, values
     ruled out, and what to maximize above the bounds, in order."""
@@ -240,6 +249,8 @@ class RequirementsIn(BaseModel):
     min_slot_gib: float = 0.0
     #: The band a fit holds steady within, of the slowdown allowed (`requirements.py`).
     steady_slowdown: float = 0.02
+    #: A catalogue speculator, and a draft length other than its own; None for none.
+    speculator: Speculator | None = None
 
 
 class IntentIn(BaseModel):

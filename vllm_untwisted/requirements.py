@@ -112,6 +112,11 @@ class Requirements:
     #: does what the bounds say, a larger band spares downloads at the cost of a little
     #: speed (the user, 2026-12-12).
     steady_slowdown: float = 0.02  # STEADY_SLOWDOWN
+    #: A catalogue speculator of the base model, by what it is -- `{"method": "mtp"}`, or
+    #: `{"method": "dflash", "model": "z-lab/..."}` -- and `tokens`, a draft length other
+    #: than the catalogue's. None for none. Chosen by hand, until fitting can be trusted to
+    #: choose (the user, 2026-12-23).
+    speculator: dict | None = None
 
     def to_doc(self) -> dict:
         """As stored and as the API states it: bounds, exclusions, priorities."""
@@ -129,6 +134,7 @@ class Requirements:
             "degraded": self.degraded,
             "min_slot_gib": self.min_slot_gib,
             "steady_slowdown": self.steady_slowdown,
+            "speculator": self.speculator,
         }
 
     @classmethod
@@ -159,7 +165,8 @@ class Requirements:
             select=doc.get("select"), degraded=float(doc.get("degraded") or 0.0),
             min_slot_gib=float(doc.get("min_slot_gib") or 0.0),
             steady_slowdown=float(doc["steady_slowdown"]) if doc.get("steady_slowdown")
-            is not None else STEADY_SLOWDOWN)
+            is not None else STEADY_SLOWDOWN,
+            speculator=_speculator(doc.get("speculator")))
 
     def allows(self, what: str, value: str) -> bool:
         return value not in self.exclude.get(what, ())
@@ -253,7 +260,44 @@ def check(req: Requirements, store, model_id: str | None) -> Requirements:
         raise ValueError("an image size means nothing without vision")
     if "vision" in req.offload and not req.vision:
         raise ValueError("there is no vision tower to offload without vision")
+    if req.speculator is not None:
+        model = store.get_entry(model_id)
+        if speculator_entry(req.speculator, (model.doc if model else {}).get("spec_models")) \
+                is None:
+            raise ValueError(f"the base model has no speculator {speculator_name(req.speculator)}")
+        tokens = req.speculator.get("tokens")
+        if tokens is not None and (isinstance(tokens, bool) or not isinstance(tokens, int)
+                                   or not 1 <= tokens <= MAX_DRAFT_TOKENS):
+            raise ValueError(f"a draft is 1 to {MAX_DRAFT_TOKENS} tokens, not {tokens!r}")
     return Requirements.from_doc({**req.to_doc(), "quant": quant.id})
+
+
+#: The longest draft a speculator may be asked for.
+MAX_DRAFT_TOKENS = 32
+
+
+def _speculator(doc) -> dict | None:
+    """A speculator as stored: what it is, and a draft length if one was asked for."""
+    if not doc:
+        return None
+    return {k: doc[k] for k in ("method", "model", "tokens") if doc.get(k) is not None}
+
+
+def speculator_name(spec: dict) -> str:
+    """A speculator as said: its method, and its drafter's repo or that it is the model's own."""
+    return f"{spec.get('method') or 'draft'} {spec.get('model') or '(its own head)'}"
+
+
+def speculator_entry(spec: dict | None, entries) -> dict | None:
+    """The catalogue entry a requirement names: the same method and drafter -- a drafter
+    named alone matches the entry of that drafter whatever its method."""
+    if not spec:
+        return None
+    for entry in entries or ():
+        if (entry.get("model") or None) == (spec.get("model") or None) and (
+                not spec.get("method") or entry.get("method") == spec["method"]):
+            return entry
+    return None
 
 
 def _check_select(req: Requirements) -> None:

@@ -109,6 +109,8 @@ async def box(tmp_path, monkeypatch):
     path.write_text(textwrap.dedent("""\
         models:
         - model: 'Org/M'
+          spec_models:
+          - {method: 'mtp', num_speculative_tokens: 3}
           quants:
           - name: 'EXL3'
             repo: 'org/m-exl3'
@@ -373,6 +375,8 @@ async def test_a_fit_is_judged_against_what_it_kept(box):
     assert stale == [] and better[0].startswith("the priorities changed")
     stale, _ = await judged(c, store, tools=True)
     assert stale == ["the intent's features have changed"]
+    stale, _ = await judged(c, store, speculator={"method": "mtp"})
+    assert stale == ["the intent's speculator has changed"]
 
 
 async def test_a_fit_from_before_it_recorded_what_it_kept_is_judged_strictly(box):
@@ -3327,3 +3331,17 @@ def test_the_spec_sweep_s_repeated_options_add_up():
     assert dict(args.set) == {"attention_backend": "FLASHINFER", "kv_cache_dtype": "bfloat16"}
     assert args.only == ["Qwen3.6", "Qwen3.8"] and args.speculators == ["mtp", "z-lab/"]
     assert args.concurrency == [1] and args.fill == [0]
+
+
+async def test_a_fit_with_a_speculator_keeps_it_and_never_turboquant(box):
+    """Chosen by hand in the intent, rendered into every candidate, kept with the fit: the
+    model's own head at the quant's revision -- and turboquant KV never with it."""
+    c, store, app = box
+    req = store.get_intent("Coder").requirements
+    store.update_intent("Coder", requirements=dataclasses.replace(
+        req, speculator={"method": "mtp", "tokens": 2}))
+    events = await run_fit(c, app, slot="card0")
+    kept = store.get("Coder @ card0").config
+    assert kept.option("speculative_config") == {"method": "mtp", "num_speculative_tokens": 2,
+                                                 "revision": req.revision}
+    assert all(d != "turboquant_4bit_nc" for d, _ in attempts(events))

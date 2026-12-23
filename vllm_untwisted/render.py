@@ -39,7 +39,7 @@ from vllm_untwisted import inputs, ngram_share
 from vllm_untwisted.engine.config import EngineConfig
 from vllm_untwisted.placement import WHOLE_BOX, Gpu
 from vllm_untwisted.requirements import KV_DTYPES as _ALL_KV_DTYPES, PRECISION
-from vllm_untwisted.requirements import Requirements
+from vllm_untwisted.requirements import Requirements, speculator_entry, speculator_name
 from vllm_untwisted.store import CatalogueEntry, Slot
 
 GiB = 2**30
@@ -138,6 +138,30 @@ def out_of_reach(candidates: Sequence[Candidate], what: str = "") -> str | None:
             f"{e.budget / GiB:.1f} GiB")
 
 
+#: KV types never rendered with a speculator: turboquant with one gave dramatically wrong
+#: output, a correctness fault, banned until it is understood (the user, 2026-12-23).
+SPECULATOR_BANNED_KV = ("turboquant_4bit_nc",)
+
+
+def speculative_config(req: Requirements, model: CatalogueEntry) -> dict | None:
+    """The intent's speculator as vLLM's `speculative_config`: the catalogue's entry, its
+    draft length if the intent asks another. A head inside the checkpoint (MTP, DFly) is read
+    at the target's revision, which vLLM does not take from the target by itself: from a repo
+    with a branch per bit rate it would load another's (the user, 2026-12-20)."""
+    entry = speculator_entry(req.speculator, model.doc.get("spec_models"))
+    if entry is None:
+        return None
+    out = {k: v for k, v in entry.items() if v is not None}
+    if req.speculator.get("tokens"):
+        out["num_speculative_tokens"] = req.speculator["tokens"]
+    if not out.get("model") and req.revision != "main":
+        out["revision"] = req.revision
+    # A drafter's own context longer than its target's is refused, not capped.
+    if int(out.get("max_model_len") or 0) > req.context:
+        out["max_model_len"] = req.context
+    return out
+
+
 class Unrenderable(ValueError):
     """Nothing can be rendered for this slot at all, and why."""
 
@@ -175,10 +199,15 @@ def render(name: str, req: Requirements, model: CatalogueEntry, quant: Catalogue
     weights = F.weight_bytes(facts, vision=vision, embedding=not F.exl3(facts))
     offloadable = _offloadable(req, facts, vision)
 
+    if req.speculator and speculator_entry(req.speculator, model.doc.get("spec_models")) is None:
+        raise Unrenderable(f"the catalogue no longer lists the speculator "
+                           f"{speculator_name(req.speculator)}")
     candidates = []
     for dtype in KV_DTYPES:
         if not req.allows("kv_cache_dtype", dtype):
             continue   # ruled out by the intent, whatever it would win
+        if req.speculator and dtype in SPECULATOR_BANNED_KV:
+            continue   # wrong output, not slow (`SPECULATOR_BANNED_KV`)
         # The reserve as the promise takes it: with sliding layers, a window a request on
         # top of the tokens (`facts.effective_reserve`).
         reserve = F.sliding_reserve(facts, dtype, req.context, req.kv_reserve, req.concurrency)
@@ -316,6 +345,10 @@ def _config(name: str, req: Requirements, model: CatalogueEntry, quant: Catalogu
                         "what the host does not use" if _expert_cache(req, facts) else ""))
     if req.concurrency > THROUGHPUT_PAST:
         options["performance_mode"] = "throughput"
+    if spec := speculative_config(req, model):
+        options["speculative_config"] = spec
+        notes.append(f"drafts {spec.get('num_speculative_tokens')} tokens with "
+                     f"{speculator_name(req.speculator)}")
     env = {}
     if F.exl3(facts):
         # The expert cache sizes itself from the KV it must leave room for.

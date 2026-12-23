@@ -2211,6 +2211,8 @@ def assess(fit, intent: Intent, slot: Slot | None, *, lora_rank=UNKNOWN,
     if (then.tools, then.reasoning, then.vision, then.max_pixels) != \
             (req.tools, req.reasoning, req.vision, req.max_pixels):
         stale_.append("the intent's features have changed")
+    if then.speculator != req.speculator:
+        stale_.append("the intent's speculator has changed")
 
     def floor(name: str, now, was, provided, unit: str = "") -> None:
         if provided is not None and now > provided:
