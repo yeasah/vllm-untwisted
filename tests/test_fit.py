@@ -2608,6 +2608,25 @@ def test_a_backend_s_cost_is_every_kv_type_s_that_gets_it():
     assert "nvfp4" not in fit.backend_costs([auto, fp8])
 
 
+def test_types_all_on_flashinfer_are_not_priced_by_their_noise():
+    """16-bit is the anchor only on a backend with no workspace: Gemma with a DFlash drafter
+    put every type on FlashInfer, 16-bit too, and their gaps -- 0.02 GiB, noise -- were
+    learned as its cost (the user, 2026-12-23). Its cost as measured where it could be."""
+    def start(n, dtype, free, backend):
+        return fit.Attempt(n, dtype, 0.0, backend=backend, memory={
+            "consumed_memory_gib": 12.95, "peak_activation_gib": 0.7,
+            "cudagraph_memory_gib": 0.05, "warmup_free_gib": free})
+    starts = [start(1, "auto", 1.51, "FLASHINFER"), start(2, "fp8", 1.49, "FLASHINFER"),
+              start(3, "nvfp4", 1.50, "FLASHINFER")]
+    costs = fit.backend_costs(starts)                # one backend, one cost: within noise
+    assert set(costs) == {"auto", "fp8", "nvfp4"} and len(set(costs.values())) == 1
+    assert costs["auto"] == pytest.approx(0.76, abs=0.02)
+    assert fit.backend_costs(starts[:1]) == pytest.approx({"auto": 0.76})
+    # A type on a free backend among them anchors as before, whichever it is.
+    tri = start(4, "fp8", 2.27, "TRITON_ATTN")
+    assert fit.backend_costs([starts[0], tri]) == pytest.approx({"auto": 0.76, "fp8": 0.0})
+
+
 def test_a_resident_time_left_from_a_miss_heavy_decode_is_not_trusted():
     """Gemma 4 26B at 6.10bpw on 8 GiB, 91% of its experts outside VRAM: 41.8 ms a token,
     nearly all of it reckoned misses -- 0.5 ms left as resident -- and from that every

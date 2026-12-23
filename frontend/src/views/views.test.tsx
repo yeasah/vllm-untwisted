@@ -600,6 +600,30 @@ describe("what fits learned", () => {
   });
 });
 
+describe("what fits learned of backends", () => {
+  it("says each KV type's backend, and a cost only where one was measured", async () => {
+    const { FitView } = await import("./FitView");
+    window.location.hash = "#/fit/int_1";
+    serve("/api/intents", [{ id: "int_1", name: "Coder", handle: "coder", model: "Org/M", modes: [], runs: [],
+      former_handles: [], requirements: { quant: "EXL3", revision: "4.0bpw", at_least: { context: 32768, sequences: 1 } } }]);
+    serve("/api/slots", []);
+    serve("/api/intents/int_1/fits", []);
+    serve("/api/fit", null);
+    serve("/api/learned?model=Org%2FM", { model: "Org/M", refused: [], backend: [
+      { costs: {}, backends: { auto: "FLASH_ATTN" }, software: "0.35", hardware: "sm_120" },
+      { costs: { fp8: 0.76 }, backends: { fp8: "FLASHINFER", nvfp4: "FLASHINFER" }, software: "0.34",
+        hardware: "sm_120" }] });
+    vi.stubGlobal("fetch", async (path: string) => (path in responses
+      ? new Response(JSON.stringify(responses[path])) : new Response("{}", { status: 404 })));
+    render(<FitView />);
+    const plain = (await screen.findByText("attention backends")).closest("li")!;
+    expect(plain.textContent).toContain("auto (FLASH_ATTN)");
+    const costly = screen.getByText("backend costs").closest("li")!;
+    expect(costly.textContent).toContain("fp8 0.76 GiB (FLASHINFER), nvfp4 (FLASHINFER)");
+    window.location.hash = "";
+  });
+});
+
 describe("an intent's handles, and one made by hand", () => {
   it("lists an alias as answering and a retired handle as retired, and offers no fit for a hand-made one", async () => {
     serve("/api/intents", [

@@ -253,9 +253,12 @@ function LearnedFacts({ model }: { model: string }) {
           ))}
           {known.backend.map((b) => (
             <li key={`backend-${where(b)}`}>
-              <b>backend costs</b>{" "}
-              {Object.entries(b.costs).map(([d, g]) => `${d} ${g} GiB`
-                + (b.backends?.[d] ? ` (${b.backends[d]})` : "")).join(", ")}
+              <b>{Object.keys(b.costs ?? {}).length ? "backend costs" : "attention backends"}</b>{" "}
+              {/* Each KV type with its backend, a cost where one was measured: a fit that saw
+                  backends but measured no cost said nothing before. */}
+              {[...new Set([...Object.keys(b.costs ?? {}), ...Object.keys(b.backends ?? {})])]
+                .map((d) => `${d}${b.costs?.[d] != null ? ` ${b.costs[d]} GiB` : ""}`
+                  + (b.backends?.[d] ? ` (${b.backends[d]})` : "")).join(", ")}
               <span className="quiet"> ({where(b)})</span>{" "}
               <Act className="add" run={() => forget({ kind: "backend" })}>forget</Act>
             </li>

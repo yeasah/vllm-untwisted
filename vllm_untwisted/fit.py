@@ -1418,6 +1418,11 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
 #: A learned refusal of a whole quant, not a KV type: its weights would not load.
 QUANT_KEY = "quant:"
 
+#: Attention backends with workspaces vLLM's profile does not see, and what one costs, GiB,
+#: where nothing here measured it: FlashInfer's, 0.76 on Muse-Glimmer, 0.78 in the user's
+#: kernel analysis (2026-12-18, 2026-12-23). Every other backend's is taken as none.
+COSTLY_BACKENDS = {"FLASHINFER": 0.76}
+
 #: vLLM's word that an attention backend given to it will not take the configuration.
 BACKEND_REFUSED = "is not valid for this configuration"
 
@@ -1465,15 +1470,28 @@ def backend_costs(attempts: list[Attempt], known: dict[str, float] | None = None
             total = sum(m[k] for k in MEMORY_FACTS if k != "peak_activation_gib")
             totals[a.kv_cache_dtype] = max(totals.get(a.kv_cache_dtype, 0.0), total)
     measured: dict[str, float] = {}
-    if len(totals) >= 2:
-        if "auto" in totals:
-            anchor, cost = "auto", 0.0
-        else:
-            anchor = next((d for d in totals if d in known), None)
-            cost = known.get(anchor, 0.0) if anchor else 0.0
-        if anchor is not None:
-            measured = {d: round(max(cost + totals[anchor] - t, 0.0), 2)
-                        for d, t in totals.items()}
+    # The backend each type ran on here -- given or chosen -- else as known before.
+    ran = {**(backends or {}),
+           **{a.kv_cache_dtype: a.backend for a in attempts if a.n > 0 and a.backend}}
+
+    def free(d: str) -> bool:
+        # No workspace past the profile: its backend's says so, or, not known, 16-bit's --
+        # what every start was taken to be before backends were read.
+        return ran[d] not in COSTLY_BACKENDS if ran.get(d) else d == "auto"
+    anchor = next((d for d in sorted(totals, key=lambda d: d != "auto") if free(d)), None)
+    cost = 0.0
+    if anchor is None:
+        anchor = next((d for d in totals if d in known), None)
+        cost = known.get(anchor, 0.0) if anchor else 0.0
+    if anchor is None and totals and all(ran.get(d) in COSTLY_BACKENDS for d in totals):
+        # Every type on FlashInfer -- Gemma with a DFlash drafter, 16-bit too: their gaps
+        # are noise between starts on one backend, 0.02 GiB, and say nothing of what it
+        # costs. Its cost as measured where it could be (the user, 2026-12-23).
+        anchor = next(iter(totals))
+        cost = COSTLY_BACKENDS[ran[anchor]]
+    if anchor is not None and (len(totals) >= 2 or cost):
+        measured = {d: round(max(cost + totals[anchor] - t, 0.0), 2)
+                    for d, t in totals.items()}
     of = {**(backends or {}), **backends_of(attempts)}
     # Each backend's cost: measured on one of its types here, else known on one before.
     workspace: dict[str, float] = {}
