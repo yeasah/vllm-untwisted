@@ -3345,3 +3345,48 @@ async def test_a_fit_with_a_speculator_keeps_it_and_never_turboquant(box):
     assert kept.option("speculative_config") == {"method": "mtp", "num_speculative_tokens": 2,
                                                  "revision": req.revision}
     assert all(d != "turboquant_4bit_nc" for d, _ in attempts(events))
+
+
+async def test_a_speculator_found_on_fa2_is_started_again_on_triton(box, monkeypatch):
+    """A KV type's backend not known: started as vLLM picks, and where that is FA2, whose
+    verify collapses at depth, started again on Triton with its draft held to 7 -- what is
+    kept. What the type gets is learned, so a refit chooses before it starts."""
+    c, store, app = box
+    monkeypatch.setenv("FAKE_DEFAULT_BACKEND", ",".join(
+        f"{d}=FLASH_ATTN" for d in ("auto", "fp8", "nvfp4", "turboquant_4bit_nc")))
+    req = store.get_intent("Coder").requirements
+    store.update_intent("Coder", requirements=dataclasses.replace(
+        req, speculator={"method": "mtp", "tokens": 10}))
+    await run_fit(c, app, slot="card0")
+    kept = store.get("Coder @ card0").config
+    assert kept.option("attention_backend") == "TRITON_ATTN"
+    assert kept.option("speculative_config")["num_speculative_tokens"] == 7
+    [f] = (await c.get("/api/intents/Coder/fits")).json()
+    redone = [a for a in f["attempts"] if "started again" in a["detail"]]
+    assert redone and "FLASH_ATTN" in redone[0]["detail"]
+    model = store.find_entry("model", "Org/M").id
+    [scope] = store.observation(f"backend:{model}")["scopes"]
+    assert set(scope["backends"].values()) == {"FLASH_ATTN"}       # vLLM's own, not forced
+    # Known now: a refit starts on Triton from the first.
+    await run_fit(c, app, slot="card0")
+    [f] = (await c.get("/api/intents/Coder/fits")).json()
+    assert not [a for a in f["attempts"] if "started again" in a["detail"]]
+    assert store.get("Coder @ card0").config.option("attention_backend") == "TRITON_ATTN"
+
+
+async def test_a_speculator_triton_will_not_take_goes_to_flashinfer(box, monkeypatch):
+    """Not a refusal of the KV type: of the backend it was given -- nothing learned against
+    the type, and FlashInfer, whose verify holds at any draft, its draft left alone."""
+    c, store, app = box
+    monkeypatch.setenv("FAKE_DEFAULT_BACKEND", ",".join(
+        f"{d}=FLASH_ATTN" for d in ("auto", "fp8", "nvfp4", "turboquant_4bit_nc")))
+    monkeypatch.setenv("FAKE_REFUSE_BACKEND", "TRITON_ATTN")
+    req = store.get_intent("Coder").requirements
+    store.update_intent("Coder", requirements=dataclasses.replace(
+        req, speculator={"method": "mtp", "tokens": 10}))
+    await run_fit(c, app, slot="card0")
+    kept = store.get("Coder @ card0").config
+    assert kept.option("attention_backend") == "FLASHINFER"
+    assert kept.option("speculative_config")["num_speculative_tokens"] == 10
+    model = store.find_entry("model", "Org/M").id
+    assert not (store.observation(f"refused:{model}") or {}).get("kv")

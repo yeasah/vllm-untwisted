@@ -143,6 +143,49 @@ def out_of_reach(candidates: Sequence[Candidate], what: str = "") -> str | None:
 SPECULATOR_BANNED_KV = ("turboquant_4bit_nc",)
 
 
+#: Attention backends whose multi-token verify collapses at depth: FA2's paged path splits
+#: the KV across thread blocks only for one-token queries, so a verify of 1 + K tokens runs a
+#: few blocks over the whole context -- ~18 GB/s at any length, Qwen3.6-35B-A3B's MTP 0.45x
+#: at 64K where it was 1.23x at none. Every FA2 card: consumer Blackwell, Ada, Ampere
+#: (the user's analysis, 2026-12-23).
+VERIFY_COLLAPSES = ("FLASH_ATTN",)
+#: What a speculator runs on in their place: Triton's verify holds up for drafts that fit its
+#: 3D path, and costs none of FlashInfer's ~0.7 GiB of workspace -- a slower prefill, ~15%.
+SPECULATOR_BACKEND = "TRITON_ATTN"
+#: Triton's 3D path takes at most 8 query tokens: a longer draft's verify falls to its 2D
+#: kernel and collapses the same way (2.2 ms a layer at 60K, FlashInfer 0.19).
+TRITON_MAX_DRAFT = 7
+#: Where Triton will not take the configuration: FlashInfer, whose verify holds at any draft.
+SPECULATOR_FALLBACK = "FLASHINFER"
+
+
+def speculation_backend(config, known: dict[str, str],
+                        refused: frozenset[str] | set[str] = frozenset()):
+    """A configuration with a speculator, its attention backend made one whose verify holds
+    up: in place of FA2 -- as `known` says its KV type gets -- Triton, or FlashInfer where
+    Triton is `refused`; on Triton, a draft it can verify (`TRITON_MAX_DRAFT`). FlashInfer is
+    left alone: its workspace is priced like any backend's. Returns the configuration, and
+    what was changed and why, or None."""
+    spec = config.option("speculative_config")
+    if not isinstance(spec, dict):
+        return config, None
+    forced = config.option("attention_backend")
+    backend = forced or known.get(config.option("kv_cache_dtype") or "auto")
+    said = []
+    if backend in VERIFY_COLLAPSES and not forced:
+        backend = SPECULATOR_FALLBACK if SPECULATOR_BACKEND in refused else SPECULATOR_BACKEND
+        config = config.with_options(attention_backend=backend)
+        said.append(f"on {backend}, not {known.get(config.option('kv_cache_dtype') or 'auto')}: "
+                    f"its verify of a draft collapses at long context")
+    tokens = int(spec.get("num_speculative_tokens") or 0)
+    if backend == SPECULATOR_BACKEND and tokens > TRITON_MAX_DRAFT:
+        config = config.with_options(speculative_config={
+            **spec, "num_speculative_tokens": TRITON_MAX_DRAFT})
+        said.append(f"drafts {TRITON_MAX_DRAFT} tokens, not {tokens}: Triton verifies at "
+                    f"most {TRITON_MAX_DRAFT + 1} at once without collapsing at depth")
+    return config, "; ".join(said) or None
+
+
 def speculative_config(req: Requirements, model: CatalogueEntry) -> dict | None:
     """The intent's speculator as vLLM's `speculative_config`: the catalogue's entry, its
     draft length if the intent asks another. A head inside the checkpoint (MTP, DFly) is read

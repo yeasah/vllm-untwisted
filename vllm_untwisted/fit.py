@@ -47,6 +47,7 @@ from vllm_untwisted.engine import EngineConfig
 from vllm_untwisted.engine.state import FailureKind
 from vllm_untwisted.manager import Engine, NoRoom, Started
 from vllm_untwisted.placement import WHOLE_BOX
+from vllm_untwisted import render as R
 from vllm_untwisted.render import Candidate
 from vllm_untwisted.requirements import Requirements
 from vllm_untwisted.store import Intent, Slot, Store
@@ -173,6 +174,9 @@ class Attempt:
     need: int | None = None
     #: The attention backend its language model got, as its log said (`logscan`).
     backend: str | None = None
+    #: Its backend chosen for it, not vLLM's own choice for its KV type: for a speculator
+    #: (`render.speculation_backend`). Not what the type gets, nor its refusal the type's.
+    backend_forced: bool = False
     #: The KV cache's memory as vLLM reported it, GiB: with `tokens`, its bytes a token.
     kv_gib: float | None = None
     #: Tokens a step schedules, as the engine said: what a sliding layer holds past its
@@ -605,11 +609,61 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
             blocked_now(why)
         return why
 
+    # With a speculator, what each KV type's backend was seen to be here, unforced, and the
+    # types whose start Triton would not take.
+    seen_backends: dict[str, str] = {}
+    triton_refused: set[str] = set()
+
+    def speculating(config: EngineConfig) -> tuple[EngineConfig, str | None]:
+        known = {**(backends_before or {}), **backends_of(result.attempts), **seen_backends}
+        dtype = config.option("kv_cache_dtype") or "auto"
+        return R.speculation_backend(config, known, {R.SPECULATOR_BACKEND}
+                                     if dtype in triton_refused else set())
+
     async def trial(attempt: Attempt, name: str, config: EngineConfig,
                     need: Requirements) -> str | None:
         """Start one configuration and judge it into `attempt` against `need`; its id, or
         None if the slot was taken (and the result marked interrupted) -- or "" if its
-        weights could not be downloaded, judged failed without a start."""
+        weights could not be downloaded, judged failed without a start.
+
+        With a speculator, on a backend whose verify holds up (`render.speculation_backend`):
+        chosen before the start where its KV type's backend is known, and started again
+        where the start says it ran on one that collapses -- or on FlashInfer, where Triton
+        would not take it. What is kept never verifies on FA2."""
+        rendered = config
+        config, why = speculating(rendered)
+        attempt.backend_forced = config.option("attention_backend") is not None and why is not None
+        cid = await start_trial(attempt, name, config, need)
+        if not isinstance(config.option("speculative_config"), dict):
+            return cid
+        dtype, said = attempt.kv_cache_dtype, []
+        # At most twice again: off FA2 onto Triton, and off Triton onto FlashInfer.
+        for _ in range(2):
+            if not cid:
+                return cid
+            if not attempt.backend_forced and attempt.backend in R.VERIFY_COLLAPSES:
+                seen_backends[dtype] = attempt.backend
+                said.append(f"it ran on {attempt.backend}, whose verify of a draft collapses "
+                            f"at depth")
+            elif attempt.backend_forced and attempt.outcome == FAILED and \
+                    config.option("attention_backend") == R.SPECULATOR_BACKEND and \
+                    any(BACKEND_REFUSED in line for line in attempt.log or ()):
+                triton_refused.add(dtype)
+                said.append(f"{R.SPECULATOR_BACKEND} would not take it")
+            else:
+                break
+            config, why = speculating(rendered)
+            result.attempts.remove(attempt)
+            attempt.decode, attempt.memory, attempt.experts = None, None, None
+            attempt.backend_forced = True
+            cid = await start_trial(attempt, name, config, need)
+            said.append(why or "")
+        if said:
+            attempt.detail = f"{attempt.detail} -- started again: {'; '.join(filter(None, said))}"
+        return cid
+
+    async def start_trial(attempt: Attempt, name: str, config: EngineConfig,
+                          need: Requirements) -> str | None:
         result.attempts.append(attempt)
         if fetch is not None and config.option("model"):
             where = f"{config.option('model')}@{config.option('revision') or 'main'}"
@@ -642,6 +696,11 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         if store.get(trial_name) is not None:
             # Another's, left behind or still running: this one's own name.
             trial_name = f"{name} (fit trial {attempt.n}, {intent.id[-6:]})"
+        again = 1
+        while store.get(trial_name) is not None:
+            # This fit's own, started again on another backend (`trial`).
+            again += 1
+            trial_name = f"{name} (fit trial {attempt.n}, {intent.id[-6:]}, {again})"
         cid = store.add(EngineConfig(name=trial_name,
                                      options=config.options, env=env,
                                      launcher=tuple(launcher)),
@@ -1344,8 +1403,12 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         if learn_refusal is not None:
             for dtype, why in refusals(result.attempts).items():
                 learn_refusal(dtype, why)
-        if learn_backend is not None and (costs := backend_costs(result.attempts, backend_before, backends_before)):
-            learn_backend(costs, backends_of(result.attempts))
+        # And which backend each KV type gets -- a start redone on another for a speculator
+        # included, for the next fit to choose before it starts.
+        seen = {**seen_backends, **backends_of(result.attempts)}
+        costs = backend_costs(result.attempts, backend_before, backends_before)
+        if learn_backend is not None and (costs or seen):
+            learn_backend(costs, seen)
         for cid in trials:
             if cid != result.config_id:
                 with contextlib.suppress(Exception):
@@ -1355,14 +1418,19 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
 #: A learned refusal of a whole quant, not a KV type: its weights would not load.
 QUANT_KEY = "quant:"
 
+#: vLLM's word that an attention backend given to it will not take the configuration.
+BACKEND_REFUSED = "is not valid for this configuration"
+
 #: vLLM's account of a start's memory: its profile summary, and what was free after warmup.
 MEMORY_FACTS = ("consumed_memory_gib", "peak_activation_gib", "cudagraph_memory_gib",
                 "warmup_free_gib")
 
 
 def backends_of(attempts: list[Attempt]) -> dict[str, str]:
-    """The attention backend each KV type got, as starts' logs said."""
-    return {a.kv_cache_dtype: a.backend for a in attempts if a.n > 0 and a.backend}
+    """The attention backend each KV type got, as starts' logs said -- of vLLM's own choice,
+    not one a start was given."""
+    return {a.kv_cache_dtype: a.backend for a in attempts
+            if a.n > 0 and a.backend and not a.backend_forced}
 
 
 def backend_costs(attempts: list[Attempt], known: dict[str, float] | None = None,
@@ -1431,6 +1499,8 @@ def refusals(attempts: list[Attempt]) -> dict[str, str]:
     out = {}
     loaded = {a.quant for a in attempts if a.n > 0 and (a.tokens or a.could_hold)}
     for a in attempts:
+        if a.backend_forced:
+            continue    # a backend chosen for it refused, not the type (`speculation_backend`)
         if a.n > 0 and a.unloadable and a.quant:
             out.setdefault(QUANT_KEY + a.quant, f"{a.quant}: {a.detail[:200]}")
             continue

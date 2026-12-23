@@ -292,6 +292,7 @@ def main() -> int:
     ap.add_argument("--kv-cache-dtype", default="auto")
     ap.add_argument("--revision")
     ap.add_argument("--speculative-config")
+    ap.add_argument("--attention-backend")
     ap.add_argument("--cpu-offload-gb", type=float, default=0.0)
     # From the environment too, for a configuration a test did not write (a fit's).
     ap.add_argument("--fake-kv-tokens", type=int,
@@ -337,6 +338,20 @@ def main() -> int:
         return 1
     for line in BANNER:
         print(line, flush=True)
+    # FAKE_DEFAULT_BACKEND=dtype=BACKEND,...: the backend vLLM picks for a KV type -- or the
+    # one it was given -- in its table of backends selected. FAKE_REFUSE_BACKEND=BACKEND: one
+    # that will not take the configuration, as FLASH_ATTN would not take Gemma's.
+    defaults = dict(kv.split("=") for kv in os.environ.get("FAKE_DEFAULT_BACKEND", "").split(",")
+                    if "=" in kv)
+    chosen = args.attention_backend or defaults.get(args.kv_cache_dtype or "auto")
+    if chosen and chosen == os.environ.get("FAKE_REFUSE_BACKEND"):
+        print(f"(EngineCore pid=1) ERROR ValueError: Selected backend AttentionBackendEnum."
+              f"{chosen} is not valid for this configuration. Reason: ['partial multimodal "
+              f"token full attention not supported']", flush=True)
+        return 1
+    if chosen:
+        print(f"(EngineCore pid=1) INFO [utils.py:415]   attention |    16 | {chosen:<14} "
+              f"| model.layers.[0-15].self_attn.attn", flush=True)
     # FAKE_BACKEND_GIB=dtype=gib: a KV type whose attention backend takes that much past
     # the profile -- the summary above the same, less free after warmup (FlashInfer's
     # workspaces for nvfp4, 2026-12-13).

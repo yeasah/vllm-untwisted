@@ -436,3 +436,27 @@ def test_turboquant_is_never_rendered_with_a_speculator():
 def test_a_speculator_the_catalogue_no_longer_lists_is_unrenderable():
     with pytest.raises(R.Unrenderable, match="no longer lists"):
         best(model=SPECULATING, speculator={"method": "dflash", "model": "gone/drafter"})
+
+
+def test_a_speculator_never_verifies_on_fa2():
+    """FA2 splits the KV across thread blocks only for one-token queries: a draft's verify
+    there collapses at depth. Triton instead, its draft held to what its 3D path takes;
+    FlashInfer where Triton is refused, its draft left alone (the user, 2026-12-23)."""
+    from vllm_untwisted.engine import EngineConfig
+    spec = {"method": "dflash", "model": "d", "num_speculative_tokens": 15}
+    c = EngineConfig(name="c", options={"model": "m", "kv_cache_dtype": "fp8",
+                                        "speculative_config": spec})
+    on, why = R.speculation_backend(c, {"fp8": "FLASH_ATTN"})
+    assert on.option("attention_backend") == "TRITON_ATTN"
+    assert on.option("speculative_config")["num_speculative_tokens"] == 7 and "FLASH_ATTN" in why
+    on, _ = R.speculation_backend(c, {"fp8": "FLASH_ATTN"}, {"TRITON_ATTN"})
+    assert on.option("attention_backend") == "FLASHINFER"
+    assert on.option("speculative_config")["num_speculative_tokens"] == 15
+    # Triton by vLLM's own choice (Gemma): the draft held, nothing forced.
+    on, why = R.speculation_backend(c, {"fp8": "TRITON_ATTN"})
+    assert on.option("attention_backend") is None
+    assert on.option("speculative_config")["num_speculative_tokens"] == 7
+    # FlashInfer, a backend not known yet, or no speculator: left alone.
+    for known, conf in (({"fp8": "FLASHINFER"}, c), ({}, c),
+                        ({"fp8": "FLASH_ATTN"}, c.with_options(speculative_config=None))):
+        assert R.speculation_backend(conf, known) == (conf, None)
