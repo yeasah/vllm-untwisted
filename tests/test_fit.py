@@ -195,7 +195,9 @@ async def test_the_first_candidate_that_holds_is_kept_and_run(box):
     events = await run_fit(c, app, slot="card0")
 
     # Full precision holds 172K of the 200K asked for, and vLLM refuses it; fp8 holds.
-    assert attempts(events) == [("auto", "short"), ("fp8", "fits")]
+    # And then again at the longest context its KV holds: one sequence, nothing preferred
+    # above it -- and a longer context costs nothing here (`fitting_priorities`).
+    assert attempts(events) == [("auto", "short"), ("fp8", "fits"), ("fp8", "fits")]
     kept = store.get("Coder @ card0")
     assert (kept.origin, kept.derived_by) == ("derived", "fit")
     assert kept.config.option("kv_cache_dtype") == "fp8"
@@ -208,7 +210,8 @@ async def test_the_first_candidate_that_holds_is_kept_and_run(box):
     [f] = (await c.get("/api/intents/Coder/fits")).json()
     assert f["config"] == "Coder @ card0" and f["stale"] == []
     assert f["measured"]["tokens"] == 2 * AUTO and f["need_tokens"] == 200_000
-    assert [a["outcome"] for a in f["attempts"]] == ["short", "fits"]
+    assert [a["outcome"] for a in f["attempts"]] == ["short", "unchosen", "fits"]
+    assert kept.config.option("max_model_len") == 262144        # the model's longest
     assert "could hold 172,032" in f["attempts"][0]["detail"]
     # Nothing is left running.
     assert app.state.manager.engines == {}
@@ -221,7 +224,8 @@ async def test_a_backend_that_refuses_a_dtype_moves_on(box, monkeypatch):
     monkeypatch.setenv("FAKE_REFUSE_DTYPE", "fp8")
     events = await run_fit(c, app, slot="card0")
     # The next most precise: turboquant, before nvfp4 (docs/kv-formats.md).
-    assert attempts(events) == [("auto", "short"), ("fp8", "failed"), ("turboquant_4bit_nc", "fits")]
+    assert attempts(events)[:3] == [("auto", "short"), ("fp8", "failed"),
+                                    ("turboquant_4bit_nc", "fits")]
 
 
 async def test_nothing_fitting_is_kept_as_a_finding(box, monkeypatch, kv_free):
@@ -363,8 +367,8 @@ async def test_a_fit_is_judged_against_what_it_kept(box):
     assert await judged(c, store) == ([], [])
     stale, better = await judged(c, store, context=150_000)
     assert stale == [] and better == ["context needed fell from 200,000 to 150,000"]
-    stale, _ = await judged(c, store, context=250_000)
-    assert stale == ["it needs at least 250,000 context now; the fit provides 200,000"]
+    stale, _ = await judged(c, store, context=300_000)
+    assert stale == ["it needs at least 300,000 context now; the fit provides 262,144"]
     stale, _ = await judged(c, store, concurrency=2, kv_reserve=2)
     assert "it needs 400,000 tokens of KV now; the fit measured 344,064" in stale
     stale, _ = await judged(c, store, exclude={"kv_cache_dtype": ("fp8",)})
@@ -1237,8 +1241,10 @@ async def test_a_download_that_fails_hinders_the_attempt_without_an_engine(undow
     detail = [e.data["detail"] for e in events if e.type == "fit.attempt"
               and e.data["quant"] == "EXL3@6.0bpw" and e.data["outcome"] == fit.HINDERED][0]
     assert "the hub is unreachable" in detail
-    started = len(store.db.execute("SELECT id FROM runs").fetchall()) - runs_before
-    assert started == len([s for s in tried(events) if s[0] == "EXL3@4.0bpw"])  # 6.0: none
+    # 6.0bpw never started: downloading, then hindered, no engine between.
+    assert [e.data["outcome"] for e in events if e.type == "fit.attempt"
+            and e.data["quant"] == "EXL3@6.0bpw"] == ["downloading", fit.HINDERED]
+    assert len(store.db.execute("SELECT id FROM runs").fetchall()) > runs_before
     assert store.get("Coder @ card0").config.option("revision") == "4.0bpw"
     [slot] = [e.data for e in events if e.type == "fit.slot"]
     assert slot["outcome"] == "degraded" and "the hub is unreachable" in slot["degraded"]
@@ -1527,7 +1533,7 @@ async def test_fit_all_queues_what_was_never_fitted_and_what_went_stale(box):
     needed = (await c.get("/api/fits/needed")).json()
     assert [n["name"] for n in needed] == ["Other"]       # card1 alone is not "never fitted"
     # Coder's fit made stale: more context than it kept, though the model takes it.
-    store.update_intent("Coder", requirements=dataclasses.replace(req, context=250_000))
+    store.update_intent("Coder", requirements=dataclasses.replace(req, context=300_000))
     needed = {n["name"]: n for n in (await c.get("/api/fits/needed")).json()}
     assert needed["Coder"]["why"] == "stale" and needed["Coder"]["slots"] == ["card0"]
     r = await c.post("/api/fits/all")
@@ -1616,7 +1622,7 @@ async def test_a_fit_is_previewed_as_it_would_start_without_starting(box):
     r = await c.get("/api/intents/Coder/fits/card0/preview")
     assert r.status_code == 200, r.text
     got = r.json()
-    assert "max_model_len: 200000" in got["config_yaml"] and "HF_HUB_OFFLINE=1" in got["command"]
+    assert "max_model_len: 262144" in got["config_yaml"] and "HF_HUB_OFFLINE=1" in got["command"]
     assert "served_model_name: run_preview" in got["config_yaml"]
     assert app.state.manager.engines == {}
     assert (await c.get("/api/intents/Coder/fits/card1/preview")).status_code == 404
@@ -2758,9 +2764,9 @@ async def test_a_slot_out_of_the_intent_s_reach_is_not_stale_for_ever(box, monke
     intent = store.get_intent("Coder")
     card0 = next(s for s in app.state.manager.slots() if s.name == "card0")
     assert store.get_fit(intent.id, card0.id).config_id is not None
-    # Changed past the slot: a context its old fit does not provide -- stale.
+    # Changed so its old fit no longer holds -- stale.
     store.update_intent("Coder", requirements=dataclasses.replace(
-        intent.requirements, context=intent.requirements.context + 16384))
+        intent.requirements, tools=True))
     assert any("card0" in n["slots"] for n in (await c.get("/api/fits/needed")).json())
     monkeypatch.setattr(render, "out_of_reach", lambda cands, what="": "its weights alone need 40 GiB")
     events = await run_fit(c, app, slot="card0")
@@ -3433,3 +3439,35 @@ async def test_a_drafter_s_backend_cost_is_learned_apart(box, monkeypatch):
     assert not scope.get("costs") and scope["draft_costs"]
     learned = (await c.get("/api/learned", params={"model": "Org/M"})).json()
     assert learned["backend"][0]["draft_costs"] == scope["draft_costs"]
+
+
+def test_context_is_the_last_priority_where_it_costs_nothing():
+    """Below everything stated, the longest context the KV holds: Gemma-4-12B kept 32K
+    where its KV held 128K (the user, 2026-12-23). Not with experts in the expert cache,
+    which plans KV for the context it is given and takes it from the slots."""
+    from vllm_untwisted.requirements import Requirements
+    plain = Requirements(quant="q", prefer=("quality", "kv_precision"))
+    assert fit.fitting_priorities(plain, None) == ("quality", "kv_precision", "context")
+    assert fit.fitting_priorities(dataclasses.replace(plain, prefer=("context", "quality")),
+                                  None) == ("context", "quality")
+    cached = dataclasses.replace(plain, offload=("experts",), offload_gib=16.0)
+    assert fit.fitting_priorities(cached, (256, 8)) == ("quality", "kv_precision")
+    assert fit.fitting_priorities(cached, None) == ("quality", "kv_precision", "context")
+
+
+async def test_a_draft_on_triton_by_vllm_s_choice_is_started_again_held_to_7(box, monkeypatch):
+    """Triton chosen by vLLM itself, its type's backend not known before: a draft longer than
+    its 3D path takes is started again held to 7, nothing forced (Gemma-4-12B kept 15, the
+    user, 2026-12-23)."""
+    c, store, app = box
+    monkeypatch.setenv("FAKE_DEFAULT_BACKEND", ",".join(
+        f"{d}=TRITON_ATTN" for d in ("auto", "fp8", "nvfp4", "turboquant_4bit_nc")))
+    req = store.get_intent("Coder").requirements
+    store.update_intent("Coder", requirements=dataclasses.replace(
+        req, speculator={"method": "mtp", "tokens": 15}))
+    await run_fit(c, app, slot="card0")
+    kept = store.get("Coder @ card0").config
+    assert kept.option("speculative_config")["num_speculative_tokens"] == 7
+    assert kept.option("attention_backend") is None
+    [f] = (await c.get("/api/intents/Coder/fits")).json()
+    assert any("draft longer than 7" in a["detail"] for a in f["attempts"])

@@ -523,6 +523,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
     too -- and is stopped once measured. Configurations not kept are removed whatever
     happens."""
     req = intent.requirements
+    prefer = fitting_priorities(req, moe)
     result = SlotResult(slot)
     began = time.monotonic()
     # The headers' KV bytes are the whole model's; an engine split across cards measures
@@ -648,6 +649,14 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                 seen_backends[dtype] = attempt.backend
                 said.append(f"it ran on {attempt.backend}, whose verify of a draft collapses "
                             f"at depth")
+            elif not attempt.backend_forced and attempt.backend == R.SPECULATOR_BACKEND and \
+                    int(config.option("speculative_config").get("num_speculative_tokens")
+                        or 0) > R.TRITON_MAX_DRAFT:
+                # Triton by vLLM's own choice, its type's backend not known before: a draft
+                # longer than its 3D path takes (Gemma-4-12B kept 15, the user, 2026-12-23).
+                seen_backends[dtype] = attempt.backend
+                said.append(f"it ran on {attempt.backend} with a draft longer than "
+                            f"{R.TRITON_MAX_DRAFT}")
             elif attempt.backend_forced and attempt.outcome == FAILED and \
                     config.option("attention_backend") == R.SPECULATOR_BACKEND and \
                     any(BACKEND_REFUSED in line for line in attempt.log or ()):
@@ -658,7 +667,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
             config, why = speculating(rendered)
             result.attempts.remove(attempt)
             attempt.decode, attempt.memory, attempt.experts = None, None, None
-            attempt.backend_forced = True
+            attempt.backend_forced = config.option("attention_backend") is not None
             cid = await start_trial(attempt, name, config, need)
             said.append(why or "")
         if said:
@@ -846,7 +855,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         if anchor_was is not None and (anchor_was["quant"], anchor_was["kv_cache_dtype"]) == \
                 (attempt.quant, attempt.kv_cache_dtype):
             return "it is what the last fit kept"
-        instead = C.best([p for p in points if p.key != key], req.prefer)
+        instead = C.best([p for p in points if p.key != key], prefer)
         if instead is not None and not instead.measured and not instead.cached:
             return f"{instead.quant or 'the next choice'} would have to be downloaded instead"
         return None
@@ -999,12 +1008,12 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         if not no_room or not options:
             return points, set()
         # Speed before quality: offloading is slower than resident, whatever it predicts.
-        order = list(req.prefer)
+        order = list(prefer)
         if "quality" not in order or ("performance" in order
                                       and order.index("performance") < order.index("quality")):
             return points, set()
         hoped = C.best([replace(p, feasible=True, why=None, context=req.context)
-                        if p.quant in no_room else p for p in points], req.prefer)
+                        if p.quant in no_room else p for p in points], prefer)
         if hoped is None or hoped.quant not in no_room:
             return points, set()
         key = hoped.quant
@@ -1054,7 +1063,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         dtypes = [d for d in by_quant.get(key, {}) if d not in failed_types]
         fresh = C.predict(grid2, floor=req.context, max_context=max_context,
                           max_slowdown=req.max_slowdown, dtypes=dtypes,
-                          prefer_context="context" in req.prefer,
+                          prefer_context="context" in prefer,
                           variants=[mine[k].variant for k in sorted(no_room) if k in mine])
         fresh = [p if p.kv_cache_dtype in by_quant.get(p.quant, {}) or not p.feasible
                  else replace(p, feasible=False,
@@ -1208,7 +1217,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
             if group is None or group:
                 points += C.predict(grid, floor=req.context,
                                     max_context=max_context, max_slowdown=req.max_slowdown,
-                                    dtypes=dtypes, prefer_context="context" in req.prefer,
+                                    dtypes=dtypes, prefer_context="context" in prefer,
                                     variants=group)
         # A quant that renders no configuration with a dtype cannot be started with it.
         points = [p if p.quant is None or p.kv_cache_dtype in by_quant.get(p.quant, {})
@@ -1244,7 +1253,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         if not survey and grid.experts is None:
             points, offloaded = await offloading_base(points)
         points = recall(points)
-        top = C.best(steady(points, anchor_was, req.max_slowdown, req.steady_slowdown), req.prefer)
+        top = C.best(steady(points, anchor_was, req.max_slowdown, req.steady_slowdown), prefer)
         if top is not None and not top.measured:
             attempt.detail += (f"; the priorities choose "
                                + (f"{top.quant} with " if top.quant else "")
@@ -1311,7 +1320,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                 if blocked is not None:
                     break       # nothing more starts while the cards are held
                 points = recall(points)
-                top = C.best(steady(points, anchor_was, req.max_slowdown, req.steady_slowdown), req.prefer)
+                top = C.best(steady(points, anchor_was, req.max_slowdown, req.steady_slowdown), prefer)
                 continue
             cest = await estimate(chosen) if chosen.outcome == FITS else None
             why = (within(chosen, cest, points, top.key) if chosen.outcome == FITS
@@ -1340,7 +1349,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                 points = C.recalibrated([p for p in points if p.quant not in offloaded],
                                         top, held, reserve=req.kv_reserve,
                                         floor=req.context, max_context=max_context,
-                                        prefer_context="context" in req.prefer,
+                                        prefer_context="context" in prefer,
                                         base=grid) + \
                     [p for p in points if p.quant in offloaded]
             elif held and chosen.outcome != FITS:
@@ -1356,7 +1365,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                           for p in points]
             started[top.key] = (chosen, cand.config.name, config, ccid, need)
             points = recall(points)
-            top = C.best(steady(points, anchor_was, req.max_slowdown, req.steady_slowdown), req.prefer)
+            top = C.best(steady(points, anchor_was, req.max_slowdown, req.steady_slowdown), prefer)
             pair = (chosen.quant, chosen.kv_cache_dtype)
             if chosen.outcome == SHORT and chosen.could_hold and top is not None \
                     and (top.quant, top.kv_cache_dtype) == pair and pair not in refunded \
@@ -1372,7 +1381,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         result.points = [p.to_doc() for p in points]
 
         # What is kept: the best measured point.
-        final = C.best([p for p in points if p.measured], req.prefer)
+        final = C.best([p for p in points if p.measured], prefer)
         if final is None and result.hindered:
             result.interrupted = ("nothing measured meets the bounds, and what might "
                                   "could not be: " + "; ".join(result.hindered))
@@ -1445,6 +1454,18 @@ BACKEND_REFUSED = "is not valid for this configuration"
 #: vLLM's account of a start's memory: its profile summary, and what was free after warmup.
 MEMORY_FACTS = ("consumed_memory_gib", "peak_activation_gib", "cudagraph_memory_gib",
                 "warmup_free_gib")
+
+
+def fitting_priorities(req: Requirements, moe) -> tuple[str, ...]:
+    """What a fit maximizes, in order: the intent's priorities -- and, where a longer context
+    costs nothing, context last of all. Below every stated priority, it only settles what they
+    leave even: Gemma-4-12B kept 32K where its KV held 128K, one sequence at a time (the user,
+    2026-12-23). Not with experts in the expert cache, which plans KV for the context it is
+    given, and takes it from the slots."""
+    cached = bool(moe) and "experts" in req.offload and req.offload_gib > 0
+    if "context" in req.prefer or cached:
+        return tuple(req.prefer)
+    return (*req.prefer, "context")
 
 
 def backends_of(attempts: list[Attempt]) -> dict[str, str]:
