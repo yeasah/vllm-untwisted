@@ -975,8 +975,9 @@ async def cmd_spec_sweep(client: httpx.AsyncClient, args) -> int:
 
         async def speculate(entry: dict, label: str, slots: int | None = None) -> dict:
             row = await run(model, plan, label,
-                            {**base, "speculative_config": spec_config(entry, revision,
-                                                                       base["max_model_len"])},
+                            {**base, "speculative_config": {**spec_config(
+                                entry, revision, base["max_model_len"]),
+                                **dict(getattr(args, "spec_set", None) or ())}},
                             slots)
             rates = [pt["tokens_per_s"] for pt in row.get("points") or () if pt.get("tokens_per_s")]
             print(f"  {label}: {row['state']}"
@@ -1657,6 +1658,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--set", type=option_setting, nargs="+", action="extend", metavar="KEY=VALUE",
                    help="an engine option over every start's, e.g. kv_cache_dtype=fp8; "
                         "KEY= takes it away")
+    p.add_argument("--spec-set", type=option_setting, nargs="+", action="extend",
+                   metavar="KEY=VALUE",
+                   help="a field of every speculator's speculative_config, e.g. "
+                        "kv_cache_dtype=auto or attention_backend=TRITON_ATTN: the drafter's "
+                        "own, apart from the target's")
     p.add_argument("--speculators", nargs="+", action="extend", metavar="TEXT",
                    help="only speculators whose method or drafter repo holds one of these "
                         "(e.g. dflash, z-lab/)")

@@ -3221,6 +3221,14 @@ async def test_the_spec_sweep_runs_each_speculator_and_keeps_what_failed(box, mo
     assert deep["per_position"] == [0.7, 0.48, 0.34]     # its own replies' drafts only
     assert deep["prompt_tokens"] > rows["mtp (its own head) c=2"]["prompt_tokens"] + 1000
     assert deep["config"] is not None and rows["none fill=2K"]["prefill_s"] is not None
+    # A field of the drafter's own config, over the catalogue's.
+    args.speculators, args.out, args.spec_set = ["mtp"], str(tmp_path / "spec-set"), [
+        ("kv_cache_dtype", "auto")]
+    args.concurrency, args.fill = [1], [0]
+    assert await cli.cmd_spec_sweep(c, args) == 0
+    rows = {r["speculator"]: r for r in j.loads((tmp_path / "spec-set" / "results.json").read_text())}
+    assert rows["mtp (its own head)"]["config"]["kv_cache_dtype"] == "auto"
+    args.spec_set = None
     # An engine option over the fit's, for every start: here one the fake will not start at.
     monkeypatch.setenv("FAKE_OCCUPIED_DTYPE", "fp8")
     args.concurrency, args.fill, args.out = [1], [0], str(tmp_path / "set")
@@ -3366,6 +3374,9 @@ def test_the_spec_sweep_s_repeated_options_add_up():
         "spec-sweep", "--set", "attention_backend=FLASHINFER", "--set", "kv_cache_dtype=bfloat16",
         "--only", "Qwen3.6", "--only", "Qwen3.8", "--speculators", "mtp", "--speculators", "z-lab/"])
     assert dict(args.set) == {"attention_backend": "FLASHINFER", "kv_cache_dtype": "bfloat16"}
+    spec = cli.build_parser().parse_args(["spec-sweep", "--spec-set", "kv_cache_dtype=auto",
+                                          "--spec-set", "attention_backend=TRITON_ATTN"])
+    assert dict(spec.spec_set) == {"kv_cache_dtype": "auto", "attention_backend": "TRITON_ATTN"}
     assert args.only == ["Qwen3.6", "Qwen3.8"] and args.speculators == ["mtp", "z-lab/"]
     assert args.concurrency == [1] and args.fill == [0]
 
