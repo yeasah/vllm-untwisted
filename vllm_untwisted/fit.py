@@ -621,14 +621,25 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
 
     # With a speculator, what each KV type's backend was seen to be here, unforced, and the
     # types whose start Triton would not take.
+    rendered: EngineConfig | None = None   # the trial's configuration as rendered
     seen_backends: dict[str, str] = {}
     triton_refused: set[str] = set()
+    # And its drafter's, where it has one of its own: seen unforced, and refused Triton.
+    draft_seen: dict[str, str] = {}
+    draft_refused: set[str] = set()
 
     def speculating(config: EngineConfig) -> tuple[EngineConfig, str | None]:
         known = {**(backends_before or {}), **backends_of(result.attempts), **seen_backends}
         dtype = config.option("kv_cache_dtype") or "auto"
         return R.speculation_backend(config, known, {R.SPECULATOR_BACKEND}
-                                     if dtype in triton_refused else set())
+                                     if dtype in triton_refused else set(),
+                                     draft_seen.get(dtype), dtype in draft_refused)
+
+    def drafter_forced(config: EngineConfig) -> bool:
+        spec = config.option("speculative_config")
+        return isinstance(spec, dict) and bool(spec.get("attention_backend")) and not (
+            (rendered_spec := rendered.option("speculative_config") or {})
+            .get("attention_backend"))
 
     async def trial(attempt: Attempt, name: str, config: EngineConfig,
                     need: Requirements) -> str | None:
@@ -640,6 +651,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         chosen before the start where its KV type's backend is known, and started again
         where the start says it ran on one that collapses -- or on FlashInfer, where Triton
         would not take it. What is kept never verifies on FA2."""
+        nonlocal rendered
         rendered = config
         config, why = speculating(rendered)
         attempt.backend_forced = config.option("attention_backend") is not None and why is not None
@@ -647,10 +659,37 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         if not isinstance(config.option("speculative_config"), dict):
             return cid
         dtype, said = attempt.kv_cache_dtype, []
-        # At most twice again: off FA2 onto Triton, and off Triton onto FlashInfer.
-        for _ in range(2):
+        # A few times again at most: the target off FA2 onto Triton, off Triton onto
+        # FlashInfer; its drafter off FlashInfer onto Triton, and back where Triton refuses.
+        for _ in range(4):
             if not cid:
                 return cid
+            refused_here = attempt.outcome == FAILED and any(
+                BACKEND_REFUSED in line for line in attempt.log or ())
+            if refused_here and drafter_forced(config) and dtype not in draft_refused:
+                draft_refused.add(dtype)
+                said.append(f"its drafter's {R.SPECULATOR_BACKEND} would not take it")
+                if config.option("attention_backend") != R.SPECULATOR_BACKEND \
+                        or not attempt.backend_forced:
+                    config, why = speculating(rendered)
+                    result.attempts.remove(attempt)
+                    attempt.decode, attempt.memory, attempt.experts = None, None, None
+                    attempt.backend_forced = config.option("attention_backend") is not None
+                    cid = await start_trial(attempt, name, config, need)
+                    said.append(why or "")
+                    continue
+            if attempt.draft_backend == R.DRAFTER_AVOIDS and not drafter_forced(config) \
+                    and (config.option("speculative_config") or {}).get("model") \
+                    and dtype not in draft_refused and dtype not in draft_seen:
+                draft_seen[dtype] = attempt.draft_backend
+                said.append(f"its drafter ran on {attempt.draft_backend}")
+                config, why = speculating(rendered)
+                result.attempts.remove(attempt)
+                attempt.decode, attempt.memory, attempt.experts = None, None, None
+                attempt.backend_forced = config.option("attention_backend") is not None
+                cid = await start_trial(attempt, name, config, need)
+                said.append(why or "")
+                continue
             if not attempt.backend_forced and attempt.backend in R.VERIFY_COLLAPSES:
                 seen_backends[dtype] = attempt.backend
                 said.append(f"it ran on {attempt.backend}, whose verify of a draft collapses "

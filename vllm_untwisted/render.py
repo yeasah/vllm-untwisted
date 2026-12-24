@@ -159,8 +159,16 @@ TRITON_MAX_DRAFT = 7
 SPECULATOR_FALLBACK = "FLASHINFER"
 
 
+#: Where a drafter of its own is put instead of FlashInfer: Qwen3.6's DFlash2 kept 2.66 tokens
+#: a step at 32K on Triton (fp8 KV) or FA2 (bf16), 2.43 on FlashInfer, the same 2.25 at none --
+#: and no ~0.76 GiB of workspace. Gemma's DFlash on nvfp4 showed no such loss, and Triton will
+#: not take nvfp4: there it stays (the user's sweeps, 2026-12-24).
+DRAFTER_AVOIDS = "FLASHINFER"
+
+
 def speculation_backend(config, known: dict[str, str],
-                        refused: frozenset[str] | set[str] = frozenset()):
+                        refused: frozenset[str] | set[str] = frozenset(),
+                        draft_known: str | None = None, draft_refused: bool = False):
     """A configuration with a speculator, its attention backend made one whose verify holds
     up: in place of FA2 -- as `known` says its KV type gets -- Triton, or FlashInfer where
     Triton is `refused`; on Triton, a draft it can verify (`TRITON_MAX_DRAFT`). FlashInfer is
@@ -179,10 +187,17 @@ def speculation_backend(config, known: dict[str, str],
                     f"its verify of a draft collapses at long context")
     tokens = int(spec.get("num_speculative_tokens") or 0)
     if backend == SPECULATOR_BACKEND and tokens > TRITON_MAX_DRAFT:
-        config = config.with_options(speculative_config={
-            **spec, "num_speculative_tokens": TRITON_MAX_DRAFT})
+        spec = {**spec, "num_speculative_tokens": TRITON_MAX_DRAFT}
+        config = config.with_options(speculative_config=spec)
         said.append(f"drafts {TRITON_MAX_DRAFT} tokens, not {tokens}: Triton verifies at "
                     f"most {TRITON_MAX_DRAFT + 1} at once without collapsing at depth")
+    # A drafter of its own, put on FlashInfer by vLLM: on Triton, unless Triton refused it.
+    if spec.get("model") and not spec.get("attention_backend") \
+            and draft_known == DRAFTER_AVOIDS and not draft_refused:
+        spec = {**spec, "attention_backend": SPECULATOR_BACKEND}
+        config = config.with_options(speculative_config=spec)
+        said.append(f"its drafter on {SPECULATOR_BACKEND}, not {DRAFTER_AVOIDS}: it drafted "
+                    f"worse at depth there, and costs a workspace besides")
     return config, "; ".join(said) or None
 
 

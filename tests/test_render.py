@@ -481,3 +481,20 @@ def test_a_speculator_s_weights_and_kv_are_counted_beside_the_target_s():
     assert own.kv - plain.kv == pytest.approx(5 * F.layer_bytes(drafter, "auto")[1] * window)
     assert F.draft_token_bytes(f, drafter) == 0.0                 # no full layer: no growth
     assert F.draft_token_bytes(f, None) == F.layer_bytes(f, "auto")[0]
+
+
+def test_a_drafter_of_its_own_is_moved_off_flashinfer_unless_triton_refused_it():
+    """Qwen3.6's DFlash2 drafted worse at depth on FlashInfer than on Triton, and its
+    workspace costs besides; Gemma's on nvfp4, which Triton will not take, stays (the user's
+    sweeps, 2026-12-24). A head of the model's own is the target's to place."""
+    from vllm_untwisted.engine import EngineConfig
+    spec = {"method": "dflash", "model": "d", "num_speculative_tokens": 7}
+    c = EngineConfig(name="c", options={"model": "m", "kv_cache_dtype": "fp8",
+                                        "speculative_config": spec})
+    on, why = R.speculation_backend(c, {"fp8": "FLASHINFER"}, set(), "FLASHINFER")
+    assert on.option("speculative_config")["attention_backend"] == "TRITON_ATTN" and "drafter" in why
+    assert on.option("attention_backend") is None                   # the target's left alone
+    assert R.speculation_backend(c, {}, set(), "FLASHINFER", True) == (c, None)
+    assert R.speculation_backend(c, {}, set(), "TRITON_ATTN") == (c, None)
+    head = c.with_options(speculative_config={"method": "mtp", "num_speculative_tokens": 3})
+    assert R.speculation_backend(head, {}, set(), "FLASHINFER") == (head, None)

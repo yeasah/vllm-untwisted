@@ -37,6 +37,9 @@ NOVEL = Path(__file__).with_name("data") / "pride_and_prejudice.txt.gz"
 #: of a novel -- a realistic prompt, and a reply that depends on it (the user, 2026-12-23).
 FILL_TASK = ("Summarize the story so far, then say what you think happens next, in about "
              "{words} words.")
+#: What a point's warm-up asks of each prompt before anything is timed: enough to decode a
+#: few drafts' verifies.
+WARM_TOKENS = 16
 #: How much of a reply is kept with its figures: enough to see a loop in.
 SAMPLE_CHARS = 400
 #: Tokens a word of prose comes to, about: a fill is sized by it where the engine cannot
@@ -132,8 +135,13 @@ async def measure_point(direct: httpx.AsyncClient, served: str, streams: int, fi
     """One point of a sweep: `streams` replies at once, each its own prompt after `fill`
     tokens of context -- the decode rate of them all, and of what the drafter proposed in
     them, how much was kept at each position (its counters' growth over the point)."""
-    before = spec_positions((await direct.get("/metrics")).text)
     asks = [ask(fill, i, streams, tokens) for i in range(streams)]
+    # Warmed first, nothing timed cold: FlashInfer builds a kernel for each draft length's
+    # verify on first use, minutes of it inside the first decode -- DFlash2 at 0.82x at 32K
+    # where it was 1.29x warm (the user, 2026-12-24). And the prompts are then cached: the
+    # timed replies' prefill all but free.
+    warm = await asyncio.gather(*(stream_reply(direct, served, a, WARM_TOKENS) for a in asks))
+    before = spec_positions((await direct.get("/metrics")).text)
     got = await asyncio.gather(*(stream_reply(direct, served, a, tokens) for a in asks))
     after = spec_positions((await direct.get("/metrics")).text)
     point = {"concurrency": streams, "fill": fill}
@@ -149,8 +157,9 @@ async def measure_point(direct: httpx.AsyncClient, served: str, streams: int, fi
             "prompt_tokens": max(g["prompt_tokens"] for g in got),
             "tokens_per_s": round(sum(rates), 1) if rates else None,
             "per_stream": round(sum(rates) / len(rates), 1) if rates else None,
-            "prefill_s": round(max(g["first"] - g["began"] for g in got if g["first"]), 2)
-            if any(g["first"] for g in got) else None,
+            # The warm-up's: the timed replies' prompts were cached by it.
+            "prefill_s": round(max(g["first"] - g["began"] for g in warm if g.get("first")), 2)
+            if any(g.get("first") for g in warm) else None,
             # How a reply began: a drafter's figures too good to be true beside a reply
             # caught in a loop are the loop's, not the drafter's.
             "sample": got[0].get("sample") or "",

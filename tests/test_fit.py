@@ -3527,3 +3527,32 @@ async def test_a_speculator_s_slowdown_is_predicted_from_its_placement(trading):
     assert spec["decode"] is None and spec["speculation"] is not None
     assert spec["slowdown"] == pytest.approx(plain["slowdown"], abs=0.02)
     assert spec["resident_from"]
+
+
+async def test_a_drafter_on_flashinfer_is_started_again_on_triton(box, monkeypatch):
+    """Its drafter seen on FlashInfer: started again with the drafter on Triton -- what is
+    kept; where Triton refuses its drafter, back on FlashInfer, nothing learned of the type."""
+    c, store, app = box
+    [row] = store.db.execute("SELECT id, doc FROM catalogue WHERE name = 'Org/M'").fetchall()
+    import json as j
+    doc = {**j.loads(row[1]), "spec_models": [{"method": "dflash", "model": "org/m-dflash",
+                                               "num_speculative_tokens": 7}]}
+    store.db.execute("UPDATE catalogue SET doc = ? WHERE id = ?", (j.dumps(doc), row[0]))
+    store.db.commit()
+    monkeypatch.setenv("FAKE_DEFAULT_BACKEND", ",".join(
+        f"{d}=FLASHINFER" for d in ("auto", "fp8", "nvfp4", "turboquant_4bit_nc")))
+    monkeypatch.setenv("FAKE_DRAFT_BACKEND", "FLASHINFER")
+    req = store.get_intent("Coder").requirements
+    store.update_intent("Coder", requirements=dataclasses.replace(
+        req, speculator={"method": "dflash", "model": "org/m-dflash"}))
+    await run_fit(c, app, slot="card0")
+    kept = store.get("Coder @ card0").config
+    assert kept.option("speculative_config")["attention_backend"] == "TRITON_ATTN"
+    assert kept.option("attention_backend") is None
+    # Triton will not take its drafter: back on FlashInfer, and the type not refused.
+    monkeypatch.setenv("FAKE_REFUSE_DRAFT_BACKEND", "TRITON_ATTN")
+    await run_fit(c, app, slot="card0")
+    kept = store.get("Coder @ card0").config
+    assert "attention_backend" not in kept.option("speculative_config")
+    model = store.find_entry("model", "Org/M").id
+    assert not (store.observation(f"refused:{model}") or {}).get("kv")

@@ -356,7 +356,14 @@ def main() -> int:
               f"| model.layers.[0-15].self_attn.attn", flush=True)
     # FAKE_DRAFT_BACKEND=BACKEND: a drafter's own table, after the target's -- and FlashInfer's
     # line, which a drafter on it prints as a target would.
-    if args.speculative_config and (draft := os.environ.get("FAKE_DRAFT_BACKEND")):
+    given = (json.loads(args.speculative_config).get("attention_backend")
+             if args.speculative_config else None)
+    if given and given == os.environ.get("FAKE_REFUSE_DRAFT_BACKEND"):
+        print(f"(EngineCore pid=1) ERROR ValueError: Selected backend AttentionBackendEnum."
+              f"{given} is not valid for this configuration. Reason: ['kv_cache_dtype not "
+              f"supported']", flush=True)
+        return 1
+    if args.speculative_config and (draft := given or os.environ.get("FAKE_DRAFT_BACKEND")):
         print("(EngineCore pid=1) INFO [utils.py:415] Backends selected for DFlashQwen3ForCausalLM "
               "(org/m-dflash):", flush=True)
         print(f"(EngineCore pid=1) INFO [utils.py:415]   attention |     5 | {draft:<14} "
