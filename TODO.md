@@ -483,6 +483,11 @@ What remains, the crux (the user, 2026-12-23):
   crossover) and a drafter `max_model_len` (speculation skipped past it, unconfirmed here).
 - **A prompt set** for acceptance: one prose prompt flatters it; code and tool calls differ.
 - Turboquant with a speculator stays banned until its wrong output is understood.
+- **Batch schedules and MTP** (2026-12-25): with `num_speculative_tokens_per_batch_size`, this
+  vLLM's MTP drafter fails its warmup (`TargetDependentARSpeculator._prefill` given
+  `num_speculative_steps`); the fit falls back to the length that pays alone. DFlash2 takes
+  schedules. Open upstream issues and PRs on the schedule exist; when one lands, MTP
+  schedules start and are kept with no change here.
 
 ## `recipe-render` -- Recipes generated, not gathered by hand
 
