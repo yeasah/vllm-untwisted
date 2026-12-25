@@ -3573,8 +3573,23 @@ def test_a_speculator_is_scheduled_by_batch_where_it_pays():
         [[1, 1, 3], [2, 4, 0]]
     # A drafter that pays nothing anywhere: none at every batch.
     assert S.plan(timed, [0.1, 0.0], 60.0, "dflash", 2)["schedule"] == [[1, 2, 0]]
+    # Never a longer draft at more streams than at fewer: a bump in the curve is its noise.
+    bumpy = {1: 8.55, 2: 10.71, 4: 16.0, 8: 14.0, 16: 38.0, 32: 70.0}
+    ks = [g["k"] for g in S.plan(bumpy, [0.72, 0.43, 0.23], 143.8, "mtp", 4)["by_batch"].values()]
+    assert ks == sorted(ks, reverse=True)
     assert S.step_ms(timed, 3) == pytest.approx((10.71 + 14.04) / 2)
     assert S.step_ms(timed, 64) == pytest.approx(70.0 + 32 * (70.0 - 38.0) / 16)
+
+
+def test_a_curve_on_experts_placed_otherwise_says_so():
+    """What a curve prices is the placement it was timed on: Qwen3.6's, its slots pinned,
+    had 3.7 GiB of experts on disk the kept start had none of (the user, 2026-12-24)."""
+    kept = fit.Attempt(1, "auto", 5.0, experts={"experts_vram_gib": "8.66", "experts_disk_gib": "0.00"})
+    timed = fit.Attempt(2, "auto", 5.0, experts={"experts_vram_gib": "4.13", "experts_disk_gib": "3.69"})
+    assert fit.placement_moved(kept, timed) == "-4.53 GiB in VRAM, +3.69 GiB on disk"
+    near = fit.Attempt(3, "auto", 5.0, experts={"experts_vram_gib": "8.61", "experts_disk_gib": "0.00"})
+    assert fit.placement_moved(kept, near) is None
+    assert fit.placement_moved(kept, fit.Attempt(4, "auto", 0.0)) is None
 
 
 async def test_a_speculator_s_fit_times_plain_decode_and_schedules_it(box):

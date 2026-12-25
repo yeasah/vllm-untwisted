@@ -280,7 +280,12 @@ def plan(timed: dict, per_position: Sequence[float], rate: float, method: str | 
         lengths = [min(fixed_k, longest)] if fixed_k else range(1, longest + 1)
         speedup, k = max(((gained(k) * tb / (step_ms(timed, b * (k + 1)) + draft_ms(k, b)), k)
                           for k in lengths), default=(1.0, 0))
-        by_batch[b] = {"k": k if speedup >= 1 + PAYS_BY else 0, "speedup": round(speedup, 2)}
+        k = k if speedup >= 1 + PAYS_BY else 0
+        if b > 1:
+            # Never longer than at fewer streams: verifying only grows with the batch, and a
+            # longer draft at four than at three was a curve's noise (2026-12-24).
+            k = min(k, by_batch[b - 1]["k"])
+        by_batch[b] = {"k": k, "speedup": round(speedup, 2)}
     schedule: list[list[int]] = []
     for b, got in by_batch.items():
         if schedule and schedule[-1][2] == got["k"]:

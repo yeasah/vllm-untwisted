@@ -91,9 +91,6 @@ DECODE_TOKENS = 512
 #: How often the expert cache reports its hit rate while a trial decodes; kept only on
 #: trials, and taken off the configuration that is kept.
 STATS_ENV = "EXL3_CACHE_STATS"
-#: The plugin's expert cache slots a layer, fixed: plain decode timed without a drafter at
-#: the residency it had with one (`_schedule`).
-SLOTS_ENV = "EXL3_EXPERT_SLOTS"
 STATS_EVERY = "64"
 HIT_LINE = re.compile(r"expert cache: step \d+; last \d+: VRAM hit ([\d.]+)% of routed")
 #: Something to say at length, varied enough to route like ordinary use.
@@ -993,13 +990,15 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                 or not probe.get("tokens_per_s"):
             return
         config = held.config
-        plain = config.with_options(speculative_config=None,
-                                    max_num_seqs=max(speculation.CURVE_STREAMS))
-        if kept.experts and kept.experts.get("expert_slots_per_layer"):
-            plain = replace(plain, env={**plain.env, SLOTS_ENV:
-                                        str(kept.experts["expert_slots_per_layer"])})
-        purpose = ("timing plain decode at 1 to 32 streams, without its speculator: where "
-                   "a draft pays, and how long, by batch")
+        # Its drafter loaded, and drafting nothing at any batch: the memory, and so the
+        # experts' placement, as with it. Pinning the slots instead (EXL3_EXPERT_SLOTS) moved
+        # what the host did not hold to disk -- 3.7 GiB of Qwen3.6's experts, 50 ms a token
+        # where the kept start's placement had none there (the user, 2026-12-24).
+        most = max(speculation.CURVE_STREAMS)
+        plain = config.with_options(max_num_seqs=most, speculative_config={
+            **spec, "num_speculative_tokens_per_batch_size": [[1, most, 0]]})
+        purpose = ("timing plain decode at 1 to 32 streams, its speculator drafting nothing: "
+                   "where a draft pays, and how long, by batch")
         timing = Attempt(len(result.attempts) + 1, kept.kv_cache_dtype, kept.offload_gib,
                          context=kept.context, detail=purpose, purpose=purpose,
                          measure_curve=True,
@@ -1015,6 +1014,8 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         # A draft length the intent asks is kept -- as rendered, Triton's hold included --
         # and only scheduled on or off by batch.
         asked = (intent.requirements.speculator or {}).get("tokens")
+        if (moved := placement_moved(kept, timing)) is not None:
+            purpose = f"{purpose}; its experts placed otherwise than the kept start's: {moved}"
         chosen = speculation.plan(timing.curve, probe["per_position"], probe["tokens_per_s"],
                                   spec.get("method"), int(config.option("max_num_seqs") or 1),
                                   fixed_k=int(spec.get("num_speculative_tokens") or 1)
@@ -1604,6 +1605,20 @@ def fitting_priorities(req: Requirements, moe) -> tuple[str, ...]:
     if "context" in req.prefer or cached:
         return tuple(req.prefer)
     return (*req.prefer, "context")
+
+
+def placement_moved(before: Attempt, after: Attempt) -> str | None:
+    """How a start's experts sit otherwise than another's, by more than a tenth of a GiB in
+    VRAM or on disk -- or None: what a curve timed on it prices is then not the other's."""
+    a, b = before.experts or {}, after.experts or {}
+    try:
+        vram = float(b["experts_vram_gib"]) - float(a["experts_vram_gib"])
+        disk = float(b.get("experts_disk_gib") or 0) - float(a.get("experts_disk_gib") or 0)
+    except (KeyError, ValueError):
+        return None
+    if abs(vram) <= 0.1 and abs(disk) <= 0.1:
+        return None
+    return f"{vram:+.2f} GiB in VRAM, {disk:+.2f} GiB on disk"
 
 
 def plan_said(chosen: dict) -> str:

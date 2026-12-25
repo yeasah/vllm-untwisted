@@ -499,6 +499,10 @@ def main() -> int:
                   f"{spec.get('method')!r} is not supported for this model", flush=True)
             return 1
         SPEC_TOKENS = int(spec.get("num_speculative_tokens") or 0)
+        # Scheduled to draft nothing at any batch: plain decode, its drafter loaded.
+        if (sched := spec.get("num_speculative_tokens_per_batch_size")) and \
+                all(k == 0 for _, _, k in sched):
+            SPEC_TOKENS = 0
     if args.max_model_len is not None:
         MAX_LEN = AUTO_LEN if args.max_model_len == "auto" else int(args.max_model_len)
     # A backlog for a curve's 32 streams at once, as vLLM's server takes them: the
