@@ -21,6 +21,8 @@ BAD, NOTE = "bad", "note"
 #: points, KV tokens as a share.
 SLOWDOWN_OFF = 0.10
 TOKENS_OFF = 0.15
+#: A speculator's speedup, as a share of what was predicted.
+SPEEDUP_OFF = 0.15
 #: Context the kept configuration provides, lost, beyond which it is a regression.
 CONTEXT_LOST = 0.05
 #: Slowdown gained, in points, beyond which it is a regression.
@@ -65,7 +67,8 @@ def summary(fit) -> dict | None:
         "predictions": [
             {"n": a["n"], "quant": a.get("quant"), "kv_cache_dtype": a.get("kv_cache_dtype"),
              "context": a.get("context"), "predicted": a["predicted"],
-             "kv_tokens": a.get("tokens"), "slowdown": a.get("slowdown")}
+             "kv_tokens": a.get("tokens"), "slowdown": a.get("slowdown"),
+             "speedup": a.get("speedup")}
             for a in attempts if a.get("predicted")],
     }
 
@@ -144,6 +147,10 @@ def compare(before: dict | None, after: dict | None, *, stale: list[str] | None 
         if said and got and abs(got - said) > TOKENS_OFF * said:
             out.append(Finding(NOTE, f"start {p['n']} ({p['quant'] or ''} {p['kv_cache_dtype']}): "
                                      f"predicted {said:,} tokens of KV, measured {got:,}"))
+        said, got = p["predicted"].get("speedup"), p.get("speedup")
+        if said and got and abs(got - said) > SPEEDUP_OFF * said:
+            out.append(Finding(NOTE, f"start {p['n']} ({p['quant'] or ''} {p['kv_cache_dtype']}): "
+                                     f"its speculator predicted {said:g}x alone, measured {got:g}x"))
     return out
 
 

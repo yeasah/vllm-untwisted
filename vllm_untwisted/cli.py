@@ -1054,6 +1054,32 @@ async def cmd_spec_sweep(client: httpx.AsyncClient, args) -> int:
     return 0
 
 
+async def cmd_calibration(client: httpx.AsyncClient, args) -> int:
+    """How far fits' predictions ran from what their starts measured, by kind, and the most
+    recent pairs (`calibration.py`)."""
+    params = {k: v for k, v in (("model", args.model), ("slot", args.slot),
+                                ("limit", args.limit)) if v is not None}
+    r = await client.get("/api/calibration", params=params)
+    if r.status_code != 200:
+        print(r.json().get("detail", r.text), file=sys.stderr)
+        return 1
+    got = r.json()
+    if not got["summary"]:
+        print("no prediction measured yet")
+        return 0
+    say = lambda unit, x: f"{x:+.1%}" if unit == "share" else f"{x * 100:+.1f} pt"  # noqa: E731
+    print(f"{'predicted':<10} {'n':>4} {'median':>9} {'spread':>9} {'past 10%':>9}")
+    for kind, s in got["summary"].items():
+        print(f"{kind:<10} {s['n']:>4} {say(s['unit'], s['median']):>9} "
+              f"{say(s['unit'], s['spread']).lstrip('+'):>9} {s['off']:>9}")
+    print()
+    for p in got["pairs"]:
+        print(f"{p['kind']:<10} predicted {p['predicted']:<10g} measured {p['measured']:<10g} "
+              f"{p['model'] or ''} on {p['slot'] or '?'}, start {p['n']} "
+              f"({p.get('quant') or ''} {p.get('kv_cache_dtype') or ''})".rstrip())
+    return 0
+
+
 async def cmd_regress(client: httpx.AsyncClient, args) -> int:
     """The regression suite (`regress.py`): which intents it refits, a run of it, and what
     a run found. A run waits for its refits and prints the report -- hours, for a suite of
@@ -1714,6 +1740,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--survey", action="store_true",
                    help="measure one point a slot, predict the rest, keep nothing")
     p.set_defaults(func=cmd_fit)
+
+    p = sub.add_parser("calibration", help="how well fits predicted what their starts "
+                                           "then measured: KV tokens, slowdown, speedup")
+    p.add_argument("--model", help="of one base model only")
+    p.add_argument("--slot", help="of one slot only")
+    p.add_argument("--limit", type=int, default=20, help="pairs listed, most recent first (20)")
+    p.set_defaults(func=cmd_calibration)
 
     p = sub.add_parser("regress", help="the regression suite: refits judged against the last")
     p.add_argument("action", choices=("suite", "run", "report"))

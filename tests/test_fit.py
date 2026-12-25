@@ -3629,3 +3629,47 @@ async def test_a_schedule_this_vllm_will_not_start_falls_back_to_one_length(box,
     assert "num_speculative_tokens_per_batch_size" not in kept
     assert kept["num_speculative_tokens"] == timing["plan"]["by_batch"]["1"]["k"]
     assert any("not started so scheduled" in a["detail"] for a in f["attempts"])
+
+
+def test_predictions_are_summarized_by_how_far_they_ran():
+    """Each prediction a fit made of a start it then measured, by kind: a share of it for KV
+    tokens and a speedup, points for a slowdown (the user, 2026-12-25)."""
+    from vllm_untwisted import calibration as cal
+    fits = [{"fitted_at": "2026-12-25T01", "model": "Org/M", "slot": "dual", "attempts": [
+        {"n": 2, "predicted": {"kv_tokens": 100_000, "slowdown": 0.05}, "tokens": 90_000,
+         "slowdown": 0.08},
+        {"n": 5, "predicted": {"speedup": 1.6}, "speedup": 1.52},
+        {"n": 1, "tokens": 50_000}]},                         # nothing predicted of it
+        {"fitted_at": "2026-12-24T01", "attempts": [
+            {"n": 3, "predicted": {"kv_tokens": 200_000}, "tokens": 210_000}]}]
+    found = cal.pairs(fits)
+    assert [(p["kind"], p["n"]) for p in found] == [
+        ("kv_tokens", 2), ("slowdown", 2), ("speedup", 5), ("kv_tokens", 3)]
+    s = cal.summary(found)
+    assert s["kv_tokens"] == {"n": 2, "median": pytest.approx(-0.025), "spread": pytest.approx(0.075),
+                              "off": 0, "unit": "share"}
+    assert s["slowdown"]["median"] == pytest.approx(0.03) and s["slowdown"]["unit"] == "points"
+    assert s["speedup"]["median"] == pytest.approx(-0.05) and s["speedup"]["off"] == 0
+
+
+async def test_a_fit_s_predictions_are_read_back_across_fits(box):
+    c, store, app = box
+    await run_fit(c, app, slot="card0")
+    got = (await c.get("/api/calibration", params={"model": "Org/M"})).json()
+    assert got["summary"]["kv_tokens"]["n"] >= 1
+    assert got["pairs"][0]["slot"] == "card0" and got["pairs"][0]["model"] == "Org/M"
+    assert (await c.get("/api/calibration", params={"slot": "card1"})).json()["pairs"] == []
+
+
+async def test_a_scheduled_speculator_says_its_speedup_predicted_and_measured(box, monkeypatch):
+    c, store, app = box
+    monkeypatch.setenv("FAKE_BATCH_COST", "0.3")
+    req = store.get_intent("Coder").requirements
+    store.update_intent("Coder", requirements=dataclasses.replace(
+        req, concurrency=4, kv_reserve=1, speculator={"method": "mtp"}))
+    await run_fit(c, app, slot="card0")
+    [f] = (await c.get("/api/intents/Coder/fits")).json()
+    [again] = [a for a in f["attempts"] if (a.get("predicted") or {}).get("speedup")]
+    assert again["speedup"] and "measured alone" in again["detail"]
+    got = (await c.get("/api/calibration")).json()
+    assert got["summary"]["speedup"]["n"] == 1

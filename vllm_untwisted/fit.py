@@ -190,6 +190,9 @@ class Attempt:
     curve: dict | None = None
     #: The draft length chosen for each batch size, and why (`speculation.plan`).
     plan: dict | None = None
+    #: Its speculator's speedup alone, as measured: its probe's rate at no context against
+    #: plain decode's at one stream -- what `predicted["speedup"]` is judged by.
+    speedup: float | None = None
     #: Its drafter's attention backend, where it has one: a workspace of its own -- Gemma's
     #: DFlash drafter on FlashInfer, its target on Triton (the user, 2026-12-23).
     draft_backend: str | None = None
@@ -1056,6 +1059,13 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                             backend_forced=kept.backend_forced)
             cid = await trial(again, name, config.with_options(speculative_config=alone), need)
         worse = None
+        # What it predicted alone, against what its own probe then measured.
+        again.predicted = {"speedup": (chosen["by_batch"].get(1) or {}).get("speedup")}
+        rate = ((again.speculation or {}).get("shallow") or {}).get("tokens_per_s")
+        if rate:
+            again.speedup = round(rate * speculation.step_ms(timing.curve, 1) / 1000.0, 2)
+            again.detail += (f"; {again.speedup}x measured alone, "
+                             f"{again.predicted['speedup']}x predicted")
         if cid and again.outcome == FITS:
             await estimate(again)
             # Its experts no worse placed, where they are: else holding the need is enough.

@@ -1756,6 +1756,28 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                    for s in (store.observation(f"backend:{base.id}") or {}).get("scopes", [])]
         return {"model": base.name, "refused": refused, "backend": backend}
 
+    @api.get("/calibration")
+    def calibration(model: str | None = None, slot: str | None = None, limit: int = 50) -> dict:
+        """How well fits predicted what their starts then measured (`calibration.py`): every
+        pair kept, most recent first, and by kind how far off they run -- of one base model
+        or slot if asked."""
+        from vllm_untwisted import calibration as cal
+        store = app.state.store
+        base = _learned_model(model) if model else None
+        docs = []
+        for intent in store.intents():
+            if base is not None and intent.model_id != base.id:
+                continue
+            entry = store.get_entry(intent.model_id) if intent.model_id else None
+            for f in store.fits(intent.id):
+                where = (f.doc.get("slot") or {}).get("name")
+                if slot is not None and where != slot:
+                    continue
+                docs.append({**f.doc, "fitted_at": f.fitted_at, "slot": where,
+                             "model": entry.name if entry else None})
+        found = cal.pairs(docs)
+        return {"summary": cal.summary(found), "pairs": found[:limit]}
+
     @api.delete("/learned")
     def forget_learned(model: str, key: str | None = None, kind: str | None = None) -> dict:
         """Forget what fits learned of a base model -- one refusal (`key`, as listed), the
