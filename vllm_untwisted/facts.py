@@ -88,6 +88,12 @@ def text_config(facts: dict) -> dict:
     return {**config, **(config.get("text_config") or {})}
 
 
+#: Layer types that carry constant state, not a KV a token: linear attention, and a short
+#: convolution -- LFM3's 13 `conv` layers were counted as full attention, its KV a token
+#: thrice what it is, and every prediction of its tokens 40% short (2026-12-25).
+LINEAR_LAYER_WORDS = ("linear", "conv", "mamba", "ssm", "recurrent")
+
+
 def layer_kinds(facts: dict) -> dict[str, int]:
     """How many layers of each attention kind: full, sliding, linear."""
     c = text_config(facts)
@@ -95,7 +101,8 @@ def layer_kinds(facts: dict) -> dict[str, int]:
     if c.get("layer_types"):
         kinds = {"full": 0, "sliding": 0, "linear": 0}
         for t in c["layer_types"]:
-            kinds["linear" if "linear" in t else "sliding" if "sliding" in t else "full"] += 1
+            kinds["linear" if any(w in t for w in LINEAR_LAYER_WORDS)
+                  else "sliding" if "sliding" in t else "full"] += 1
         return kinds
     if c.get("full_attention_interval"):
         full = n // int(c["full_attention_interval"])
@@ -264,6 +271,34 @@ def sliding_shape(facts: dict, dtype: str = "auto") -> tuple[float, float, int] 
         return -(-n // size) * size if n else 0
     window = int(c.get("sliding_window") or 0)
     return padded(full) * full_layer, padded(sliding) * sliding_layer, window
+
+
+def drafted_shape(facts: dict, drafter: dict | None, dtype: str = "auto",
+                  own_head: bool = False) -> tuple[float, float, int] | None:
+    """`sliding_shape` with a speculator's KV beside the target's: its full-attention layers
+    added to the target's, and its sliding layers to the target's at the target's window --
+    scaled to cover what its own window holds -- or, where the target has none, at its own.
+    A head of the model's own is full-attention layers of the target's shape. Qwen3.5-2B's
+    DFlash2 drafter is five sliding layers: unmodelled, its tokens at 256K were predicted
+    as many as at 32K, and were 43% more (the user, 2026-12-25)."""
+    shape = sliding_shape(facts, dtype)
+    if drafter is None and not own_head:
+        return shape
+    if drafter is not None:
+        kinds = layer_kinds(drafter)
+        d_full_layer, d_sliding_layer = layer_bytes(drafter, dtype)
+        d_full, d_sliding = kinds["full"] * d_full_layer, kinds["sliding"] * d_sliding_layer
+        d_window = int(text_config(drafter).get("sliding_window") or 0)
+    else:
+        d_full, d_sliding, d_window = head_layers(facts) * layer_bytes(facts, dtype)[0], 0.0, 0
+    if shape is None:
+        if not d_sliding:
+            return None
+        return layer_kinds(facts)["full"] * layer_bytes(facts, dtype)[0] + d_full, \
+            d_sliding, d_window
+    full, sliding, window = shape
+    scale = d_window / window if window and d_window else 1.0
+    return full + d_full, sliding + d_sliding * scale, window
 
 
 def weight_bytes(facts: dict, *, vision: bool = True, mtp: bool = False,

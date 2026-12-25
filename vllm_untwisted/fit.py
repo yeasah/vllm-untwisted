@@ -1059,10 +1059,14 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                             backend_forced=kept.backend_forced)
             cid = await trial(again, name, config.with_options(speculative_config=alone), need)
         worse = None
-        # What it predicted alone, against what its own probe then measured.
-        again.predicted = {"speedup": (chosen["by_batch"].get(1) or {}).get("speedup")}
+        # What it predicted alone, against what its own probe then measured -- where a draft
+        # was scheduled alone: scheduled off, its probe is plain decode, and says nothing of
+        # the draft predicted (Gemma-26B's 0.53x "measured" 1.02x, the user, 2026-12-25).
+        alone = chosen["by_batch"].get(1) or {}
         rate = ((again.speculation or {}).get("shallow") or {}).get("tokens_per_s")
-        if rate:
+        if alone.get("k"):
+            again.predicted = {"speedup": alone.get("speedup")}
+        if rate and alone.get("k"):
             again.speedup = round(rate * speculation.step_ms(timing.curve, 1) / 1000.0, 2)
             again.detail += (f"; {again.speedup}x measured alone, "
                              f"{again.predicted['speedup']}x predicted")

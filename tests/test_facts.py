@@ -374,3 +374,35 @@ def test_a_checkpoint_s_processor_is_read_for_its_image_limit(tmp_path):
         "video_processor": {"num_frames": 32}, "feature_extractor": {"sampling_rate": 16000}}))
     got = facts_probe._processor(str(gemma), "g", "main")
     assert (got["image"]["max_soft_tokens"], got["video"], got["audio"]) == (280, True, True)
+
+
+def test_a_short_convolution_is_no_kv_a_token():
+    """LFM3's 13 `conv` layers were counted as full attention: its KV a token thrice what it
+    is, and every prediction of its tokens 40% short (2026-12-25)."""
+    from vllm_untwisted import facts as F
+    types = ["conv"] * 13 + ["full_attention"] * 6 + ["sliding_attention"] * 5
+    assert F.layer_kinds({"config": {"num_hidden_layers": 24, "layer_types": types}}) == \
+        {"full": 6, "sliding": 5, "linear": 13}
+
+
+def test_a_drafter_s_layers_are_in_the_sliding_shape():
+    """Its full layers beside the target's; its sliding ones at the target's window, scaled
+    to what its own holds -- or, the target having none, at its own (Qwen3.5-2B's DFlash2)."""
+    from vllm_untwisted import facts as F
+    def cfg(types, window=None, heads=2, dim=128):
+        return {"config": {"num_hidden_layers": len(types), "layer_types": types,
+                           "num_key_value_heads": heads, "head_dim": dim,
+                           **({"sliding_window": window} if window else {})}}
+    hybrid = cfg(["full_attention"] * 6 + ["linear_attention"] * 18)
+    drafter = cfg(["sliding_attention"] * 5, window=2048, heads=8)
+    full, sliding, window = F.drafted_shape(hybrid, drafter)
+    assert window == 2048 and full == 6 * F.layer_bytes(hybrid)[0]
+    assert sliding == 5 * F.layer_bytes(drafter)[1]
+    assert F.drafted_shape(hybrid, None) is None and F.sliding_shape(hybrid) is None
+    gemma = cfg(["sliding_attention"] * 5 + ["full_attention"], window=1024)
+    base = F.sliding_shape(gemma)
+    full, sliding, window = F.drafted_shape(gemma, drafter)
+    assert window == 1024 and full == base[0]
+    assert sliding == pytest.approx(base[1] + 5 * F.layer_bytes(drafter)[1] * 2)
+    head = F.drafted_shape(gemma, None, own_head=True)
+    assert head[0] == base[0] + F.layer_bytes(gemma)[0] and head[1] == base[1]

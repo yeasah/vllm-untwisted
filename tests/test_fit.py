@@ -3650,6 +3650,13 @@ def test_predictions_are_summarized_by_how_far_they_ran():
                               "off": 0, "unit": "share"}
     assert s["slowdown"]["median"] == pytest.approx(0.03) and s["slowdown"]["unit"] == "points"
     assert s["speedup"]["median"] == pytest.approx(-0.05) and s["speedup"]["off"] == 0
+    # A spec start's slowdown is a placement costed, not a decode timed; a speedup scheduled
+    # off was plain decode's.
+    spec = cal.pairs([{"attempts": [
+        {"n": 2, "predicted": {"slowdown": 0.19}, "slowdown": 0.02, "speculating": True},
+        {"n": 5, "predicted": {"speedup": 0.53}, "speedup": 1.02,
+         "plan": {"by_batch": {"1": {"k": 0, "speedup": 0.53}}}}]}])
+    assert [p["kind"] for p in spec] == ["placement"]
 
 
 async def test_a_fit_s_predictions_are_read_back_across_fits(box):

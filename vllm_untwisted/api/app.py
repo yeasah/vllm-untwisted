@@ -1467,9 +1467,9 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                     stop=lambda engine_id: stop_engines(app, engine_id),
                     publish=bus.publish, limit=body.limit, moe=moe,
                     max_context=max_context, survey=body.survey, quants=quants,
-                    kv_bytes=_kv_bytes(checkpoint, await _drafting(
+                    kv_bytes=_kv_bytes(checkpoint, drafting := await _drafting(
                         intent.requirements, store.get_entry(intent.model_id))),
-                    kv_shape=_kv_shape(checkpoint),
+                    kv_shape=_kv_shape(checkpoint, drafting),
                     kv_split=not (checkpoint and facts.kv_replicated(checkpoint)), fetch=_fetch_weights,
                     confirms=fit.CONFIRMS if body.confirms is None else body.confirms,
                     bandwidth=lambda slot=slot, repo=quant.doc["repo"], revision=revision:
@@ -1821,12 +1821,17 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
             return store.get_entry(c["quant_id"]), c["revision"]
         return store.get_entry(intent.requirements.quant), intent.requirements.revision
 
-    def _kv_shape(checkpoint):
+    def _kv_shape(checkpoint, drafting: tuple[bool, dict | None] = (False, None)):
         """How a checkpoint with sliding-window layers grows its KV, by dtype -- None
-        without headers; the function says None without sliding layers."""
+        without headers; the function says None without sliding layers. With a speculator,
+        its layers beside the target's (`facts.drafted_shape`)."""
         if not checkpoint:
             return None
-        return lambda dtype: facts.sliding_shape(checkpoint, dtype)
+        speculating, drafter = drafting
+        if not speculating:
+            return lambda dtype: facts.sliding_shape(checkpoint, dtype)
+        return lambda dtype: facts.drafted_shape(checkpoint, drafter, dtype,
+                                                 own_head=drafter is None)
 
     def _kv_bytes(checkpoint, drafting: tuple[bool, dict | None] = (False, None)):
         """The headers' KV bytes a token, by dtype -- None without headers. With a
@@ -1962,9 +1967,9 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                 launch=lambda engine: launch(app, engine),
                 stop=lambda engine_id: stop_engines(app, engine_id),
                 publish=bus.publish, moe=moe, survey=True, quants=quants,
-                kv_bytes=_kv_bytes(checkpoint, await _drafting(
+                kv_bytes=_kv_bytes(checkpoint, drafting := await _drafting(
                     stand_in.requirements, store.get_entry(stand_in.model_id))),
-                kv_shape=_kv_shape(checkpoint),
+                kv_shape=_kv_shape(checkpoint, drafting),
                     kv_split=not (checkpoint and facts.kv_replicated(checkpoint)), fetch=_fetch_weights,
                 max_context=max_context,
                 bandwidth=lambda: fit.box_link(

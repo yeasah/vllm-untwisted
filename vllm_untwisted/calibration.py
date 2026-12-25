@@ -17,7 +17,11 @@ from statistics import median
 #: What is predicted, what of an attempt measures it, and how an error is said: KV tokens
 #: and a speedup as a share of the prediction, a slowdown in points.
 KINDS = {"kv_tokens": ("tokens", "share"), "slowdown": ("slowdown", "points"),
-         "speedup": ("speedup", "share")}
+         "speedup": ("speedup", "share"),
+         # A slowdown "measured" on a start with a speculator is its experts' placement costed
+         # by the model, its decode not being timed: a prediction of placement, kept apart from
+         # one judged by a timed decode (the user, 2026-12-25).
+         "placement": ("slowdown", "points")}
 
 
 def pairs(fits) -> list[dict]:
@@ -27,8 +31,18 @@ def pairs(fits) -> list[dict]:
         for a in f.get("attempts") or []:
             said = a.get("predicted") or {}
             for kind, (field, _) in KINDS.items():
+                if kind == "placement":
+                    continue
                 if said.get(kind) is not None and a.get(field) is not None:
-                    out.append({"kind": kind, "predicted": said[kind], "measured": a[field],
+                    alone = ((a.get("plan") or {}).get("by_batch") or {})
+                    alone = alone.get("1") or alone.get(1)
+                    if kind == "speedup" and alone is not None and not alone.get("k"):
+                        continue    # scheduled off: its probe was plain decode
+                    if kind == "slowdown" and a.get("speculating"):
+                        kind = "placement"
+                    out.append({"kind": kind, "predicted": said[kind if kind != "placement"
+                                                                 else "slowdown"],
+                                "measured": a[field],
                                 "model": f.get("model"), "slot": f.get("slot"),
                                 "fitted_at": f.get("fitted_at"), "n": a.get("n"),
                                 "quant": a.get("quant"), "kv_cache_dtype": a.get("kv_cache_dtype")})
