@@ -53,6 +53,8 @@ MAX_LEN = 4096
 SPEC_TOKENS = 0
 #: Replies made: a drafter's counters grow with them.
 REPLIES = 0
+#: Replies streaming now.
+ACTIVE = 0
 #: Tokens of KV per token of `auto`'s, by cache dtype: what a smaller cache buys.
 KV_SCALE = {"auto": 1.0, "fp8": 2.0, "nvfp4": 3.6, "turboquant_4bit_nc": 3.6}
 
@@ -195,11 +197,19 @@ class Engine(BaseHTTPRequestHandler):
             # Faster by what its drafter keeps a step, as its counters say: a speculator
             # that pays. Without one, a millisecond a token at any number of streams.
             gain = 1 + sum(int(100 * 0.7 ** (i + 1)) / 100 for i in range(SPEC_TOKENS))
-            for i in range(made):
-                chunk = {"object": "chat.completion.chunk", "model": body.get("model"),
-                         "choices": [{"delta": {"content": f"t{i}"}}]}
-                self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
-                time.sleep(0.001 / gain)
+            # FAKE_BATCH_COST: what each other stream at once adds to a token's time, as a
+            # share of one stream's -- a batch's verify costing something.
+            cost = float(os.environ.get("FAKE_BATCH_COST", 0))
+            global ACTIVE
+            ACTIVE += 1
+            try:
+                for i in range(made):
+                    chunk = {"object": "chat.completion.chunk", "model": body.get("model"),
+                             "choices": [{"delta": {"content": f"t{i}"}}]}
+                    self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+                    time.sleep(0.002 * (1 + cost * (ACTIVE - 1)) / gain)
+            finally:
+                ACTIVE -= 1
             usage = {"completion_tokens": made, "prompt_tokens": sum(
                 len(str(m.get("content", "")).split()) for m in body.get("messages") or ())}
             self.wfile.write(f"data: {json.dumps({'choices': [], 'usage': usage})}\n\n".encode())
@@ -497,6 +507,12 @@ def main() -> int:
         if spec.get("method") in os.environ.get("FAKE_SPEC_FAIL", "").split(","):
             print(f"(EngineCore pid=1) ERROR ValueError: speculative method "
                   f"{spec.get('method')!r} is not supported for this model", flush=True)
+            return 1
+        # FAKE_SCHEDULE_FAILS: a batch schedule this vLLM's MTP drafter fails to warm up with.
+        if spec.get("num_speculative_tokens_per_batch_size") and os.environ.get("FAKE_SCHEDULE_FAILS"):
+            print("(EngineCore pid=1) ERROR RuntimeError: Worker failed with error "
+                  "'TargetDependentARSpeculator._prefill() got an unexpected keyword argument "
+                  "'num_speculative_steps''", flush=True)
             return 1
         SPEC_TOKENS = int(spec.get("num_speculative_tokens") or 0)
         # Scheduled to draft nothing at any batch: plain decode, its drafter loaded.

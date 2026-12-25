@@ -91,6 +91,9 @@ DECODE_TOKENS = 512
 #: How often the expert cache reports its hit rate while a trial decodes; kept only on
 #: trials, and taken off the configuration that is kept.
 STATS_ENV = "EXL3_CACHE_STATS"
+#: The plugin's expert cache slots a layer, fixed: plain decode timed without a drafter at
+#: the residency it had with one (`_schedule`).
+SLOTS_ENV = "EXL3_EXPERT_SLOTS"
 STATS_EVERY = "64"
 HIT_LINE = re.compile(r"expert cache: step \d+; last \d+: VRAM hit ([\d.]+)% of routed")
 #: Something to say at length, varied enough to route like ordinary use.
@@ -990,15 +993,18 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                 or not probe.get("tokens_per_s"):
             return
         config = held.config
-        # Its drafter loaded, and drafting nothing at any batch: the memory, and so the
-        # experts' placement, as with it. Pinning the slots instead (EXL3_EXPERT_SLOTS) moved
-        # what the host did not hold to disk -- 3.7 GiB of Qwen3.6's experts, 50 ms a token
-        # where the kept start's placement had none there (the user, 2026-12-24).
-        most = max(speculation.CURVE_STREAMS)
-        plain = config.with_options(max_num_seqs=most, speculative_config={
-            **spec, "num_speculative_tokens_per_batch_size": [[1, most, 0]]})
-        purpose = ("timing plain decode at 1 to 32 streams, its speculator drafting nothing: "
-                   "where a draft pays, and how long, by batch")
+        # Without its drafter, the expert cache's slots pinned to the count it had with it:
+        # its experts placed as with the drafter (the plugin's fixed slots put them on disk
+        # until fixed, 2026-12-24). Not the drafter loaded and scheduled to draft nothing:
+        # with a schedule, this vLLM's MTP drafter fails in warmup (`_prefill` given
+        # `num_speculative_steps`, which its signature lacks).
+        plain = config.with_options(speculative_config=None,
+                                    max_num_seqs=max(speculation.CURVE_STREAMS))
+        if kept.experts and kept.experts.get("expert_slots_per_layer"):
+            plain = replace(plain, env={**plain.env, SLOTS_ENV:
+                                        str(kept.experts["expert_slots_per_layer"])})
+        purpose = ("timing plain decode at 1 to 32 streams, without its speculator: where "
+                   "a draft pays, and how long, by batch")
         timing = Attempt(len(result.attempts) + 1, kept.kv_cache_dtype, kept.offload_gib,
                          context=kept.context, detail=purpose, purpose=purpose,
                          measure_curve=True,
@@ -1034,6 +1040,21 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                         context=kept.context, detail=purpose, purpose=purpose,
                         backend_forced=kept.backend_forced)
         cid = await trial(again, name, config.with_options(speculative_config=scheduled), need)
+        if again.outcome == FAILED and "num_speculative_tokens_per_batch_size" in scheduled \
+                and chosen["by_batch"][1]["k"] and chosen["by_batch"][1]["k"] != \
+                spec.get("num_speculative_tokens"):
+            # A schedule this vLLM will not start (its MTP drafter's warmup): the length that
+            # pays alone, for every batch -- the best of it without one.
+            alone = {**spec, "num_speculative_tokens": chosen["by_batch"][1]["k"]}
+            again.outcome = UNCHOSEN
+            again.detail = f"{again.detail}; not started so scheduled -- {alone['num_speculative_tokens']} drafted at any batch instead"
+            _publish_attempt(publish, intent, slot, again, of)
+            purpose = (f"its speculator drafting {alone['num_speculative_tokens']} at any batch: "
+                       f"scheduled by batch, it would not start")
+            again = Attempt(len(result.attempts) + 1, kept.kv_cache_dtype, kept.offload_gib,
+                            context=kept.context, detail=purpose, purpose=purpose,
+                            backend_forced=kept.backend_forced)
+            cid = await trial(again, name, config.with_options(speculative_config=alone), need)
         worse = None
         if cid and again.outcome == FITS:
             await estimate(again)

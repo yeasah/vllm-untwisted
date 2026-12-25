@@ -3609,3 +3609,23 @@ async def test_a_speculator_s_fit_times_plain_decode_and_schedules_it(box):
     assert [s[2] for s in plan["schedule"]] == [3] and plan["by_batch"]["1"]["speedup"] > 1.1
     kept = store.get("Coder @ card0").config.option("speculative_config")
     assert kept["num_speculative_tokens"] == 3 and "num_speculative_tokens_per_batch_size" not in kept
+
+
+async def test_a_schedule_this_vllm_will_not_start_falls_back_to_one_length(box, monkeypatch):
+    """With a batch schedule this vLLM's MTP drafter fails its warmup (`_prefill` given
+    `num_speculative_steps`): the length that pays alone, at every batch, instead."""
+    c, store, app = box
+    monkeypatch.setenv("FAKE_BATCH_COST", "0.3")
+    monkeypatch.setenv("FAKE_SCHEDULE_FAILS", "1")
+    req = store.get_intent("Coder").requirements
+    store.update_intent("Coder", requirements=dataclasses.replace(
+        req, concurrency=4, kv_reserve=1, speculator={"method": "mtp"}))
+    await run_fit(c, app, slot="card0")
+    [f] = (await c.get("/api/intents/Coder/fits")).json()
+    [timing] = [a for a in f["attempts"] if a.get("curve")]
+    ks = [s[2] for s in timing["plan"]["schedule"]]
+    assert len(ks) > 1, timing["plan"]                       # it varies by batch
+    kept = store.get("Coder @ card0").config.option("speculative_config")
+    assert "num_speculative_tokens_per_batch_size" not in kept
+    assert kept["num_speculative_tokens"] == timing["plan"]["by_batch"]["1"]["k"]
+    assert any("not started so scheduled" in a["detail"] for a in f["attempts"])
