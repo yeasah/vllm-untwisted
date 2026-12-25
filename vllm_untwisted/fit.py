@@ -82,7 +82,8 @@ EXPERT_FACTS = ("experts_vram_pct", "experts_host_pct", "experts_disk_pct",
                 "experts_vram_gib", "experts_host_gib", "experts_disk_gib",
                 "experts_pinned_gib", "experts_spare_gib", "experts_idle_gib",
                 "offloaded_gib", "moe_layers", "experts_per_layer",
-                "experts_offloadable_gib", "expert_kv_planned_gib", "offloaded_dense_gib")
+                "experts_offloadable_gib", "expert_kv_planned_gib", "offloaded_dense_gib",
+                "expert_slots_per_layer")
 
 #: Decode tokens a trial with an expert cache generates to be timed: the second half is
 #: what counts, once the cache has had the first to warm.
@@ -90,6 +91,9 @@ DECODE_TOKENS = 512
 #: How often the expert cache reports its hit rate while a trial decodes; kept only on
 #: trials, and taken off the configuration that is kept.
 STATS_ENV = "EXL3_CACHE_STATS"
+#: The plugin's expert cache slots a layer, fixed: plain decode timed without a drafter at
+#: the residency it had with one (`_schedule`).
+SLOTS_ENV = "EXL3_EXPERT_SLOTS"
 STATS_EVERY = "64"
 HIT_LINE = re.compile(r"expert cache: step \d+; last \d+: VRAM hit ([\d.]+)% of routed")
 #: Something to say at length, varied enough to route like ordinary use.
@@ -180,6 +184,12 @@ class Attempt:
     speculating: bool = False
     #: Its speculator's rate and acceptance at no context and at depth (`speculation.probe`).
     speculation: dict | None = None
+    #: Started to time plain decode at each number of streams (`speculation.curve`), and
+    #: what it found: for a speculator's draft length by batch (`speculation.plan`).
+    measure_curve: bool = False
+    curve: dict | None = None
+    #: The draft length chosen for each batch size, and why (`speculation.plan`).
+    plan: dict | None = None
     #: Its drafter's attention backend, where it has one: a workspace of its own -- Gemma's
     #: DFlash drafter on FlashInfer, its target on Triton (the user, 2026-12-23).
     draft_backend: str | None = None
@@ -654,7 +664,8 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         nonlocal rendered
         rendered = config
         config, why = speculating(rendered)
-        attempt.backend_forced = config.option("attention_backend") is not None and why is not None
+        attempt.backend_forced = attempt.backend_forced or (
+            config.option("attention_backend") is not None and why is not None)
         cid = await start_trial(attempt, name, config, need)
         if not isinstance(config.option("speculative_config"), dict):
             return cid
@@ -788,7 +799,9 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
             facts = dict(record.facts) if record is not None else {}
             failure = record.failure if record is not None else None
             attempt.speculating = isinstance(config.option("speculative_config"), dict)
-            if ready and attempt.speculating:
+            if ready and attempt.measure_curve:
+                attempt.curve = await speculation.curve(record.port, engine.id)
+            elif ready and attempt.speculating:
                 attempt.speculation = await speculation.probe(record.port, engine.id,
                                                               need.context)
             elif ready and "experts_vram_gib" in facts:
@@ -966,6 +979,73 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
             trimmed.outcome = UNTRIMMED
             trimmed.detail = f"{detail}; kept {allowed} GiB allowed: with {less}, {worse}"
         _publish_attempt(publish, intent, slot, trimmed, of)
+
+    async def _schedule(name: str, need: Requirements) -> None:
+        """A speculator's draft length at each batch size, 0 where it does not pay: plain
+        decode timed at each number of streams, on the kept configuration without its
+        drafter -- its expert slots pinned as they were with it -- and the kept start's probe
+        (`speculation.plan`). Started again so scheduled, and kept if it holds as well."""
+        held = store.get(result.config_id) if result.config_id else None
+        spec = held.config.option("speculative_config") if held is not None else None
+        kept = next((a for a in result.attempts if a.config_id == result.config_id), None)
+        probe = ((kept.speculation or {}).get("shallow") or {}) if kept is not None else {}
+        if not isinstance(spec, dict) or not probe.get("per_position") \
+                or not probe.get("tokens_per_s"):
+            return
+        config = held.config
+        plain = config.with_options(speculative_config=None,
+                                    max_num_seqs=max(speculation.CURVE_STREAMS))
+        if kept.experts and kept.experts.get("expert_slots_per_layer"):
+            plain = replace(plain, env={**plain.env, SLOTS_ENV:
+                                        str(kept.experts["expert_slots_per_layer"])})
+        purpose = ("timing plain decode at 1 to 32 streams, without its speculator: where "
+                   "a draft pays, and how long, by batch")
+        timing = Attempt(len(result.attempts) + 1, kept.kv_cache_dtype, kept.offload_gib,
+                         context=kept.context, detail=purpose, purpose=purpose,
+                         measure_curve=True,
+                         # On the backend the kept one was given: not what its type gets.
+                         backend_forced=kept.backend_forced)
+        await trial(timing, name, plain, need)
+        if timing.curve:   # measured: what it held is not the question, nor ever kept
+            timing.outcome = UNCHOSEN
+        if not timing.curve:
+            timing.detail = f"{timing.detail} -- not timed: the draft length stays as it was"
+            _publish_attempt(publish, intent, slot, timing, of)
+            return
+        # A draft length the intent asks is kept -- as rendered, Triton's hold included --
+        # and only scheduled on or off by batch.
+        asked = (intent.requirements.speculator or {}).get("tokens")
+        chosen = speculation.plan(timing.curve, probe["per_position"], probe["tokens_per_s"],
+                                  spec.get("method"), int(config.option("max_num_seqs") or 1),
+                                  fixed_k=int(spec.get("num_speculative_tokens") or 1)
+                                  if asked else None)
+        timing.plan = chosen
+        timing.detail = f"{purpose} -- {plan_said(chosen)}"
+        _publish_attempt(publish, intent, slot, timing, of)
+        k = max(chosen["k"], 1)       # vLLM takes no speculator of none: scheduled off
+        scheduled = {**spec, "num_speculative_tokens": k}
+        if len({s[2] for s in chosen["schedule"]}) > 1 or chosen["k"] == 0:
+            scheduled["num_speculative_tokens_per_batch_size"] = chosen["schedule"]
+        if scheduled == spec:
+            return
+        purpose = f"scheduling its speculator: {plan_said(chosen)}"
+        again = Attempt(len(result.attempts) + 1, kept.kv_cache_dtype, kept.offload_gib,
+                        context=kept.context, detail=purpose, purpose=purpose,
+                        backend_forced=kept.backend_forced)
+        cid = await trial(again, name, config.with_options(speculative_config=scheduled), need)
+        worse = None
+        if cid and again.outcome == FITS:
+            await estimate(again)
+            # Its experts no worse placed, where they are: else holding the need is enough.
+            worse = no_worse(kept, again) if kept.experts else None
+        if cid and again.outcome == FITS and worse is None:
+            again.plan = chosen
+            result.config_id = cid
+            again.detail = f"{again.detail}; kept, scheduled"
+        else:
+            again.outcome = UNCHOSEN if again.outcome == FITS else again.outcome
+            again.detail = f"{again.detail}; not kept: {worse or 'it did not hold'}"
+        _publish_attempt(publish, intent, slot, again, of)
 
     def shortfall(dtype: str, held: int, need: int) -> float | None:
         """Bytes of KV a start was short by: `need` tokens wanted, `held` had. With sliding
@@ -1459,6 +1539,8 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                 other.outcome = UNCHOSEN
         # 4. The allowance, trimmed.
         await _trim(kept, name, config, need)
+        # 5. With a speculator, its draft length by batch.
+        await _schedule(name, need)
         return _settled(store, result)
     except Accepted:
         # Told to stop here and keep the best start so far, short of the bounds as it is.
@@ -1522,6 +1604,15 @@ def fitting_priorities(req: Requirements, moe) -> tuple[str, ...]:
     if "context" in req.prefer or cached:
         return tuple(req.prefer)
     return (*req.prefer, "context")
+
+
+def plan_said(chosen: dict) -> str:
+    """A speculator's schedule as said: the draft length at each range of batch sizes."""
+    parts = [f"{lo}{'' if lo == hi else f'-{hi}'} at once: "
+             + (f"{k} drafted" if k else "none")
+             for lo, hi, k in chosen["schedule"]]
+    one = chosen["by_batch"].get(1) or {}
+    return "; ".join(parts) + (f" ({one.get('speedup')}x predicted alone)" if one else "")
 
 
 def backends_of(attempts: list[Attempt]) -> dict[str, str]:

@@ -3556,3 +3556,41 @@ async def test_a_drafter_on_flashinfer_is_started_again_on_triton(box, monkeypat
     assert "attention_backend" not in kept.option("speculative_config")
     model = store.find_entry("model", "Org/M").id
     assert not (store.observation(f"refused:{model}") or {}).get("kv")
+
+
+def test_a_speculator_is_scheduled_by_batch_where_it_pays():
+    """From plain decode at each number of streams and one probe of the speculator: Qwen3.6's
+    MTP, 1.23x alone at three drafted, 1.0x at four streams (the user's sweeps, 2026-12-22) --
+    two drafted alone, one at two or three, none from four, as its own benchmark found."""
+    from vllm_untwisted import speculation as S
+    timed = {1: 8.55, 2: 10.71, 4: 14.04, 8: 22.0, 16: 38.0, 32: 70.0}
+    got = S.plan(timed, [0.72, 0.43, 0.23], 143.8, "mtp", 4)
+    assert got["schedule"] == [[1, 1, 2], [2, 3, 1], [4, 4, 0]] and got["k"] == 2
+    assert got["draft_ms"] == pytest.approx(2.5, abs=0.1)
+    assert S.plan(timed, [0.72, 0.43, 0.23], 143.8, "mtp", 4, max_k=1)["schedule"][0] == [1, 3, 1]
+    # A length asked for: kept where it pays, none where it does not, no other offered.
+    assert S.plan(timed, [0.72, 0.43, 0.23], 143.8, "mtp", 4, fixed_k=3)["schedule"] == \
+        [[1, 1, 3], [2, 4, 0]]
+    # A drafter that pays nothing anywhere: none at every batch.
+    assert S.plan(timed, [0.1, 0.0], 60.0, "dflash", 2)["schedule"] == [[1, 2, 0]]
+    assert S.step_ms(timed, 3) == pytest.approx((10.71 + 14.04) / 2)
+    assert S.step_ms(timed, 64) == pytest.approx(70.0 + 32 * (70.0 - 38.0) / 16)
+
+
+async def test_a_speculator_s_fit_times_plain_decode_and_schedules_it(box):
+    """After the fit's choice: plain decode timed at 1 to 32 streams without the drafter,
+    the draft length by batch from it, and that started again and kept."""
+    c, store, app = box
+    req = store.get_intent("Coder").requirements
+    store.update_intent("Coder", requirements=dataclasses.replace(
+        req, concurrency=2, kv_reserve=1, speculator={"method": "mtp", "tokens": 3}))
+    await run_fit(c, app, slot="card0")
+    [f] = (await c.get("/api/intents/Coder/fits")).json()
+    timing = [a for a in f["attempts"] if a.get("curve")]
+    assert len(timing) == 1 and set(timing[0]["curve"]) == {"1", "2", "4", "8", "16", "32"}
+    assert timing[0]["plan"]["by_batch"] and "at once" in timing[0]["detail"]
+    plan = timing[0]["plan"]
+    # The length asked for kept: here it pays at every batch, so nothing is scheduled.
+    assert [s[2] for s in plan["schedule"]] == [3] and plan["by_batch"]["1"]["speedup"] > 1.1
+    kept = store.get("Coder @ card0").config.option("speculative_config")
+    assert kept["num_speculative_tokens"] == 3 and "num_speculative_tokens_per_batch_size" not in kept

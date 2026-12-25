@@ -12,6 +12,7 @@ import functools
 import gzip
 import json
 import re
+from collections.abc import Sequence
 from pathlib import Path
 
 import httpx
@@ -202,3 +203,89 @@ async def probe(port: int, model: str, context: int) -> dict | None:
         out["depth_ratio"] = round(ratio, 2)
         out["collapses"] = ratio < COLLAPSES_BELOW
     return out
+
+
+# -- Where a speculator pays: the draft length, by batch ----------------------------------
+#
+# speedup(B, k) = E(k) x t(B) / (t(B(k+1)) + t_draft(k)): a step of B streams gains E(k)
+# tokens each, at the cost of verifying B(k+1) tokens -- which a plain decode of that many
+# streams prices, an MoE's expert traffic included -- and of drafting.
+
+#: Streams the plain decode is timed at: enough for B(k+1) at a draft of 7 and four streams.
+CURVE_STREAMS = (1, 2, 4, 8, 16, 32)
+#: Tokens each stream decodes there, and the context each reads first: a part of the novel
+#: of its own -- the same reply on every stream would route each token through the same
+#: experts, and price a batch's expert traffic at one stream's.
+CURVE_TOKENS = 64
+CURVE_FILL = 512
+#: What a draft length must gain over plain decode to be scheduled: less is within noise.
+PAYS_BY = 0.10
+#: Drafters that propose a whole block in one pass: their cost is not in the draft's length.
+PARALLEL_DRAFTERS = ("dflash", "dspark")
+
+
+async def curve(port: int, model: str, streams: Sequence[int] = CURVE_STREAMS) -> dict | None:
+    """Milliseconds a step of plain decode takes at each number of streams -- a step being a
+    token on every stream. None if not even one stream could be timed."""
+    out: dict[int, float] = {}
+    try:
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}",
+                                     timeout=httpx.Timeout(300.0, connect=5.0)) as direct:
+            for n in streams:
+                point = await measure_point(direct, model, n, CURVE_FILL, CURVE_TOKENS)
+                if point.get("error") or not point.get("per_stream"):
+                    break
+                out[n] = round(1000.0 / point["per_stream"], 3)
+    except (httpx.HTTPError, ValueError):
+        pass   # what was timed before stands
+    return out or None
+
+
+def step_ms(timed: dict, n: float) -> float:
+    """A step's time at `n` tokens a step, from the curve: between the streams timed, on the
+    line between them; past the most, on from the last two."""
+    xs = sorted(int(k) for k in timed)
+    ys = [float(timed[x] if x in timed else timed[str(x)]) for x in xs]
+    if n <= xs[0] or len(xs) == 1:
+        return ys[0]
+    for (x0, y0), (x1, y1) in zip(zip(xs, ys), zip(xs[1:], ys[1:])):
+        if n <= x1:
+            return y0 + (y1 - y0) * (n - x0) / (x1 - x0)
+    (x0, y0), (x1, y1) = (xs[-2], ys[-2]), (xs[-1], ys[-1])
+    return y1 + max(y1 - y0, 0.0) * (n - x1) / (x1 - x0)
+
+
+def plan(timed: dict, per_position: Sequence[float], rate: float, method: str | None,
+         max_batch: int, max_k: int | None = None, fixed_k: int | None = None) -> dict:
+    """The draft length to use at each batch size up to `max_batch`, from the plain decode's
+    curve and one probe of the speculator at one stream -- its rate, `rate` tokens a second,
+    and its acceptance at each of the draft's positions. 0 where no length gains `PAYS_BY`.
+    Lengths past the probe's are not known, and not offered; nor past `max_k`. `fixed_k`: a
+    length asked for -- scheduled where it pays, none where it does not, no other offered."""
+    probed = len(per_position)
+    longest = min(probed, max_k or probed)
+    gained = lambda k: 1.0 + sum(per_position[:k])  # noqa: E731
+    t1 = step_ms(timed, 1)
+    # The drafter's part of the probe's step: the step, less verifying its draft.
+    drafting = max(1000.0 * gained(probed) / rate - step_ms(timed, probed + 1), 0.0)
+    parallel = (method or "") in PARALLEL_DRAFTERS
+
+    def draft_ms(k: int, batch: int) -> float:
+        # Its own forward, as memory-bound as the target's: as the curve grows with batch.
+        each = drafting if parallel else drafting * k / probed
+        return each * step_ms(timed, batch) / t1
+    by_batch: dict[int, dict] = {}
+    for b in range(1, max_batch + 1):
+        tb = step_ms(timed, b)
+        lengths = [min(fixed_k, longest)] if fixed_k else range(1, longest + 1)
+        speedup, k = max(((gained(k) * tb / (step_ms(timed, b * (k + 1)) + draft_ms(k, b)), k)
+                          for k in lengths), default=(1.0, 0))
+        by_batch[b] = {"k": k if speedup >= 1 + PAYS_BY else 0, "speedup": round(speedup, 2)}
+    schedule: list[list[int]] = []
+    for b, got in by_batch.items():
+        if schedule and schedule[-1][2] == got["k"]:
+            schedule[-1][1] = b
+        else:
+            schedule.append([b, b, got["k"]])
+    return {"draft_ms": round(drafting, 2), "by_batch": by_batch, "schedule": schedule,
+            "k": max((g["k"] for g in by_batch.values()), default=0)}

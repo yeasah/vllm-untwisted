@@ -192,11 +192,14 @@ class Engine(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
             made = body.get("max_tokens") or 1
+            # Faster by what its drafter keeps a step, as its counters say: a speculator
+            # that pays. Without one, a millisecond a token at any number of streams.
+            gain = 1 + sum(int(100 * 0.7 ** (i + 1)) / 100 for i in range(SPEC_TOKENS))
             for i in range(made):
                 chunk = {"object": "chat.completion.chunk", "model": body.get("model"),
                          "choices": [{"delta": {"content": f"t{i}"}}]}
                 self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
-                time.sleep(0.001)
+                time.sleep(0.001 / gain)
             usage = {"completion_tokens": made, "prompt_tokens": sum(
                 len(str(m.get("content", "")).split()) for m in body.get("messages") or ())}
             self.wfile.write(f"data: {json.dumps({'choices': [], 'usage': usage})}\n\n".encode())
@@ -498,6 +501,9 @@ def main() -> int:
         SPEC_TOKENS = int(spec.get("num_speculative_tokens") or 0)
     if args.max_model_len is not None:
         MAX_LEN = AUTO_LEN if args.max_model_len == "auto" else int(args.max_model_len)
+    # A backlog for a curve's 32 streams at once, as vLLM's server takes them: the
+    # default of 5 reset the rest.
+    ThreadingHTTPServer.request_queue_size = 128
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Engine)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     print(f"INFO serving on {args.port}", flush=True)
