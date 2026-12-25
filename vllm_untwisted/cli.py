@@ -709,10 +709,10 @@ def attention_backends(lines: list[str]) -> dict[str, str]:
     """Each attention backend a start chose, and for what: its target's layers, its drafter's,
     a hybrid's linear layers -- not one of them (`LogScanner` keeps the first, which on a
     hybrid is its GDN layers'). From vLLM's table of backends selected."""
-    from vllm_untwisted.engine.logscan import ATTENTION_ROW, VISION_MODULES
+    from vllm_untwisted.engine.logscan import ATTENTION_ROW, vision_only
     out: dict[str, str] = {}
     for line in lines:
-        if (m := ATTENTION_ROW.search(line)) and not VISION_MODULES.search(m[2]):
+        if (m := ATTENTION_ROW.search(line)) and not vision_only(m[2]):
             out.setdefault(m[1], m[2])
     return out
 

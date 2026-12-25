@@ -287,5 +287,7 @@ def plan(timed: dict, per_position: Sequence[float], rate: float, method: str | 
             schedule[-1][1] = b
         else:
             schedule.append([b, b, got["k"]])
-    return {"draft_ms": round(drafting, 2), "by_batch": by_batch, "schedule": schedule,
+    return {"draft_ms": round(drafting, 2), "plain_ms": round(t1, 2),
+            "drafted_ms": round(1000.0 * gained(probed) / rate, 2),
+            "by_batch": by_batch, "schedule": schedule,
             "k": max((g["k"] for g in by_batch.values()), default=0)}

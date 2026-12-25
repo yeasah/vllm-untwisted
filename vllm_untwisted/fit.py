@@ -1612,7 +1612,9 @@ def plan_said(chosen: dict) -> str:
              + (f"{k} drafted" if k else "none")
              for lo, hi, k in chosen["schedule"]]
     one = chosen["by_batch"].get(1) or {}
-    return "; ".join(parts) + (f" ({one.get('speedup')}x predicted alone)" if one else "")
+    return "; ".join(parts) + (
+        f" ({one.get('speedup')}x predicted alone: plain decode {chosen.get('plain_ms')} ms a "
+        f"token, drafting {chosen.get('drafted_ms')} ms a step)" if one else "")
 
 
 def backends_of(attempts: list[Attempt]) -> dict[str, str]:

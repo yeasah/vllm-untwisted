@@ -192,11 +192,18 @@ EXPERTS: tuple[Pattern, ...] = (
 #: start that took it prints whatever the table said: what a KV type's workspace cost belongs
 #: to (`fit.backend_costs`), observed per start rather than known -- the next vLLM may give a
 #: KV type another backend (the user, 2026-12-20).
-ATTENTION_ROW = re.compile(r"\battention\s*\|\s*\d+\s*\|\s*([A-Z][A-Z0-9_]*)[^|]*\|\s*(\S+)")
+ATTENTION_ROW = re.compile(r"\battention\s*\|\s*\d+\s*\|\s*([A-Z][A-Z0-9_]*)[^|]*\|\s*(.+?)\s*$")
 FLASHINFER_RESOLVED = re.compile(r"FlashInfer resolved query dtypes")
 #: The head of a model's table of backends selected: one for the target, one for a drafter.
 BACKENDS_TABLE = re.compile(r"Backends selected for ")
 VISION_MODULES = re.compile(r"visual|vision|vit\.", re.I)
+def vision_only(modules: str) -> bool:
+    """Whether a row of backends selected is a vision tower's alone: one backend's row lists
+    every module on it -- Qwen3.6's FLASH_ATTN row its tower first, then its language
+    model's attention layers, and the row was passed over as the tower's (2026-12-24)."""
+    return all(VISION_MODULES.search(m) for m in re.split(r",\s*(?![^\[]*\])", modules) if m)
+
+
 #: A hybrid's linear layers' backends: no KV cache, so not what a KV type's cost is of --
 #: and listed first, ahead of its attention layers' (Qwen3.6's GDN, LFM3's short convs).
 LINEAR_BACKENDS = re.compile(r"GDN|SHORT_CONV|MAMBA|LINEAR|CONV", re.I)
@@ -311,7 +318,7 @@ class LogScanner:
             # FlashInfer's own word: the target's where its table named nothing of its
             # language model, else a drafter's, which its table says.
             self.facts.setdefault("attention_backend", "FLASHINFER")
-        elif (m := ATTENTION_ROW.search(line)) and not VISION_MODULES.search(m.group(2)) \
+        elif (m := ATTENTION_ROW.search(line)) and not vision_only(m.group(2)) \
                 and not LINEAR_BACKENDS.search(m.group(1)):
             key = "attention_backend" if self._tables <= 1 else "draft_attention_backend"
             self.facts.setdefault(key, m.group(1))

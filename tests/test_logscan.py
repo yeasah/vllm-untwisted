@@ -294,6 +294,12 @@ def test_a_start_s_attention_backend_is_its_language_model_s():
           "kv_cache_dtype=torch.uint8, arch=sm120"], "FLASHINFER"),
         (["(EngineCore pid=1) INFO [utils.py:428]   attention |    27 | FLASH_ATTN  "
           "              | visual.blocks.[0-26].attn.attn"], None),
+        # The tower and the language model in one backend's row: the row is the model's.
+        (["(EngineCore pid=1) INFO [utils.py:415] Backends selected for Qwen3_5MoeForConditionalGeneration (x):",
+          "(EngineCore pid=1) INFO [utils.py:415]   attention |    37 | FLASH_ATTN                "
+          "| visual.blocks.[0-26].attn.attn, language_model.model.layers.[3-39 (10)].self_attn.attn",
+          "(EngineCore pid=1) INFO [utils.py:415]   attention |    30 | GDN_ATTN                  "
+          "| language_model.model.layers.[0-38 (30)].linear_attn"], "FLASH_ATTN"),
         # A hybrid's linear layers come first, and have no KV cache: its attention layers'.
         (["(EngineCore pid=1) INFO [utils.py:415]   attention |    30 | GDN_ATTN "
           "| model.layers.[0-38].linear_attn",
