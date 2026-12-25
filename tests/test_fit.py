@@ -3573,6 +3573,17 @@ def test_a_speculator_is_scheduled_by_batch_where_it_pays():
         [[1, 1, 3], [2, 4, 0]]
     # A drafter that pays nothing anywhere: none at every batch.
     assert S.plan(timed, [0.1, 0.0], 60.0, "dflash", 2)["schedule"] == [[1, 2, 0]]
+    # A long draft's verify is far cheaper than as many streams' plain decode: priced so,
+    # Qwen3.8-27B's DFlash2 at fifteen came to 0.96x, and was 1.65x (the user, 2026-12-25).
+    # Scaled to its probe's step, the verify leaves nothing to drafting.
+    big = {1: 20.243, 2: 26.667, 4: 33.003, 8: 45.872, 16: 71.942, 32: 144.928}
+    pp = [0.733, 0.493, 0.32, 0.2, 0.16, 0.107, 0.093, 0.08, 0.067, 0.04, 0.04, 0.027, 0.027,
+          0.013, 0.013]
+    long = S.plan(big, pp, 81.2, "dflash", 4, fixed_k=15)
+    assert long["verify_scale"] == pytest.approx(0.42, abs=0.01) and long["draft_ms"] == 0
+    assert long["by_batch"][1]["speedup"] == pytest.approx(81.2 * 20.243 / 1000, abs=0.02)
+    assert S.plan(big, pp, 81.2, "dflash", 4)["by_batch"][1]["k"] < 15   # a shorter one pays more
+    assert got["verify_scale"] == 1.0                     # MTP's: the curve stands
     # Never a longer draft at more streams than at fewer: a bump in the curve is its noise.
     bumpy = {1: 8.55, 2: 10.71, 4: 16.0, 8: 14.0, 16: 38.0, 32: 70.0}
     ks = [g["k"] for g in S.plan(bumpy, [0.72, 0.43, 0.23], 143.8, "mtp", 4)["by_batch"].values()]

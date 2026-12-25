@@ -207,7 +207,9 @@ class Engine(BaseHTTPRequestHandler):
                     chunk = {"object": "chat.completion.chunk", "model": body.get("model"),
                              "choices": [{"delta": {"content": f"t{i}"}}]}
                     self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
-                    time.sleep(0.002 * (1 + cost * (ACTIVE - 1)) / gain)
+                    # A draft's verify priced as that many streams' token: its k + 1 each.
+                    load = ACTIVE * (SPEC_TOKENS + 1)
+                    time.sleep(0.002 * (1 + cost * (load - 1)) / gain)
             finally:
                 ACTIVE -= 1
             usage = {"completion_tokens": made, "prompt_tokens": sum(

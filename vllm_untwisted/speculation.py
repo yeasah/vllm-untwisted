@@ -266,9 +266,23 @@ def plan(timed: dict, per_position: Sequence[float], rate: float, method: str | 
     longest = min(probed, max_k or probed)
     gained = lambda k: 1.0 + sum(per_position[:k])  # noqa: E731
     t1 = step_ms(timed, 1)
-    # The drafter's part of the probe's step: the step, less verifying its draft.
-    drafting = max(1000.0 * gained(probed) / rate - step_ms(timed, probed + 1), 0.0)
+    measured = 1000.0 * gained(probed) / rate          # the probe's step, as it was
+    # Verifying a draft of n is priced as plain decode of n streams -- near enough at three
+    # or four, but one sequence's sixteen tokens are far cheaper than sixteen streams' one:
+    # Qwen3.8-27B's DFlash2 stepped 42 ms at fifteen drafted, where sixteen streams took 72
+    # (the user's refit, 2026-12-25). Where the probe's step is shorter than verifying alone
+    # by the curve, the verify is scaled to it, and nothing is left to drafting; else the
+    # curve stands, and the rest is the drafter's.
+    curve_verify = step_ms(timed, probed + 1)
+    if measured < curve_verify and curve_verify > t1:
+        scale, drafting = max((measured - t1) / (curve_verify - t1), 0.0), 0.0
+    else:
+        scale, drafting = 1.0, measured - curve_verify
     parallel = (method or "") in PARALLEL_DRAFTERS
+
+    def verify_ms(batch: int, k: int) -> float:
+        tb = step_ms(timed, batch)
+        return tb + scale * (step_ms(timed, batch * (k + 1)) - tb)
 
     def draft_ms(k: int, batch: int) -> float:
         # Its own forward, as memory-bound as the target's: as the curve grows with batch.
@@ -278,7 +292,7 @@ def plan(timed: dict, per_position: Sequence[float], rate: float, method: str | 
     for b in range(1, max_batch + 1):
         tb = step_ms(timed, b)
         lengths = [min(fixed_k, longest)] if fixed_k else range(1, longest + 1)
-        speedup, k = max(((gained(k) * tb / (step_ms(timed, b * (k + 1)) + draft_ms(k, b)), k)
+        speedup, k = max(((gained(k) * tb / (verify_ms(b, k) + draft_ms(k, b)), k)
                           for k in lengths), default=(1.0, 0))
         k = k if speedup >= 1 + PAYS_BY else 0
         if b > 1:
@@ -293,6 +307,6 @@ def plan(timed: dict, per_position: Sequence[float], rate: float, method: str | 
         else:
             schedule.append([b, b, got["k"]])
     return {"draft_ms": round(drafting, 2), "plain_ms": round(t1, 2),
-            "drafted_ms": round(1000.0 * gained(probed) / rate, 2),
+            "drafted_ms": round(measured, 2), "verify_scale": round(scale, 3),
             "by_batch": by_batch, "schedule": schedule,
             "k": max((g["k"] for g in by_batch.values()), default=0)}
