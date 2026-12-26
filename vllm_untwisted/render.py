@@ -201,7 +201,8 @@ def speculation_backend(config, known: dict[str, str],
     return config, "; ".join(said) or None
 
 
-def speculative_config(req: Requirements, model: CatalogueEntry) -> dict | None:
+def speculative_config(req: Requirements, model: CatalogueEntry,
+                       drafter: dict | None = None) -> dict | None:
     """The intent's speculator as vLLM's `speculative_config`: the catalogue's entry, its
     draft length if the intent asks another. A head inside the checkpoint (MTP, DFly) is read
     at the target's revision, which vLLM does not take from the target by itself: from a repo
@@ -212,6 +213,13 @@ def speculative_config(req: Requirements, model: CatalogueEntry) -> dict | None:
     out = {k: v for k, v in entry.items() if v is not None}
     if req.speculator.get("tokens"):
         out["num_speculative_tokens"] = req.speculator["tokens"]
+    elif not out.get("num_speculative_tokens"):
+        # What the drafter declares -- the catalogue gives a length only where there is a
+        # reason to run below it -- else enough to choose among.
+        from vllm_untwisted.speculation import UNDECLARED_DRAFT, declared_draft
+        out["num_speculative_tokens"] = declared_draft(
+            (drafter or {}).get("config") if out.get("model") else None,
+            out.get("method")) or UNDECLARED_DRAFT
     if not out.get("model") and req.revision != "main":
         out["revision"] = req.revision
     # A drafter's own context longer than its target's is refused, not capped.
@@ -314,7 +322,7 @@ def render(name: str, req: Requirements, model: CatalogueEntry, quant: Catalogue
         est = Estimate(weights, kv, overhead, offloaded, budget, on_disk)
         config, notes = _config(name, req, model, quant, facts, slot, degree, vision,
                                 dtype, offloaded, ngram_revision,
-                                processor or facts.get("processor"), parts)
+                                processor or facts.get("processor"), parts, drafter)
         if on_disk:
             notes.append(f"leaves {on_disk / GiB:.1f} GiB of experts on disk, read as they "
                          f"are routed to: the decode estimate says how much slower")
@@ -364,8 +372,8 @@ def _offloadable(req: Requirements, facts: dict, vision: bool) -> float:
 def _config(name: str, req: Requirements, model: CatalogueEntry, quant: CatalogueEntry,
             facts: dict, slot: Slot, degree: int, vision: bool, dtype: str,
             offloaded: float, ngram_revision: str | None = None,
-            processor: dict | None = None, parts: bool = False
-            ) -> tuple[EngineConfig, list[str]]:
+            processor: dict | None = None, parts: bool = False,
+            drafter: dict | None = None) -> tuple[EngineConfig, list[str]]:
     notes: list[str] = []
     options: dict = {"model": quant.doc["repo"]}
     if req.revision != "main":
@@ -415,7 +423,7 @@ def _config(name: str, req: Requirements, model: CatalogueEntry, quant: Catalogu
                         "what the host does not use" if _expert_cache(req, facts) else ""))
     if req.concurrency > THROUGHPUT_PAST:
         options["performance_mode"] = "throughput"
-    if spec := speculative_config(req, model):
+    if spec := speculative_config(req, model, drafter):
         options["speculative_config"] = spec
         notes.append(f"drafts {spec.get('num_speculative_tokens')} tokens with "
                      f"{speculator_name(req.speculator)}")

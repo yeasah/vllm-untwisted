@@ -171,9 +171,11 @@ async def measure_point(direct: httpx.AsyncClient, served: str, streams: int, fi
             "mean_accepted": round(1 + sum(accepted) / drafts, 2) if drafts else None}
 
 
-#: A fit's probe of a speculator: a short reply at no context, and one at depth -- half the
+#: A fit's probe of a speculator: a reply at no context, and one at depth -- half the
 #: intent's context, at most this many tokens, so a fit does not spend minutes prefilling.
-PROBE_TOKENS = 256
+#: 1,024 tokens, some 300 steps: at 256, acceptance moved a tenth between two starts of one
+#: configuration, as much as a choice of draft length (the user, 2026-12-26).
+PROBE_TOKENS = 1024
 DEEP_FILL_MAX = 32768
 #: Too little context for depth to tell anything: no deep probe.
 DEEP_FILL_MIN = 4096
@@ -224,6 +226,26 @@ PAYS_BY = 0.10
 PARALLEL_DRAFTERS = ("dflash", "dspark")
 
 
+#: What a speculator drafts that declares nothing -- a head of the model's own, which drafts
+#: any length: enough for the plan to choose among, and within Triton's (`TRITON_MAX_DRAFT`).
+UNDECLARED_DRAFT = 7
+
+
+def declared_draft(config: dict | None, method: str | None) -> int | None:
+    """The tokens a drafter drafts, as its checkpoint declares: its `speculators` config's
+    proposal, the most explicit; else its block -- a DFlash block an anchor and its mask
+    tokens, a DSpark block all drafts. None where it declares nothing (MTP, an assistant):
+    the catalogue's lengths are recipes' own tests, of no use here (the user, 2026-12-26)."""
+    c = config or {}
+    for proposal in ((c.get("speculators_config") or {}).get("proposal_methods") or ()):
+        if isinstance(proposal.get("speculative_tokens"), int):
+            return proposal["speculative_tokens"]
+    block = c.get("block_size") or (c.get("dflash_config") or {}).get("block_size")
+    if not isinstance(block, int) or block < 2:
+        return None
+    return block if (method or "") == "dspark" else block - 1
+
+
 def block_verified(method: str | None) -> bool:
     """Whether a shorter draft is to be verified of a whole block drafted, not drafted
     shorter: a block drafter's whole block costs what part of it would, and drafted short its
@@ -266,7 +288,8 @@ def step_ms(timed: dict, n: float) -> float:
 
 
 def plan(timed: dict, per_position: Sequence[float], rate: float, method: str | None,
-         max_batch: int, max_k: int | None = None, fixed_k: int | None = None) -> dict:
+         max_batch: int, max_k: int | None = None, fixed_k: int | None = None,
+         second: tuple[int, float] | None = None) -> dict:
     """The draft length to use at each batch size up to `max_batch`, from the plain decode's
     curve and one probe of the speculator at one stream -- its rate, `rate` tokens a second,
     and its acceptance at each of the draft's positions. 0 where no length gains `PAYS_BY`.
@@ -284,11 +307,19 @@ def plan(timed: dict, per_position: Sequence[float], rate: float, method: str | 
     # by the curve, the verify is scaled to it, and nothing is left to drafting; else the
     # curve stands, and the rest is the drafter's.
     curve_verify = step_ms(timed, probed + 1)
-    if measured < curve_verify and curve_verify > t1:
+    parallel = (method or "") in PARALLEL_DRAFTERS
+    shorter = step_ms(timed, second[0] + 1) if second else None
+    if second and parallel and second[0] < probed and curve_verify > shorter:
+        # Two steps measured, the whole block drafted in each and more or less of it
+        # verified: what verifying a token more costs, and the rest the block's drafting --
+        # 14 ms of Qwen3.8-27B's DFlash2's 42, its verify a seventh of the curve's slope,
+        # where one step alone put it all on verifying (the user's refit, 2026-12-26).
+        scale = min(max((measured - second[1]) / (curve_verify - shorter), 0.0), 1.0)
+        drafting = max(measured - t1 - scale * (curve_verify - t1), 0.0)
+    elif measured < curve_verify and curve_verify > t1:
         scale, drafting = max((measured - t1) / (curve_verify - t1), 0.0), 0.0
     else:
         scale, drafting = 1.0, measured - curve_verify
-    parallel = (method or "") in PARALLEL_DRAFTERS
 
     def verify_ms(batch: int, k: int) -> float:
         tb = step_ms(timed, batch)

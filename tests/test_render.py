@@ -498,3 +498,15 @@ def test_a_drafter_of_its_own_is_moved_off_flashinfer_unless_triton_refused_it()
     assert R.speculation_backend(c, {}, set(), "TRITON_ATTN") == (c, None)
     head = c.with_options(speculative_config={"method": "mtp", "num_speculative_tokens": 3})
     assert R.speculation_backend(head, {}, set(), "FLASHINFER") == (head, None)
+
+
+def test_a_speculator_drafts_what_its_drafter_declares_where_the_catalogue_says_nothing():
+    bare = CatalogueEntry("cat_s2", "model", "", "Org/S", None, {"spec_models": [
+        {"method": "mtp"}, {"method": "dflash", "model": "org/s-dflash"}]}, "shipped", False)
+    o = best(model=bare, speculator={"method": "mtp"}).config.options
+    assert o["speculative_config"]["num_speculative_tokens"] == 7        # nothing declared
+    drafter = {**facts(weights=1.0), "config": {"num_hidden_layers": 5, "block_size": 16,
+                                                "num_key_value_heads": 8, "head_dim": 128}}
+    c = R.render("n", req(speculator={"method": "dflash", "model": "org/s-dflash"}), bare,
+                 QUANT, facts(), CARD, TWO, drafter=drafter)[0]
+    assert c.config.options["speculative_config"]["num_speculative_tokens"] == 15

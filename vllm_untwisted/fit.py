@@ -1033,62 +1033,73 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         timing.detail = f"{purpose} -- {plan_said(chosen)}"
         _publish_attempt(publish, intent, slot, timing, of)
         drafted = int(spec.get("num_speculative_tokens") or 1)
-        if speculation.block_verified(spec.get("method")):
-            # The whole block drafted, and the schedule's k of it verified at every batch.
-            scheduled = {**spec, "num_speculative_tokens": drafted}
-            if any(s[2] != drafted for s in chosen["schedule"]):
-                scheduled["num_speculative_tokens_per_batch_size"] = chosen["schedule"]
-        else:
-            k = max(chosen["k"], 1)       # vLLM takes no speculator of none: scheduled off
-            scheduled = {**spec, "num_speculative_tokens": k}
-            if len({s[2] for s in chosen["schedule"]}) > 1 or chosen["k"] == 0:
-                scheduled["num_speculative_tokens_per_batch_size"] = chosen["schedule"]
-        if scheduled == spec:
-            return
-        purpose = f"scheduling its speculator: {plan_said(chosen)}"
-        again = Attempt(len(result.attempts) + 1, kept.kv_cache_dtype, kept.offload_gib,
-                        context=kept.context, detail=purpose, purpose=purpose,
-                        backend_forced=kept.backend_forced)
-        cid = await trial(again, name, config.with_options(speculative_config=scheduled), need)
-        if again.outcome == FAILED and "num_speculative_tokens_per_batch_size" in scheduled \
-                and chosen["by_batch"][1]["k"] and chosen["by_batch"][1]["k"] != \
-                spec.get("num_speculative_tokens"):
-            # A schedule this vLLM will not start (its MTP drafter's warmup): the length that
-            # pays alone, for every batch -- the best of it without one.
-            alone = {**spec, "num_speculative_tokens": chosen["by_batch"][1]["k"]}
-            again.outcome = UNCHOSEN
-            again.detail = f"{again.detail}; not started so scheduled -- {alone['num_speculative_tokens']} drafted at any batch instead"
-            _publish_attempt(publish, intent, slot, again, of)
-            purpose = (f"its speculator drafting {alone['num_speculative_tokens']} at any batch: "
-                       f"scheduled by batch, it would not start")
+        # Planned, started so scheduled, and for a block drafter planned again from both its
+        # steps -- its probe's and the scheduled start's -- and started again if that plan
+        # differs: what drafting costs and what verifying does, apart (`speculation.plan`).
+        for again_planned in range(2):
+            scheduled = scheduled_config(spec, chosen, drafted)
+            current = (store.get(result.config_id).config.option("speculative_config")
+                       if result.config_id else spec)
+            if scheduled == current:
+                return
+            purpose = f"scheduling its speculator: {plan_said(chosen)}"
             again = Attempt(len(result.attempts) + 1, kept.kv_cache_dtype, kept.offload_gib,
                             context=kept.context, detail=purpose, purpose=purpose,
                             backend_forced=kept.backend_forced)
-            cid = await trial(again, name, config.with_options(speculative_config=alone), need)
-        worse = None
-        # What it predicted alone, against what its own probe then measured -- where a draft
-        # was scheduled alone: scheduled off, its probe is plain decode, and says nothing of
-        # the draft predicted (Gemma-26B's 0.53x "measured" 1.02x, the user, 2026-12-25).
-        alone = chosen["by_batch"].get(1) or {}
-        rate = ((again.speculation or {}).get("shallow") or {}).get("tokens_per_s")
-        if alone.get("k"):
-            again.predicted = {"speedup": alone.get("speedup")}
-        if rate and alone.get("k"):
-            again.speedup = round(rate * speculation.step_ms(timing.curve, 1) / 1000.0, 2)
-            again.detail += (f"; {again.speedup}x measured alone, "
-                             f"{again.predicted['speedup']}x predicted")
-        if cid and again.outcome == FITS:
-            await estimate(again)
-            # Its experts no worse placed, where they are: else holding the need is enough.
-            worse = no_worse(kept, again) if kept.experts else None
-        if cid and again.outcome == FITS and worse is None:
-            again.plan = chosen
-            result.config_id = cid
-            again.detail = f"{again.detail}; kept, scheduled"
-        else:
-            again.outcome = UNCHOSEN if again.outcome == FITS else again.outcome
-            again.detail = f"{again.detail}; not kept: {worse or 'it did not hold'}"
-        _publish_attempt(publish, intent, slot, again, of)
+            cid = await trial(again, name, config.with_options(speculative_config=scheduled), need)
+            if again.outcome == FAILED and "num_speculative_tokens_per_batch_size" in scheduled \
+                    and chosen["by_batch"][1]["k"] and chosen["by_batch"][1]["k"] != \
+                    spec.get("num_speculative_tokens"):
+                # A schedule this vLLM will not start (its MTP drafter's warmup): the length
+                # that pays alone, for every batch -- the best of it without one.
+                alone_spec = {**spec, "num_speculative_tokens": chosen["by_batch"][1]["k"]}
+                again.outcome = UNCHOSEN
+                again.detail = (f"{again.detail}; not started so scheduled -- "
+                                f"{alone_spec['num_speculative_tokens']} drafted at any batch instead")
+                _publish_attempt(publish, intent, slot, again, of)
+                purpose = (f"its speculator drafting {alone_spec['num_speculative_tokens']} at any "
+                           f"batch: scheduled by batch, it would not start")
+                again = Attempt(len(result.attempts) + 1, kept.kv_cache_dtype, kept.offload_gib,
+                                context=kept.context, detail=purpose, purpose=purpose,
+                                backend_forced=kept.backend_forced)
+                cid = await trial(again, name, config.with_options(speculative_config=alone_spec),
+                                  need)
+            # What it predicted alone, against what its own probe then measured -- where a
+            # draft was scheduled alone: scheduled off, its probe is plain decode, and says
+            # nothing of the draft predicted (Gemma-26B's 0.53x "measured" 1.02x, 2026-12-25).
+            alone = chosen["by_batch"].get(1) or {}
+            shallow = (again.speculation or {}).get("shallow") or {}
+            rate = shallow.get("tokens_per_s")
+            if alone.get("k"):
+                again.predicted = {"speedup": alone.get("speedup")}
+            if rate and alone.get("k"):
+                again.speedup = round(rate * speculation.step_ms(timing.curve, 1) / 1000.0, 2)
+                again.detail += (f"; {again.speedup}x measured alone, "
+                                 f"{again.predicted['speedup']}x predicted")
+            worse = None
+            if cid and again.outcome == FITS:
+                await estimate(again)
+                # Its experts no worse placed, where they are: else holding the need is enough.
+                worse = no_worse(kept, again) if kept.experts else None
+            held_up = bool(cid and again.outcome == FITS and worse is None)
+            if held_up:
+                again.plan = chosen
+                result.config_id = cid
+                again.detail = f"{again.detail}; kept, scheduled"
+            else:
+                again.outcome = UNCHOSEN if again.outcome == FITS else again.outcome
+                again.detail = f"{again.detail}; not kept: {worse or 'it did not hold'}"
+            _publish_attempt(publish, intent, slot, again, of)
+            # Again, from both steps, only for a block drafter whose prediction missed.
+            if again_planned or not held_up or not speculation.block_verified(spec.get("method")) \
+                    or not again.speedup or not alone.get("k") or alone["k"] >= drafted \
+                    or abs(again.speedup - alone["speedup"]) <= 0.10 * alone["speedup"]:
+                return
+            step = 1000.0 * float(shallow.get("mean_accepted") or 1.0) / rate
+            chosen = speculation.plan(timing.curve, probe["per_position"], probe["tokens_per_s"],
+                                      spec.get("method"), int(config.option("max_num_seqs") or 1),
+                                      fixed_k=int(spec.get("num_speculative_tokens") or 1)
+                                      if asked else None, second=(alone["k"], step))
 
     def shortfall(dtype: str, held: int, need: int) -> float | None:
         """Bytes of KV a start was short by: `need` tokens wanted, `held` had. With sliding
@@ -1661,6 +1672,21 @@ def placement_moved(before: Attempt, after: Attempt) -> str | None:
     if abs(vram) <= 0.1 and abs(disk) <= 0.1:
         return None
     return f"{vram:+.2f} GiB in VRAM, {disk:+.2f} GiB on disk"
+
+
+def scheduled_config(spec: dict, chosen: dict, drafted: int) -> dict:
+    """A speculator's config as its plan schedules it: a block drafter drafting its whole
+    block and verifying the plan's length of it at each batch; another drafting the plan's
+    longest, its length by batch where it varies -- none at all scheduled off."""
+    if speculation.block_verified(spec.get("method")):
+        out = {**spec, "num_speculative_tokens": drafted}
+        if any(s[2] != drafted for s in chosen["schedule"]):
+            out["num_speculative_tokens_per_batch_size"] = chosen["schedule"]
+        return out
+    out = {**spec, "num_speculative_tokens": max(chosen["k"], 1)}
+    if len({s[2] for s in chosen["schedule"]}) > 1 or chosen["k"] == 0:
+        out["num_speculative_tokens_per_batch_size"] = chosen["schedule"]
+    return out
 
 
 def plan_said(chosen: dict) -> str:

@@ -3716,4 +3716,37 @@ async def test_a_block_drafter_drafts_its_whole_block_and_verifies_the_schedule_
     kept = store.get("Coder @ card0").config.option("speculative_config")
     assert kept["num_speculative_tokens"] == 7                     # the whole block, drafted
     assert timing["plan"]["by_batch"]["1"]["k"] < 7                 # a shorter one verified
-    assert kept["num_speculative_tokens_per_batch_size"] == timing["plan"]["schedule"]
+    # As the plan kept says -- planned again from both steps, where the first missed.
+    [held] = [a for a in f["attempts"] if "kept, scheduled" in a["detail"]][-1:]
+    assert kept["num_speculative_tokens_per_batch_size"] == held["plan"]["schedule"]
+
+
+def test_a_drafter_s_length_is_what_it_declares():
+    """Its speculators config's proposal, the most explicit; else its block -- a DFlash block
+    an anchor and its masks, a DSpark block all drafts; else nothing declared (the user,
+    2026-12-26): the catalogue's lengths are recipes' own tests."""
+    from vllm_untwisted.speculation import declared_draft
+    assert declared_draft({"block_size": 8, "speculators_config": {"proposal_methods": [
+        {"speculative_tokens": 7}]}}, "dflash") == 7
+    assert declared_draft({"dflash_config": {"block_size": 8}}, "dflash") == 7
+    assert declared_draft({"block_size": 16}, "dflash") == 15
+    assert declared_draft({"block_size": 7}, "dspark") == 7
+    assert declared_draft({}, "mtp") is None and declared_draft(None, "eagle") is None
+
+
+def test_a_block_drafter_s_drafting_and_verify_are_told_apart_by_two_steps():
+    """One step can not say what is drafting and what verifying, and put all of Qwen3.8-27B's
+    DFlash2's 42 ms on verifying -- 25 ms predicted at five verified, 37.6 measured. With the
+    scheduled start's step too: verifying a seventh of the curve's slope, 14 ms drafting
+    (the user's refit, 2026-12-26)."""
+    from vllm_untwisted import speculation as S
+    timed = {1: 20.28, 2: 27.027, 4: 35.461, 8: 49.261, 16: 76.923, 32: 147.059}
+    pp = [0.733, 0.493, 0.32, 0.2, 0.16, 0.107, 0.093, 0.08, 0.067, 0.04, 0.04, 0.027, 0.027,
+          0.013, 0.013]
+    one = S.plan(timed, pp, 80.6, "dflash", 4)
+    two = S.plan(timed, pp, 80.6, "dflash", 4, second=(5, 37.57))
+    assert one["draft_ms"] == 0 and two["draft_ms"] == pytest.approx(14, abs=1.5)
+    assert two["verify_scale"] == pytest.approx(0.14, abs=0.03)
+    # Alone, near enough the same at any length verified; what it was measured at, met.
+    assert two["by_batch"][1]["speedup"] == pytest.approx(1.65, abs=0.05)
+    assert one["by_batch"][1]["speedup"] > two["by_batch"][1]["speedup"] + 0.2
