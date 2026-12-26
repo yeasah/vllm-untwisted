@@ -3582,7 +3582,11 @@ def test_a_speculator_is_scheduled_by_batch_where_it_pays():
     long = S.plan(big, pp, 81.2, "dflash", 4, fixed_k=15)
     assert long["verify_scale"] == pytest.approx(0.42, abs=0.01) and long["draft_ms"] == 0
     assert long["by_batch"][1]["speedup"] == pytest.approx(81.2 * 20.243 / 1000, abs=0.02)
-    assert S.plan(big, pp, 81.2, "dflash", 4)["by_batch"][1]["k"] < 15   # a shorter one pays more
+    # A block drafter's shorter draft is not its probe's first positions: only the length
+    # probed is offered -- at five, DFlash2 kept 2.58 a step where ten's first five said
+    # 3.00, in the same 37 ms (the user's refit, 2026-12-26). A token-at-a-time one chooses.
+    assert S.plan(big, pp, 81.2, "dflash", 4)["by_batch"][1]["k"] == 15
+    assert S.plan(big, pp, 81.2, "mtp", 4)["by_batch"][1]["k"] < 15
     assert got["verify_scale"] == 1.0                     # MTP's: the curve stands
     # Never a longer draft at more streams than at fewer: a bump in the curve is its noise.
     bumpy = {1: 8.55, 2: 10.71, 4: 16.0, 8: 14.0, 16: 38.0, 32: 70.0}

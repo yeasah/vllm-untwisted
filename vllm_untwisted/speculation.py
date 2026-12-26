@@ -260,8 +260,9 @@ def plan(timed: dict, per_position: Sequence[float], rate: float, method: str | 
     """The draft length to use at each batch size up to `max_batch`, from the plain decode's
     curve and one probe of the speculator at one stream -- its rate, `rate` tokens a second,
     and its acceptance at each of the draft's positions. 0 where no length gains `PAYS_BY`.
-    Lengths past the probe's are not known, and not offered; nor past `max_k`. `fixed_k`: a
-    length asked for -- scheduled where it pays, none where it does not, no other offered."""
+    Lengths past the probe's are not known, and not offered; nor past `max_k`; nor, for a
+    block drafter (`PARALLEL_DRAFTERS`), any but the probe's. `fixed_k`: a length asked for --
+    scheduled where it pays, none where it does not, no other offered."""
     probed = len(per_position)
     longest = min(probed, max_k or probed)
     gained = lambda k: 1.0 + sum(per_position[:k])  # noqa: E731
@@ -291,7 +292,13 @@ def plan(timed: dict, per_position: Sequence[float], rate: float, method: str | 
     by_batch: dict[int, dict] = {}
     for b in range(1, max_batch + 1):
         tb = step_ms(timed, b)
-        lengths = [min(fixed_k, longest)] if fixed_k else range(1, longest + 1)
+        # A block drafter's acceptance is not one position after another: a shorter block
+        # drafts its early positions worse, and costs about the same step -- Qwen3.8-27B's
+        # DFlash2 at five kept 2.58 a step in 37 ms, where the probe at ten said 3.00 in 25
+        # (the user's refit, 2026-12-26). Only the length probed is known: it is scheduled
+        # on or off by batch, and another length wants a probe of its own.
+        lengths = ([min(fixed_k, longest)] if fixed_k else
+                   [longest] if parallel else range(1, longest + 1))
         speedup, k = max(((gained(k) * tb / (verify_ms(b, k) + draft_ms(k, b)), k)
                           for k in lengths), default=(1.0, 0))
         k = k if speedup >= 1 + PAYS_BY else 0
