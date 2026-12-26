@@ -104,7 +104,7 @@ async def stream_reply(direct: httpx.AsyncClient, served: str, content: str,
     began = _time.monotonic()
     first = end = None
     made = prompt = 0
-    sample = ""
+    sample = tail = ""
     async with direct.stream("POST", "/v1/chat/completions", json={
             "model": served, "temperature": 0, "max_tokens": tokens, "stream": True,
             "stream_options": {"include_usage": True},
@@ -124,11 +124,12 @@ async def stream_reply(direct: httpx.AsyncClient, served: str, content: str,
                 first = first or end
                 if len(sample) < SAMPLE_CHARS:
                     sample += said
+                tail = (tail + said)[-SAMPLE_CHARS:]
             if chunk.get("usage"):
                 made = chunk["usage"].get("completion_tokens") or made
                 prompt = chunk["usage"].get("prompt_tokens") or prompt
     return {"tokens": made, "prompt_tokens": prompt, "began": began,
-            "first": first, "end": end, "sample": sample[:SAMPLE_CHARS]}
+            "first": first, "end": end, "sample": sample[:SAMPLE_CHARS], "tail": tail}
 
 
 async def measure_point(direct: httpx.AsyncClient, served: str, streams: int, fill: int,
@@ -164,6 +165,11 @@ async def measure_point(direct: httpx.AsyncClient, served: str, streams: int, fi
             # How a reply began: a drafter's figures too good to be true beside a reply
             # caught in a loop are the loop's, not the drafter's.
             "sample": got[0].get("sample") or "",
+            # And how it ended: a reasoning model drafting its answer as it thinks, then
+            # writing it again, gives a drafter the second copy all but free -- Qwen3.8-27B's
+            # DFlash2 kept 2.48 tokens a step in prose written once, 5 where replies ran long
+            # (the user's sweeps, 2026-12-26).
+            "tail": got[0].get("tail") or "",
             "accepted": accepted, "verified": verified,
             # Of the drafts, how many kept each position: the rate a longer draft is
             # worth having for.

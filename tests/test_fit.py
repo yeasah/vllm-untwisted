@@ -3507,6 +3507,7 @@ async def test_a_speculator_s_start_is_probed_shallow_and_deep(box):
     assert spec["deep"]["fill"] == 32768 and spec["deep"]["prompt_tokens"] > 20_000
     assert spec["collapses"] is False and kept["decode"] is None
     assert spec["shallow"]["sample"].startswith("t0t1")        # how its reply began
+    assert spec["shallow"]["tail"].endswith("t1023")           # and how it ended
 
 
 async def test_a_speculator_s_slowdown_is_predicted_from_its_placement(trading):
