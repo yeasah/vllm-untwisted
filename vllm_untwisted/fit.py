@@ -1064,19 +1064,24 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                                 backend_forced=kept.backend_forced)
                 cid = await trial(again, name, config.with_options(speculative_config=alone_spec),
                                   need)
-            for _ in range(2):
+            short_by: list[tuple[int, int]] = []     # (context, tokens short) of each start
+            for _ in range(3):
                 # Short only of context past the intent's floor -- a longer verify reserves
                 # more of the KV a request: a shorter context, not the schedule given up
                 # (Qwen3.8-27B's seven verified, 220,800 of 240,640, 2026-12-26). vLLM's
                 # word is for one request; short of the fit's promise -- four, each with its
-                # sliding window -- by what that start says it was short (3,725 tokens).
+                # sliding window -- by what that start says. And a shorter context leaves
+                # fewer tokens too, its windows paged as vLLM pages them: 3,894 less context
+                # closed 2,035 of a 3,766 shortfall. Where the shortfall comes to none: on the
+                # line through two starts, else twice the one's.
                 floor_ctx = intent.requirements.context
                 if again.outcome != SHORT or not again.context:
                     break
-                if again.could_hold and again.could_hold < again.context:
+                if again.could_hold and again.could_hold < again.context and not again.tokens:
                     held_ctx = again.could_hold
                 elif again.tokens and again.need and again.need > again.tokens:
-                    held_ctx = again.context - (again.need - again.tokens) - SLIDING_BLOCK_SLACK
+                    short_by.append((again.context, again.need - again.tokens))
+                    held_ctx = context_short_of_none(short_by)
                 else:
                     break
                 if held_ctx < floor_ctx:
@@ -1686,6 +1691,20 @@ def fitting_priorities(req: Requirements, moe) -> tuple[str, ...]:
     if "context" in req.prefer or cached:
         return tuple(req.prefer)
     return (*req.prefer, "context")
+
+
+def context_short_of_none(short_by: list[tuple[int, int]]) -> int:
+    """The context at which a start would be short of nothing, from starts short by so many
+    tokens at so much context: on the line through the last two -- a shorter context leaves
+    fewer tokens too, where sliding windows are paged, and 3,894 less closed 2,035 of a 3,766
+    shortfall (Qwen3.8-27B, 2026-12-26) -- else, from one, twice its shortfall below it. A
+    block below that, for what pages round to."""
+    if len(short_by) >= 2:
+        (c0, s0), (c1, s1) = short_by[-2:]
+        if c0 != c1 and s0 > s1:
+            return int(c1 - s1 * (c0 - c1) / (s0 - s1)) - SLIDING_BLOCK_SLACK
+    context, short = short_by[-1]
+    return context - 2 * short - SLIDING_BLOCK_SLACK
 
 
 def placement_moved(before: Attempt, after: Attempt) -> str | None:

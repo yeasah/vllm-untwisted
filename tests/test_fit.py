@@ -3802,3 +3802,14 @@ async def test_a_speculator_is_measured_without_thinking_unless_asked():
         await S.stream_reply(direct, "m", "hi", 8, thinking=True)
     assert sent[0]["chat_template_kwargs"] == {"enable_thinking": False, "thinking": False}
     assert "chat_template_kwargs" not in sent[1]
+
+
+def test_a_shorter_context_is_found_where_the_shortfall_comes_to_none():
+    """A shorter context leaves fewer tokens too, where sliding windows are paged: each step by
+    the shortfall alone closed half of it, and the fit ran out of steps a hair short (the
+    user's refit, 2026-12-26). On the line through two starts, else twice one's."""
+    one = [(235_520, 3_766)]
+    assert fit.context_short_of_none(one) == 235_520 - 2 * 3_766 - fit.SLIDING_BLOCK_SLACK
+    two = [(235_520, 3_766), (231_626, 1_731)]
+    got = fit.context_short_of_none(two)
+    assert 228_000 < got < 228_400          # where the line through them crosses none
