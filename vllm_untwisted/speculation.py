@@ -17,27 +17,29 @@ from pathlib import Path
 
 import httpx
 
-#: What a speculator is asked for: long enough a reply that the drafter is exercised at every
-#: position, the same each time.
-SPEC_PROMPT = ("Write a detailed account, of about {words} words, of how a lighthouse keeper "
-               "on a remote island prepares for a winter storm, hour by hour.")
+#: What a speculator is asked for: a long reply, the same each time -- and no length asked for
+#: in words. Asked for "about 1024 words", Qwen3.8-27B wrote its story as it thought, then
+#: copied it out word by word, counting ("In2 the3 kitchen,4"): text already in context, the
+#: easiest a drafter will see, and DFlash2 kept 5 tokens a step where prose written once kept
+#: 2.5 (the user's sweeps, 2026-12-26). The reply's length is `max_tokens`' to bound.
+SPEC_PROMPT = ("Write a detailed account of how a lighthouse keeper on a remote island prepares "
+               "for a winter storm, hour by hour.")
 #: Concurrent streams each ask their own: the same reply on every stream would route every
 #: token through the same experts, and price a batch's expert traffic at one stream's.
 SPEC_PROMPTS = (
     SPEC_PROMPT,
-    "Write a detailed account, of about {words} words, of how a small bakery gets through "
-    "its busiest morning of the year, from before dawn to the last loaf.",
-    "Write a detailed account, of about {words} words, of how a river ferry crew handles a "
-    "day of spring flooding, crossing by crossing.",
-    "Write a detailed account, of about {words} words, of how a mountain hut warden prepares "
-    "for a party of climbers caught out by an early snowfall.",
+    "Write a detailed account of how a small bakery gets through its busiest morning of the "
+    "year, from before dawn to the last loaf.",
+    "Write a detailed account of how a river ferry crew handles a day of spring flooding, "
+    "crossing by crossing.",
+    "Write a detailed account of how a mountain hut warden prepares for a party of climbers "
+    "caught out by an early snowfall.",
 )
 #: The context a deep point is measured at: a novel, in the public domain (`data/README.md`).
 NOVEL = Path(__file__).with_name("data") / "pride_and_prejudice.txt.gz"
 #: What is asked of it: about what was read, as the plugin's own bench asks for an analysis
 #: of a novel -- a realistic prompt, and a reply that depends on it (the user, 2026-12-23).
-FILL_TASK = ("Summarize the story so far, then say what you think happens next, in about "
-             "{words} words.")
+FILL_TASK = "Summarize the story so far, then say what you think happens next."
 #: What a point's warm-up asks of each prompt before anything is timed: enough to decode a
 #: few drafts' verifies.
 WARM_TOKENS = 16
@@ -74,12 +76,12 @@ def fill_text(tokens: int, start: float = 0.0) -> str:
 
 def ask(fill: int, stream: int, streams: int, tokens: int) -> str:
     """What one stream of a point asks: with no fill, its own writing prompt; with one, a
-    part of the novel of its own and a task about what it read."""
-    words = tokens // 2
+    part of the novel of its own and a task about what it read. No length in words -- the
+    reply's `tokens` bound it (`SPEC_PROMPT`)."""
     if not fill:
-        return SPEC_PROMPTS[stream % len(SPEC_PROMPTS)].format(words=words)
+        return SPEC_PROMPTS[stream % len(SPEC_PROMPTS)]
     text = fill_text(fill, stream / max(streams, 1))
-    return f"Read the following text:\n\n{text}\n\n{FILL_TASK.format(words=words)}"
+    return f"Read the following text:\n\n{text}\n\n{FILL_TASK}"
 
 
 def spec_positions(metrics: str) -> tuple[list[int], list[int]]:
