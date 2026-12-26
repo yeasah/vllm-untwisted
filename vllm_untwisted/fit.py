@@ -1032,10 +1032,17 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         timing.plan = chosen
         timing.detail = f"{purpose} -- {plan_said(chosen)}"
         _publish_attempt(publish, intent, slot, timing, of)
-        k = max(chosen["k"], 1)       # vLLM takes no speculator of none: scheduled off
-        scheduled = {**spec, "num_speculative_tokens": k}
-        if len({s[2] for s in chosen["schedule"]}) > 1 or chosen["k"] == 0:
-            scheduled["num_speculative_tokens_per_batch_size"] = chosen["schedule"]
+        drafted = int(spec.get("num_speculative_tokens") or 1)
+        if speculation.block_verified(spec.get("method")):
+            # The whole block drafted, and the schedule's k of it verified at every batch.
+            scheduled = {**spec, "num_speculative_tokens": drafted}
+            if any(s[2] != drafted for s in chosen["schedule"]):
+                scheduled["num_speculative_tokens_per_batch_size"] = chosen["schedule"]
+        else:
+            k = max(chosen["k"], 1)       # vLLM takes no speculator of none: scheduled off
+            scheduled = {**spec, "num_speculative_tokens": k}
+            if len({s[2] for s in chosen["schedule"]}) > 1 or chosen["k"] == 0:
+                scheduled["num_speculative_tokens_per_batch_size"] = chosen["schedule"]
         if scheduled == spec:
             return
         purpose = f"scheduling its speculator: {plan_said(chosen)}"

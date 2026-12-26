@@ -3582,11 +3582,10 @@ def test_a_speculator_is_scheduled_by_batch_where_it_pays():
     long = S.plan(big, pp, 81.2, "dflash", 4, fixed_k=15)
     assert long["verify_scale"] == pytest.approx(0.42, abs=0.01) and long["draft_ms"] == 0
     assert long["by_batch"][1]["speedup"] == pytest.approx(81.2 * 20.243 / 1000, abs=0.02)
-    # A block drafter's shorter draft is not its probe's first positions: only the length
-    # probed is offered -- at five, DFlash2 kept 2.58 a step where ten's first five said
-    # 3.00, in the same 37 ms (the user's refit, 2026-12-26). A token-at-a-time one chooses.
-    assert S.plan(big, pp, 81.2, "dflash", 4)["by_batch"][1]["k"] == 15
-    assert S.plan(big, pp, 81.2, "mtp", 4)["by_batch"][1]["k"] < 15
+    # A shorter length verified of the whole block, which a block drafter still drafts: the
+    # probe's first positions as they are, and a shorter one chosen where it pays more.
+    assert S.plan(big, pp, 81.2, "dflash", 4)["by_batch"][1]["k"] < 15
+    assert S.block_verified("dflash") and not S.block_verified("mtp")
     assert got["verify_scale"] == 1.0                     # MTP's: the curve stands
     # Never a longer draft at more streams than at fewer: a bump in the curve is its noise.
     bumpy = {1: 8.55, 2: 10.71, 4: 16.0, 8: 14.0, 16: 38.0, 32: 70.0}
@@ -3695,3 +3694,26 @@ async def test_a_scheduled_speculator_says_its_speedup_predicted_and_measured(bo
     assert again["speedup"] and "measured alone" in again["detail"]
     got = (await c.get("/api/calibration")).json()
     assert got["summary"]["speedup"]["n"] == 1
+
+
+async def test_a_block_drafter_drafts_its_whole_block_and_verifies_the_schedule_s(box, monkeypatch):
+    """Its whole block drafted, which costs what part of it would; the length the plan finds
+    best verified of it at each batch, one stream included (the user, 2026-12-26)."""
+    import json as j
+    c, store, app = box
+    [row] = store.db.execute("SELECT id, doc FROM catalogue WHERE name = 'Org/M'").fetchall()
+    doc = {**j.loads(row[1]), "spec_models": [{"method": "dflash", "model": "org/m-dflash",
+                                               "num_speculative_tokens": 7}]}
+    store.db.execute("UPDATE catalogue SET doc = ? WHERE id = ?", (j.dumps(doc), row[0]))
+    store.db.commit()
+    monkeypatch.setenv("FAKE_BATCH_COST", "0.3")
+    req = store.get_intent("Coder").requirements
+    store.update_intent("Coder", requirements=dataclasses.replace(
+        req, concurrency=4, kv_reserve=1, speculator={"method": "dflash", "model": "org/m-dflash"}))
+    await run_fit(c, app, slot="card0")
+    [f] = (await c.get("/api/intents/Coder/fits")).json()
+    [timing] = [a for a in f["attempts"] if a.get("curve")]
+    kept = store.get("Coder @ card0").config.option("speculative_config")
+    assert kept["num_speculative_tokens"] == 7                     # the whole block, drafted
+    assert timing["plan"]["by_batch"]["1"]["k"] < 7                 # a shorter one verified
+    assert kept["num_speculative_tokens_per_batch_size"] == timing["plan"]["schedule"]
