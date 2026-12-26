@@ -80,14 +80,14 @@ models:
   spec_models:
   - method: 'eagle'
     model: 'mistralai/Mistral-Small-4-119B-2603-eagle'
-    num_speculative_tokens: 3
+    #num_speculative_tokens: 3
     max_model_len: 65536
   - method: 'dspark'
     model: 'RedHatAI/Mistral-Small-4-119B-2603-speculator.dspark'
-    num_speculative_tokens: 3
+    #num_speculative_tokens: 7
   - method: 'dflash'
     model: 'RedHatAI/Mistral-Small-4-119B-2603.dflash'
-    num_speculative_tokens: 3
+    #num_speculative_tokens: 7
   quants:
   - name: 'EXL3-turboderp'
     repo: 'turboderp/Mistral-Small-4-119B-2603-exl3'
@@ -121,7 +121,7 @@ models:
     index_share_for_mtp_iteration: true
   - method: 'dflash'
     model: 'RedHatAI/Qwen4-35B-A3B-speculator.dflash2'
-    num_speculative_tokens: 7
+    #num_speculative_tokens: 7
     draft_sample_method: 'probabilistic'
     #draft_temperature_scale: 0.6
   chat_templates:
@@ -164,7 +164,7 @@ models:
   spec_models:
   - method: 'dspark'
     model: 'XHToken/Spark-X2.6-4B-DSpark'
-    num_speculative_tokens: 7
+    #num_speculative_tokens: 7
   quants:
   - name: 'EXL3-yeasah'
     repo: 'yeasah/Spark-X2.6-4B-exl3'
@@ -186,7 +186,7 @@ models:
     num_speculative_tokens: 3
   - method: 'dflash'
     model: 'z-lab/Qwen3.5-9B-DFlash'
-    num_speculative_tokens: 7
+    #num_speculative_tokens: 7
   chat_templates:
   - name: 'Qwen-Sharp-Chat-Templates'
     type: 'hf_repo'
@@ -245,10 +245,10 @@ models:
     num_speculative_tokens: 3
   - method: 'dflash'
     model: 'rasyosef/Qwen3.5-2B-DFlash2'
-    num_speculative_tokens: 7
+    #num_speculative_tokens: 7
   - method: 'dspark'
     model: 'rasyosef/Qwen3.5-2B-DSpark-v2'
-    num_speculative_tokens: 7
+    #num_speculative_tokens: 7
   chat_templates:
   - name: 'Qwen-Sharp-Chat-Templates'
     type: 'hf_repo'
@@ -308,7 +308,6 @@ models:
     # mid-weight one, whatever the target's.
     revision: '4.00bpw'
     method: 'dflash'
-    num_speculative_tokens: 3
   quants:
   - name: 'FP8'
     repo: 'RedHatAI/Muse-Glimmer-30B-FP8-block'
@@ -332,7 +331,7 @@ models:
   - model: 'turboderp/gemma4-31b-it-DFlash-exl3'
     revision: '4.00bpw'
     method: 'dflash'
-    num_speculative_tokens: 7
+    #num_speculative_tokens: 7
     # attention_backend: 'flash_attn'
   chat_templates:
   - name: 'vLLM built-in'
@@ -355,7 +354,7 @@ models:
     num_speculative_tokens: 4
   - model: 'z-lab/gemma4-12B-it-DFlash'
     method: 'dflash'
-    num_speculative_tokens: 15
+    #num_speculative_tokens: 15
     # attention_backend: 'flash_attn'
   chat_templates:
   - name: 'vLLM built-in'
@@ -380,7 +379,7 @@ models:
   spec_models:
   - method: 'dflash'
     model: 'poolside/Laguna-S-2.1-DFlash'
-    num_speculative_tokens: 3
+    #num_speculative_tokens: 7
   chat_templates:
   - name: 'Agentic-Chat-Template'
     type: 'hf_repo'
@@ -401,7 +400,7 @@ models:
   spec_models:
   - method: 'dflash'
     model: 'poolside/Laguna-XS-2.1-DFlash'
-    num_speculative_tokens: 15
+    #num_speculative_tokens: 15
   chat_templates:
   - name: 'Agentic-Chat-Template'
     type: 'hf_repo'
@@ -484,7 +483,7 @@ models:
     num_speculative_tokens: 3
   - method: 'dflash'
     model: 'ornith-ai/Ornith-1.5-9B-DFlash'
-    num_speculative_tokens: 8
+    #num_speculative_tokens: 8
   chat_templates:
   - name: 'Qwen-Sharp-Chat-Templates'
     type: 'hf_repo'
@@ -543,7 +542,7 @@ models:
     num_speculative_tokens: 3
   - method: 'dflash'
     model: 'ornith-ai/Ornith-1.5-35B-A3B-DFlash'
-    num_speculative_tokens: 8
+    #num_speculative_tokens: 8
   chat_templates:
   - name: 'Qwen-Sharp-Chat-Templates'
     type: 'hf_repo'
@@ -578,7 +577,7 @@ models:
     num_speculative_tokens: 3
   - method: 'dflash'
     model: 'incoai/Qwen3.6-35B-A3B-DFlash2'
-    num_speculative_tokens: 3
+    #num_speculative_tokens: 7
   chat_templates:
   - name: 'Qwen-Sharp-Chat-Templates'
     type: 'hf_repo'
@@ -637,7 +636,7 @@ models:
     num_speculative_tokens: 3
   - model: 'z-lab/Qwen3.8-27B-DFlash2'
     method: 'dflash'
-    num_speculative_tokens: 10
+    #num_speculative_tokens: 7
   chat_templates:
   - name: 'Qwen-Sharp-Chat-Templates'
     type: 'hf_repo'
@@ -744,7 +743,7 @@ models:
     num_speculative_tokens: 4
   - model: 'z-lab/gemma-4-26B-A4B-it-DFlash'
     method: 'dflash'
-    num_speculative_tokens: 3
+    #num_speculative_tokens: 15
     # attention_backend: 'flash_attn'
   chat_templates:
   - name: 'vLLM built-in'
@@ -797,7 +796,7 @@ models:
   spec_models:
   - method: 'dspark'
     model: 'openbmb/MiniCPM5-2B-DSpark'
-    num_speculative_tokens: 4
+    #num_speculative_tokens: 7
 
 - model: 'LiquidAI/LFM3-1.7B'
   min_vram: 4
@@ -847,4 +846,4 @@ models:
   spec_models:
   - method: 'dspark'
     model: 'rasyosef/LFM3-1.7B-DSpark'
-    num_speculative_tokens: 4
+    #num_speculative_tokens: 8
