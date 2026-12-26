@@ -926,8 +926,9 @@ async def cmd_spec_sweep(client: httpx.AsyncClient, args) -> int:
                     points = []
                     for fill in args.fill:
                         for streams in args.concurrency:
-                            points.append(await measure_point(direct, served, streams, fill,
-                                                              args.tokens))
+                            points.append(await measure_point(
+                                direct, served, streams, fill, args.tokens,
+                                getattr(args, "thinking", False)))
                 await keep_log()
                 failed = next((pt["error"] for pt in points if pt.get("error")), None)
                 if failed:
@@ -1681,6 +1682,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--fill", type=int, nargs="+", default=[0], metavar="TOKENS",
                    help="measure after each of these many tokens of context (0): a drafter's "
                         "gain fades at depth")
+    p.add_argument("--thinking", action="store_true",
+                   help="let a reasoning model think, as it would: its note-taking, a "
+                        "drafter's easiest text, moves acceptance at the model's whim")
     p.add_argument("--set", type=option_setting, nargs="+", action="extend", metavar="KEY=VALUE",
                    help="an engine option over every start's, e.g. kv_cache_dtype=fp8; "
                         "KEY= takes it away")

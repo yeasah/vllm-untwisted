@@ -3776,3 +3776,23 @@ async def test_a_scheduled_speculator_short_of_free_context_takes_the_context_it
     kept = store.get("Coder @ card0").config
     assert kept.option("speculative_config").get("num_speculative_tokens_per_batch_size")
     assert req.context <= kept.option("max_model_len") < 262144
+
+
+async def test_a_speculator_is_measured_without_thinking_unless_asked():
+    """A thought stream's note-taking is a drafter's easiest text, and how much there is is the
+    model's whim: every request measured asks for none (the user, 2026-12-26)."""
+    import json as j
+    import httpx
+    from vllm_untwisted import speculation as S
+    sent = []
+
+    def answer(request):
+        sent.append(j.loads(request.content))
+        return httpx.Response(200, text='data: {"choices": [], "usage": {"completion_tokens": 1}}\n\n'
+                                         'data: [DONE]\n\n')
+    async with httpx.AsyncClient(transport=httpx.MockTransport(answer),
+                                 base_url="http://x") as direct:
+        await S.stream_reply(direct, "m", "hi", 8)
+        await S.stream_reply(direct, "m", "hi", 8, thinking=True)
+    assert sent[0]["chat_template_kwargs"] == {"enable_thinking": False, "thinking": False}
+    assert "chat_template_kwargs" not in sent[1]

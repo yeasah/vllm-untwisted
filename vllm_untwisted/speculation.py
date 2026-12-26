@@ -43,6 +43,13 @@ FILL_TASK = "Summarize the story so far, then say what you think happens next."
 #: What a point's warm-up asks of each prompt before anything is timed: enough to decode a
 #: few drafts' verifies.
 WARM_TOKENS = 16
+#: Asked of every request measured, by the names reasoning templates take it under: no
+#: thinking. A thought stream's note-taking -- a story copied out counting its words, an hour
+#: by hour list restated -- is a drafter's easiest text, and how much of it there is, and of
+#: what, is the model's whim: DFlash2's acceptance moved from 2.5 to 5 tokens a step on it
+#: (the user, 2026-12-26). Without it, what is measured is the drafter on content -- and,
+#: note-taking being easy, low if anything for an intent that thinks.
+NO_THINKING = {"enable_thinking": False, "thinking": False}
 #: How much of a reply is kept with its figures: enough to see a loop in.
 SAMPLE_CHARS = 400
 #: Tokens a word of prose comes to, about: a fill is sized by it where the engine cannot
@@ -99,7 +106,7 @@ def spec_positions(metrics: str) -> tuple[list[int], list[int]]:
 
 
 async def stream_reply(direct: httpx.AsyncClient, served: str, content: str,
-                       tokens: int) -> dict:
+                       tokens: int, thinking: bool = False) -> dict:
     """One reply, streamed: when its first token came and its last, and how many -- its
     decode timed apart from its prefill, which at a deep fill is seconds."""
     import time as _time
@@ -110,6 +117,7 @@ async def stream_reply(direct: httpx.AsyncClient, served: str, content: str,
     async with direct.stream("POST", "/v1/chat/completions", json={
             "model": served, "temperature": 0, "max_tokens": tokens, "stream": True,
             "stream_options": {"include_usage": True},
+            **({} if thinking else {"chat_template_kwargs": NO_THINKING}),
             "messages": [{"role": "user", "content": content}]}) as reply:
         if reply.status_code != 200:
             return {"error": (await reply.aread()).decode(errors="replace")[:500]}
@@ -135,7 +143,7 @@ async def stream_reply(direct: httpx.AsyncClient, served: str, content: str,
 
 
 async def measure_point(direct: httpx.AsyncClient, served: str, streams: int, fill: int,
-                        tokens: int) -> dict:
+                        tokens: int, thinking: bool = False) -> dict:
     """One point of a sweep: `streams` replies at once, each its own prompt after `fill`
     tokens of context -- the decode rate of them all, and of what the drafter proposed in
     them, how much was kept at each position (its counters' growth over the point)."""
@@ -144,9 +152,11 @@ async def measure_point(direct: httpx.AsyncClient, served: str, streams: int, fi
     # verify on first use, minutes of it inside the first decode -- DFlash2 at 0.82x at 32K
     # where it was 1.29x warm (the user, 2026-12-24). And the prompts are then cached: the
     # timed replies' prefill all but free.
-    warm = await asyncio.gather(*(stream_reply(direct, served, a, WARM_TOKENS) for a in asks))
+    warm = await asyncio.gather(*(stream_reply(direct, served, a, WARM_TOKENS, thinking)
+                                  for a in asks))
     before = spec_positions((await direct.get("/metrics")).text)
-    got = await asyncio.gather(*(stream_reply(direct, served, a, tokens) for a in asks))
+    got = await asyncio.gather(*(stream_reply(direct, served, a, tokens, thinking)
+                                 for a in asks))
     after = spec_positions((await direct.get("/metrics")).text)
     point = {"concurrency": streams, "fill": fill}
     if failed := next((g["error"] for g in got if g.get("error")), None):
