@@ -93,6 +93,24 @@ from no mode. Whether it does is answered authoritatively by the model's
 than the catalogue hiding them by hand (`standalone: false` is for items that are wrong
 alone, not for ones that are merely redundant). See `TODO: redundant-modes`.
 
+### Every quant is EXL3
+
+Recorded 2026-12-26. The catalogue offered an FP8 quant beside the EXL3 ones of eleven
+models, and none of them was being served: what makes this an appliance rather than a
+launcher lives in the EXL3 plugin, and an FP8 checkpoint has none of it. The expert cache
+and partial offload are the plugin's; so is the switch that lets an EXL3 Qwen4 render with
+the Jinja template the appliance pins (vLLM otherwise picks its native Qwen4 encoder, which
+needs remote code and refuses any template -- so the FP8 Qwen4 could not have answered a chat
+request at all). Each such gap would have to be found and closed for a format nobody here
+runs.
+
+Nor is FP8 a better offer that this gives up. An EXL3 quant near 6 bpw is almost always the
+better model at a lower rate, and it runs on cards without FP8 support, where FP8 does not.
+Offered beside it, FP8 is the obvious-looking choice that is worse -- a trap for exactly the
+user the catalogue exists to guide. So the catalogue's quants are EXL3. Fitting and rendering
+still handle a configuration that is not (one written by hand may be), and a new non-EXL3
+quant is a decision against this, not an addition.
+
 ### Recipes are a rendering, which raises where they live
 
 The plugin's recipes look like catalogue entries and are not. Each is one or two

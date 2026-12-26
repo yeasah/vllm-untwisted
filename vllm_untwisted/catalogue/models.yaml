@@ -154,8 +154,6 @@ models:
   - name: 'EXL3-turboderp-SC'
     repo: 'turboderp/Qwen4-35B-A3B-exl3'
     revisions: '[0-9.]+bpw.*'
-  - name: 'FP8'
-    repo: 'Qwen/Qwen4-35B-A3B-FP8'
 
 - model: 'XHToken/Spark-X2.6-4B'
   min_vram: 6
@@ -309,8 +307,6 @@ models:
     revision: '4.00bpw'
     method: 'dflash'
   quants:
-  - name: 'FP8'
-    repo: 'RedHatAI/Muse-Glimmer-30B-FP8-block'
   - name: 'EXL3-yeasah'
     repo: 'yeasah/Muse-Glimmer-30B-exl3'
     revisions: '[0-9.]*bpw.*'
@@ -339,8 +335,6 @@ models:
     type: 'vllm'
     path: 'examples/tool_chat_template_gemma4.jinja'
   quants:
-  - name: 'FP8'
-    repo: 'RedHatAI/gemma-4-31B-it-FP8-Dynamic'
   - name: 'EXL3-turboderp'
     repo: 'turboderp/gemma-4-31B-it-exl3'
     revisions: '.*bpw_mul1'
@@ -362,8 +356,6 @@ models:
     type: 'vllm'
     path: 'examples/tool_chat_template_gemma4.jinja'
   quants:
-  - name: 'FP8'
-    repo: 'RedHatAI/gemma-4-12B-it-FP8-Dynamic'
   - name: 'EXL3-yeasah'
     repo: 'yeasah/gemma-4-12B-it-exl3'
     revisions: '.*bpw.*'
@@ -389,8 +381,6 @@ models:
   - name: 'EXL3-turboderp'
     repo: 'turboderp/Laguna-S-2.1-exl3'
     revisions: '[0-9.]+bpw'
-  - name: 'FP8'
-    repo: 'poolside/Laguna-S-2.1-FP8'
 
 - model: 'poolside/Laguna-XS-2.1'
   min_vram: 8
@@ -410,8 +400,6 @@ models:
   - name: 'EXL3-turboderp'
     repo: 'turboderp/Laguna-XS-2.1-exl3'
     revisions: '[0-9.]+bpw'
-  - name: 'FP8'
-    repo: 'poolside/Laguna-XS-2.1-FP8'
 
 - model: 'Qwen/Qwen3.8-Flash-Next'
   min_vram: 16
@@ -470,8 +458,6 @@ models:
   - name: 'EXL3-turboderp-SC'
     repo: 'turboderp/Qwen3.8-Flash-Next-exl3'
     revisions: '[0-9]\.[1-9][0-9]bpw.*'
-  - name: 'FP8'
-    repo: 'Qwen/Qwen3.8-Flash-Next-FP8'
 
 - model: 'ornith-ai/Ornith-1.5-9B'
   min_vram: 6
@@ -622,8 +608,6 @@ models:
   - name: 'EXL3-yeasah'
     repo: 'yeasah/Qwen3.6-35B-A3B-exl3'
     revisions: '[0-9.]+bpw.*'
-  - name: 'FP8'
-    repo: 'Qwen/Qwen3.6-35B-A3B-FP8'
 
 - model: 'Qwen/Qwen3.8-27B'
   min_vram: 16
@@ -731,8 +715,6 @@ models:
   - name: 'EXL3-turboderp-SC'
     repo: 'turboderp/Qwen3.8-27B-exl3'
     revisions: 'SC_[0-9.]+bpw_H[0-9]'
-  - name: 'FP8'
-    repo: 'Qwen/Qwen3.8-27B-FP8'
 
 - model: 'google/gemma-4-26B-A4B-it'
   min_vram: 10
@@ -763,8 +745,6 @@ models:
       repo: 'SubMaroon/Anthropos-LoRA-v2-EXP'
       path: 'l07'
   quants:
-  - name: 'FP8'
-    repo: 'RedHatAI/gemma-4-26B-A4B-it-FP8-dynamic'
   - name: 'EXL3-turboderp'
     repo: 'turboderp/gemma-4-26B-A4B-it-exl3'
     revisions: '.*bpw'
@@ -841,8 +821,6 @@ models:
   - name: 'EXL3-Trisert'
     repo: 'Trisert/LFM3-1.7B-exl3'
     revisions: '.*bpw.*'
-  - name: 'FP8'
-    repo: 'LiquidAI/LFM3-1.7B-FP8'
   spec_models:
   - method: 'dspark'
     model: 'rasyosef/LFM3-1.7B-DSpark'
