@@ -240,6 +240,9 @@ CURVE_TOKENS = 64
 CURVE_FILL = 512
 #: What a draft length must gain over plain decode to be scheduled: less is within noise.
 PAYS_BY = 0.10
+#: What verifying a token more costs a block drafter, as a share of the plain decode curve's
+#: slope, where only one step was measured: 0.14 on Qwen3.8-27B's DFlash2, twice (2026-12-26).
+BLOCK_VERIFY_SCALE = 0.15
 #: Drafters that propose a whole block in one pass: their cost is not in the draft's length.
 PARALLEL_DRAFTERS = ("dflash", "dspark")
 
@@ -333,6 +336,14 @@ def plan(timed: dict, per_position: Sequence[float], rate: float, method: str | 
         # 14 ms of Qwen3.8-27B's DFlash2's 42, its verify a seventh of the curve's slope,
         # where one step alone put it all on verifying (the user's refit, 2026-12-26).
         scale = min(max((measured - second[1]) / (curve_verify - shorter), 0.0), 1.0)
+        drafting = max(measured - t1 - scale * (curve_verify - t1), 0.0)
+    elif parallel and curve_verify > t1:
+        # One step only: a block drafter's is mostly its drafting, which a shorter verify
+        # does not shorten -- Qwen3.8-27B's DFlash2 stepped 36 ms verifying three of seven,
+        # 38 verifying all, its verify a seventh of the curve's slope both times it was told
+        # apart (the user's refits, 2026-12-26). That share, and the rest drafting -- until a
+        # second step tells them apart here.
+        scale = min(BLOCK_VERIFY_SCALE, max((measured - t1) / (curve_verify - t1), 0.0))
         drafting = max(measured - t1 - scale * (curve_verify - t1), 0.0)
     elif measured < curve_verify and curve_verify > t1:
         scale, drafting = max((measured - t1) / (curve_verify - t1), 0.0), 0.0

@@ -1064,14 +1064,25 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                                 backend_forced=kept.backend_forced)
                 cid = await trial(again, name, config.with_options(speculative_config=alone_spec),
                                   need)
-            if again.outcome == SHORT and again.could_hold and \
-                    intent.requirements.context <= again.could_hold < (again.context or 0):
+            for _ in range(2):
                 # Short only of context past the intent's floor -- a longer verify reserves
-                # more of the KV a request: the context it can hold, not the schedule given
-                # up (Qwen3.8-27B's seven verified, 220,800 of 240,640, 2026-12-26).
-                held_ctx = again.could_hold
+                # more of the KV a request: a shorter context, not the schedule given up
+                # (Qwen3.8-27B's seven verified, 220,800 of 240,640, 2026-12-26). vLLM's
+                # word is for one request; short of the fit's promise -- four, each with its
+                # sliding window -- by what that start says it was short (3,725 tokens).
+                floor_ctx = intent.requirements.context
+                if again.outcome != SHORT or not again.context:
+                    break
+                if again.could_hold and again.could_hold < again.context:
+                    held_ctx = again.could_hold
+                elif again.tokens and again.need and again.need > again.tokens:
+                    held_ctx = again.context - (again.need - again.tokens) - SLIDING_BLOCK_SLACK
+                else:
+                    break
+                if held_ctx < floor_ctx:
+                    break
                 again.outcome = UNCHOSEN
-                again.detail = f"{again.detail}; started again at the {held_ctx:,} it holds"
+                again.detail = f"{again.detail}; started again at {held_ctx:,} context"
                 _publish_attempt(publish, intent, slot, again, of)
                 purpose = (f"scheduling its speculator at {held_ctx:,} context, the most its "
                            f"draft leaves room for: {plan_said(chosen)}")

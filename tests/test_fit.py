@@ -3580,8 +3580,12 @@ def test_a_speculator_is_scheduled_by_batch_where_it_pays():
     big = {1: 20.243, 2: 26.667, 4: 33.003, 8: 45.872, 16: 71.942, 32: 144.928}
     pp = [0.733, 0.493, 0.32, 0.2, 0.16, 0.107, 0.093, 0.08, 0.067, 0.04, 0.04, 0.027, 0.027,
           0.013, 0.013]
-    long = S.plan(big, pp, 81.2, "dflash", 4, fixed_k=15)
+    long = S.plan(big, pp, 81.2, "mtp", 4, fixed_k=15)
     assert long["verify_scale"] == pytest.approx(0.42, abs=0.01) and long["draft_ms"] == 0
+    # A block drafter's one step is mostly drafting: verify at its measured share, the rest
+    # the block's (Qwen3.8-27B's DFlash2, 36 ms at three verified, 38 at seven, 2026-12-26).
+    block = S.plan(big, pp, 81.2, "dflash", 4, fixed_k=15)
+    assert block["verify_scale"] == S.BLOCK_VERIFY_SCALE and block["draft_ms"] > 10
     assert long["by_batch"][1]["speedup"] == pytest.approx(81.2 * 20.243 / 1000, abs=0.02)
     # A shorter length verified of the whole block, which a block drafter still drafts: the
     # probe's first positions as they are, and a shorter one chosen where it pays more.
@@ -3746,11 +3750,12 @@ def test_a_block_drafter_s_drafting_and_verify_are_told_apart_by_two_steps():
           0.013, 0.013]
     one = S.plan(timed, pp, 80.6, "dflash", 4)
     two = S.plan(timed, pp, 80.6, "dflash", 4, second=(5, 37.57))
-    assert one["draft_ms"] == 0 and two["draft_ms"] == pytest.approx(14, abs=1.5)
+    assert two["draft_ms"] == pytest.approx(14, abs=1.5)
     assert two["verify_scale"] == pytest.approx(0.14, abs=0.03)
-    # Alone, near enough the same at any length verified; what it was measured at, met.
+    # Alone, near enough the same at any length verified; what it was measured at, met --
+    # and one step at the share measured so comes to near the same.
     assert two["by_batch"][1]["speedup"] == pytest.approx(1.65, abs=0.05)
-    assert one["by_batch"][1]["speedup"] > two["by_batch"][1]["speedup"] + 0.2
+    assert one["by_batch"][1]["speedup"] == pytest.approx(two["by_batch"][1]["speedup"], abs=0.1)
 
 
 async def test_a_scheduled_speculator_short_of_free_context_takes_the_context_it_holds(
@@ -3772,7 +3777,8 @@ async def test_a_scheduled_speculator_short_of_free_context_takes_the_context_it
         req, concurrency=4, kv_reserve=1, speculator={"method": "dflash", "model": "org/m-dflash"}))
     await run_fit(c, app, slot="card0")
     [f] = (await c.get("/api/intents/Coder/fits")).json()
-    assert any("started again at the" in a["detail"] for a in f["attempts"])
+    assert any("started again at " in a["detail"] and " context" in a["detail"]
+               for a in f["attempts"])
     kept = store.get("Coder @ card0").config
     assert kept.option("speculative_config").get("num_speculative_tokens_per_batch_size")
     assert req.context <= kept.option("max_model_len") < 262144
