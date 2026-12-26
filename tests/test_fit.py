@@ -3750,3 +3750,28 @@ def test_a_block_drafter_s_drafting_and_verify_are_told_apart_by_two_steps():
     # Alone, near enough the same at any length verified; what it was measured at, met.
     assert two["by_batch"][1]["speedup"] == pytest.approx(1.65, abs=0.05)
     assert one["by_batch"][1]["speedup"] > two["by_batch"][1]["speedup"] + 0.2
+
+
+async def test_a_scheduled_speculator_short_of_free_context_takes_the_context_it_holds(
+        box, monkeypatch):
+    """A longer verify reserves more KV a request: started short of a context past the
+    intent's floor -- free, the last priority -- it starts again at what it holds, the
+    schedule kept, not given up (Qwen3.8-27B, 220,800 of 240,640, the user, 2026-12-26)."""
+    import json as j
+    c, store, app = box
+    [row] = store.db.execute("SELECT id, doc FROM catalogue WHERE name = 'Org/M'").fetchall()
+    doc = {**j.loads(row[1]), "spec_models": [{"method": "dflash", "model": "org/m-dflash",
+                                               "num_speculative_tokens": 7}]}
+    store.db.execute("UPDATE catalogue SET doc = ? WHERE id = ?", (j.dumps(doc), row[0]))
+    store.db.commit()
+    monkeypatch.setenv("FAKE_BATCH_COST", "0.3")
+    monkeypatch.setenv("FAKE_SCHEDULE_KV_TOKENS", "100000")
+    req = store.get_intent("Coder").requirements
+    store.update_intent("Coder", requirements=dataclasses.replace(
+        req, concurrency=4, kv_reserve=1, speculator={"method": "dflash", "model": "org/m-dflash"}))
+    await run_fit(c, app, slot="card0")
+    [f] = (await c.get("/api/intents/Coder/fits")).json()
+    assert any("started again at the" in a["detail"] for a in f["attempts"])
+    kept = store.get("Coder @ card0").config
+    assert kept.option("speculative_config").get("num_speculative_tokens_per_batch_size")
+    assert req.context <= kept.option("max_model_len") < 262144

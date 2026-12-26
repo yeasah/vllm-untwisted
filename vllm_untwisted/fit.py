@@ -1064,6 +1064,23 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                                 backend_forced=kept.backend_forced)
                 cid = await trial(again, name, config.with_options(speculative_config=alone_spec),
                                   need)
+            if again.outcome == SHORT and again.could_hold and \
+                    intent.requirements.context <= again.could_hold < (again.context or 0):
+                # Short only of context past the intent's floor -- a longer verify reserves
+                # more of the KV a request: the context it can hold, not the schedule given
+                # up (Qwen3.8-27B's seven verified, 220,800 of 240,640, 2026-12-26).
+                held_ctx = again.could_hold
+                again.outcome = UNCHOSEN
+                again.detail = f"{again.detail}; started again at the {held_ctx:,} it holds"
+                _publish_attempt(publish, intent, slot, again, of)
+                purpose = (f"scheduling its speculator at {held_ctx:,} context, the most its "
+                           f"draft leaves room for: {plan_said(chosen)}")
+                again = Attempt(len(result.attempts) + 1, kept.kv_cache_dtype, kept.offload_gib,
+                                context=held_ctx, detail=purpose, purpose=purpose,
+                                backend_forced=kept.backend_forced)
+                cid = await trial(again, name, config.with_options(
+                    speculative_config=scheduled, max_model_len=held_ctx),
+                    replace(need, context=held_ctx))
             # What it predicted alone, against what its own probe then measured -- where a
             # draft was scheduled alone: scheduled off, its probe is plain decode, and says
             # nothing of the draft predicted (Gemma-26B's 0.53x "measured" 1.02x, 2026-12-25).

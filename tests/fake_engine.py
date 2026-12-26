@@ -451,6 +451,10 @@ def main() -> int:
                   "blocks. The KV cache gets what is left after the model, its activations, "
                   "CUDA graphs and warmup within `gpu_memory_utilization`=0.973", flush=True)
             return 1
+    # FAKE_SCHEDULE_KV_TOKENS: what a batch schedule costs the KV cache, in tokens.
+    if args.speculative_config and json.loads(args.speculative_config).get(
+            "num_speculative_tokens_per_batch_size"):
+        tokens -= int(os.environ.get("FAKE_SCHEDULE_KV_TOKENS", 0))
     if wanted not in (None, "auto") and int(wanted) > tokens:
         # vLLM 0.34's refusal, as kv_cache_planning.py words it.
         print(f"(EngineCore pid=1) ERROR ValueError: To serve at least one request with "
