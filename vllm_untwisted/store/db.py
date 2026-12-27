@@ -165,6 +165,13 @@ CREATE TABLE IF NOT EXISTS model_facts (
     computed_at TEXT NOT NULL,
     PRIMARY KEY (repo, revision)
 );
+-- A cache of what a configuration renders at each reasoning effort (efforts.py), by
+-- everything the answer depends on (`efforts.key`). Never a source, like model facts.
+CREATE TABLE IF NOT EXISTS effort_probes (
+    key         TEXT PRIMARY KEY,
+    result      TEXT NOT NULL,
+    computed_at TEXT NOT NULL
+);
 -- What fitting an intent to a slot found (fit.py): the configuration that held when it was
 -- started there, or none if nothing did. One row per intent and slot ('' for the whole
 -- box); a refit replaces it. The doc holds the requirements and software it was measured
@@ -1289,6 +1296,18 @@ class Store:
                         plugin: str | None) -> None:
         self.db.execute("INSERT OR REPLACE INTO model_facts VALUES (?,?,?,?,?)",
                         (repo, revision, plugin, json.dumps(facts), _now()))
+        self.db.commit()
+
+    @_locked
+    def effort_probe(self, key: str) -> dict | None:
+        row = self.db.execute("SELECT result FROM effort_probes WHERE key = ?",
+                              (key,)).fetchone()
+        return None if row is None else json.loads(row["result"])
+
+    @_locked
+    def put_effort_probe(self, key: str, result: dict) -> None:
+        self.db.execute("INSERT OR REPLACE INTO effort_probes VALUES (?,?,?)",
+                        (key, json.dumps(result), _now()))
         self.db.commit()
 
     # -- fits ----------------------------------------------------------------------

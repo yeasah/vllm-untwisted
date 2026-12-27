@@ -51,6 +51,48 @@ vLLM's default of one otherwise -- every adapter is still served. A configuratio
 EXL3 3.00bpw with harness-hub's rank-32 adapter) answered without thinking under the
 mode's Instruct sampling, and plain `qwen` thought, as the base model does.
 
+### Reasoning efforts are measured, and one a model lacks becomes the nearest it has
+
+Recorded 2026-12-26. Which reasoning efforts a model takes is rarely on its card and never in
+one place. Inkling's template turns seven efforts into numbers it tells the model; Qwen4's
+Jinja template takes `off`, `low`, `high` and `xhigh` and refuses the rest -- `medium`, the
+default of most harnesses, among them -- while its native encoder spells `off` as `none`;
+Qwen3.8-27B's takes `medium` but not `high`; a mode's template can add efforts its model was
+never given. A harness set up by hand gets this wrong, and the request that results is a 400.
+
+So it is measured, never written down (`efforts.py`). Once an engine is up, vLLM's GPU-less
+render server is started with the configuration it runs, and one conversation is rendered at
+each effort, with nothing said about reasoning, and with `enable_thinking` false and true --
+once with the configuration's own template and once with each mode's. That is the request
+path a chat completion takes, so it sees what the engine sees: the renderer vLLM picks for
+the architecture, the plugin's corrections to that choice, the pinned template, and vLLM's own
+mapping of an effort onto `enable_thinking`. It reads no template, and so is the same for
+one in Python. About ten seconds, cached by the configuration less its sizing, the templates'
+pins and the software: measured again only when one of those changes. A fit's trials are
+not measured, since a render server loading beside one would disturb what it measures.
+
+Comparing the token ids gives, for each template:
+
+- **the efforts**: one name for each distinct rendering, in order. Efforts that render the
+  same are one effort under two names, and a harness offered both is offered a choice that
+  does nothing -- so it is offered one. Which name does not matter so long as the order holds:
+  `high`, `medium` and `low` are preferred, being what harnesses most often send.
+- **the default**: whichever renders as a request that says nothing does.
+- **whether thinking can be turned off**: by `none`, or failing that by `enable_thinking`.
+
+What a harness is told comes from these (`/model/info`). And the router rewrites a request
+for an effort the configuration refuses, rather than relay it to a 400: to the next effort up,
+else the next down -- never to `none` for one that asked for thinking -- and `none`, where the
+renderer refuses it but `enable_thinking` false turns thinking off, to that. A harness's
+default effort is seldom a choice its user made, and the nearest effort is a better answer to
+it than an error. It applies after a mode's own default effort, which can be one the model
+lacks too, and what was changed is named in `x-untwisted-applied`
+(`reasoning_effort:medium->high`).
+
+A configuration that renders nothing at all -- every case refused -- cannot answer any chat
+request, and is reported as such. By reading vLLM's code, the FP8 Qwen4 the catalogue offered
+until this day would have been one: vLLM's native encoder, which refuses the pinned template.
+
 ### Templates are the security boundary, and the router is the only gate
 
 To apply a named template per request, the engine has to accept templates in requests,

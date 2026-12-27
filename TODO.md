@@ -295,6 +295,19 @@ part of the comparison until whether a model reasons by default is itself looked
 than assumed. The candidate because the defaults are authoritative there and nowhere else.
 See [docs/design.md](docs/design.md) ("What the catalogue is for").
 
+## `effort-probe-at-fit` -- Know an intent's reasoning efforts before its first start
+
+What a configuration renders at each reasoning effort is measured once an engine is up, and
+fits' trials are skipped. But an intent's first start is often a user's real session in a
+harness, and a harness reads `/model/info` to configure itself before the request that
+starts it. Unblocks a harness configured right from its first request.
+
+**Candidate approach:** measure at the end of a fit, once the trial is down -- the
+configuration it kept, from `Manager.preview`, with its templates read at their pins -- so
+nothing runs beside the trial being measured. The candidate because the fit is the first
+time the configuration is known, and the render server needs no GPU. See
+[docs/design/router.md](docs/design/router.md) ("Reasoning efforts are measured").
+
 ## `revision-coverage` -- Notice when a quant pattern stops fitting its repository
 
 Quants of one repository partition its branches by pattern, and the patterns are heuristics

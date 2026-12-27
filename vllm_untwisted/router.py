@@ -41,7 +41,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 from starlette.types import Receive, Scope, Send
 
-from vllm_untwisted import modes, placement
+from vllm_untwisted import efforts, modes, placement
 from vllm_untwisted.engine import EngineState
 from vllm_untwisted.manager import Engine, Manager, Unfitted
 from vllm_untwisted.store import ApiKey, CatalogueEntry, Intent
@@ -267,6 +267,13 @@ class Router:
                 doc["model"] = target.rename[0]
             if target.mode is not None:
                 applied = self._apply(target.mode, doc, request.url.path, target.engine)
+            if target.engine is not None and target.engine.efforts:
+                # After the mode's own default effort, which may be one it lacks as well.
+                template = (target.mode.doc.get("chat_template")
+                            if target.mode is not None else None) or ""
+                found = target.engine.efforts.get(template)
+                if found is not None:
+                    applied += efforts.rewrite_request(doc, request.url.path, found)
             body = json.dumps(doc, ensure_ascii=False).encode()
         engine = target.engine
         if engine is not None:

@@ -31,7 +31,7 @@ import httpx
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 
-from vllm_untwisted import adapters, ngram_share, pins, placement, probe, templates, uses
+from vllm_untwisted import adapters, efforts, ngram_share, pins, placement, probe, templates, uses
 from vllm_untwisted import fingerprint as fp
 from vllm_untwisted.engine import EngineConfig, EngineState, Supervisor, orphans
 from vllm_untwisted.engine.session import Recorded
@@ -170,6 +170,9 @@ class Engine:
     #: The text of each template its modes enforce, by catalogue entry: read at its pinned
     #: revision when the engine started, and fixed for the engine's life.
     templates: dict[str, str] = field(default_factory=dict)
+    #: The reasoning efforts its rendering distinguishes, by template ('' for its own, else
+    #: a mode's catalogue entry): measured once for what it runs (`efforts.py`), None until.
+    efforts: dict | None = None
     #: What it was started with: the configuration as sized for its slot, with the
     #: intent's adapters and templates. Set once launched.
     launched: EngineConfig | None = None
@@ -297,6 +300,9 @@ class Manager:
         self.log_sinks: list[Callable[[str, str], None]] = []
         #: Intents stopped by hand, held from starting on demand until then (`hold`).
         self.held: dict[str, float] = {}
+        #: Effort probes running, by key, so one configuration is probed once at a time --
+        #: and the tasks themselves, which nothing else holds.
+        self._probing: dict[str, asyncio.Task] = {}
 
     # -- where --------------------------------------------------------------------
 
@@ -819,11 +825,89 @@ class Manager:
         )
         if record.state is EngineState.READY:
             engine.last_active = time.monotonic()
+            if fingerprint:
+                self.software.update({k: v for k, v in fingerprint.items()
+                                      if k.startswith("pkg.")})
+            self._measure_efforts(engine)
         else:
             # A failed start is reaped before it returns: nothing holds the slot.
             self.engines.pop(engine.id, None)
             self._forget(engine)
         return Started(entry=engine.entry, record=record, run_id=engine.id, engine=engine)
+
+    # -- reasoning efforts -----------------------------------------------------------
+
+    def _mode_templates(self, intent: Intent) -> list[str]:
+        """The catalogue ids of the templates an intent's modes enforce."""
+        found = (self.store.get_entry(link.mode_id) for link in intent.modes)
+        return list(dict.fromkeys(m.doc["chat_template"] for m in found
+                                  if m is not None and m.doc.get("chat_template")))
+
+    def _effort_key(self, intent: Intent, entry: ConfigEntry) -> str:
+        """What an intent's configuration's efforts are cached by (`efforts.key`): from what
+        is stored -- the configuration at its held commits, the templates' pins -- so an
+        intent that is not running can be answered for without anything being asked."""
+        config = pins.at_held(self.store, entry.config)
+        base = uses.base_template_used(self.store, intent, config)
+        pinned = {"": base.id if base is not None else None,
+                  **{t: t for t in self._mode_templates(intent)}}
+        hashes = {k: (pin["sha256"] if t is not None and (pin := self.store.template_pin(t))
+                      else None) for k, t in pinned.items()}
+        return efforts.key(config.options, config.env, hashes, self.software)
+
+    def efforts_for(self, intent: Intent) -> dict | None:
+        """The reasoning efforts an intent's configuration distinguishes, by template ('' for
+        its own): its engine's while one runs, else what was measured for what it would run
+        (`efforts.py`) -- None where that has not been measured yet."""
+        engine = self.engine_for(intent)
+        if engine is not None and engine.efforts is not None:
+            return engine.efforts
+        runnable = self.runnables(intent)
+        if not runnable:
+            return None
+        return efforts.from_stored(
+            self.store.effort_probe(self._effort_key(intent, runnable[0].entry)))
+
+    def _measure_efforts(self, engine: Engine) -> None:
+        """An engine's efforts: from the cache, or measured in the background now that it
+        is up, with everything it reads local. Not for a fit's trial, whose measurements a
+        render server loading beside it would disturb."""
+        if engine.intent is None or engine.trial or engine.launched is None:
+            return
+        key = self._effort_key(engine.intent, engine.entry)
+        engine.efforts = efforts.from_stored(self.store.effort_probe(key))
+        if engine.efforts is not None or key in self._probing:
+            return
+        config = engine.launched
+        templates_ = {"": None, **{t: engine.templates[t]
+                                   for t in self._mode_templates(engine.intent)
+                                   if t in engine.templates}}
+
+        async def measure() -> None:
+            try:
+                result = await efforts.probe(config.render(), config.env, templates_,
+                                             config.launcher)
+            except Exception as exc:
+                log.warning("could not measure %s's reasoning efforts: %s",
+                            engine.intent.handle, exc)
+                return
+            finally:
+                self._probing.pop(key, None)
+            self.store.put_effort_probe(key, result)
+            measured = efforts.from_stored(result)
+            # Every engine running this, not only the one that asked: another may have
+            # started while it was measured.
+            for other in list(self.engines.values()):
+                if other.efforts is None and other.intent is not None and not other.trial \
+                        and self._effort_key(other.intent, other.entry) == key:
+                    other.efforts = measured
+            engine.efforts = measured
+            refused = (measured or {}).get("")
+            if refused is not None and refused.refused:
+                log.warning("%s cannot render a chat request: %s", engine.intent.handle,
+                            refused.refused)
+
+        self._probing[key] = asyncio.get_running_loop().create_task(measure())
 
     # -- stopping -----------------------------------------------------------------
 
@@ -836,6 +920,11 @@ class Manager:
         """
         targets = (list(self.engines.values()) if engine_id is None
                    else [self.engines[engine_id]] if engine_id in self.engines else [])
+        if engine_id is None:
+            # A probe outliving its manager would leave a render server running for nobody;
+            # one cut short is simply measured again at the next start.
+            for task in list(self._probing.values()):
+                task.cancel()
         await asyncio.gather(*(self._stop(e, grace) for e in targets))
 
     async def _stop(self, engine: Engine, grace: float) -> None:
