@@ -90,6 +90,18 @@ def to_doc(items) -> list[dict]:
     return [p.to_doc() for p in items]
 
 
+def default_bits(parameters: float | None) -> float | None:
+    """The default quality, without evals: a bit rate that shrinks as the model grows --
+    small models are hurt most by low rates, large ones tolerate them (`practical.Params`:
+    4 under 5B parameters, 3 between, 2 from 100B). None where the size is not known."""
+    if not parameters:
+        return None
+    from vllm_untwisted.practical import Params
+    p = Params()
+    return p.bits_small if parameters < p.small_b else p.bits_large \
+        if parameters >= p.large_b else p.bits
+
+
 def floor_context(use: str | None, override: int | None = None) -> int:
     """The least context a fit is kept with: the intent's own, set in Advanced, else its
     use's."""

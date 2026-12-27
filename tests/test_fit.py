@@ -3813,3 +3813,23 @@ def test_a_shorter_context_is_found_where_the_shortfall_comes_to_none():
     two = [(235_520, 3_766), (231_626, 1_731)]
     got = fit.context_short_of_none(two)
     assert 228_000 < got < 228_400          # where the line through them crosses none
+
+
+async def test_an_intent_with_a_list_of_its_own_is_fitted_by_it(box):
+    """Capped lexicographic, no bound but the floor (docs/design/priorities.md): 16-bit KV
+    first takes 16-bit at the most context it holds, where the bounds' 200K floor took fp8;
+    256K first takes fp8, which holds it."""
+    from vllm_untwisted.priorities import Priority
+    c, store, app = box
+    req = store.get_intent("Coder").requirements
+    store.update_intent("Coder", requirements=dataclasses.replace(req, priorities=(
+        Priority("context", 32768), Priority("kv_precision", "auto"), Priority("context"))))
+    await run_fit(c, app, slot="card0")
+    kept = store.get("Coder @ card0").config
+    assert (kept.option("kv_cache_dtype") or "auto") == "auto"
+    assert 32768 <= kept.option("max_model_len") < 200_000
+    store.update_intent("Coder", requirements=dataclasses.replace(req, priorities=(
+        Priority("context", 262144), Priority("kv_precision"))))
+    await run_fit(c, app, slot="card0")
+    kept = store.get("Coder @ card0").config
+    assert kept.option("kv_cache_dtype") == "fp8" and kept.option("max_model_len") >= 262144 * 0.9

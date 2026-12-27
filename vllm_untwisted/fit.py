@@ -505,7 +505,8 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                    backend_before: dict[str, float] | None = None,
                    backends_before: dict[str, str] | None = None,
                    passed_over: Sequence[tuple[str, str]] = (),
-                   learn_backend: Callable[[dict[str, float], dict[str, str]], None] | None = None
+                   learn_backend: Callable[[dict[str, float], dict[str, str]], None] | None = None,
+                   use: str | None = None, quality_default: float | None = None,
                    ) -> SlotResult:
     """Fit an intent to one slot (`docs/design/intents.md`, "Bounds and priorities").
 
@@ -543,6 +544,26 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
     happens."""
     req = intent.requirements
     prefer = fitting_priorities(req, moe)
+    # An intent with a list of its own is fitted by it (`docs/design/priorities.md`): no
+    # bound but the floor -- its context the least kept, no slowdown ruled out, its
+    # concurrency the list's -- and every choice capped lexicographic (`choose.best_by`).
+    items = req.priorities
+    if items:
+        from vllm_untwisted import priorities as P
+        conc = next((p.target for p in items if p.attribute == "concurrency" and not p.best),
+                    {"sequences": req.concurrency, "kv_reserve": req.kv_reserve})
+        req = replace(req, context=P.floor_context(use, req.floor_context), max_slowdown=1.0,
+                      concurrency=int(conc["sequences"]),
+                      kv_reserve=float(conc.get("kv_reserve", 1.0)),
+                      prefer=("context",), steady_slowdown=0.0)
+        prefer = ("context",)      # every context predicted: the list reaches for it
+
+    def pick(points):
+        """The point the intent's list or its order chooses."""
+        if items:
+            return C.best_by(points, items, floor=req.context,
+                             defaults={"quality": quality_default})
+        return C.best(points, prefer)
     result = SlotResult(slot)
     began = time.monotonic()
     # The headers' KV bytes are the whole model's; an engine split across cards measures
@@ -563,6 +584,13 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
     if quants:
         candidates = quants[0].candidates
     options = {o.variant.key: o for o in quants or ()}
+    if items:
+        # Rendered for the bounds' context: started at the floor, from which a list reaches.
+        def at_floor(cands):
+            return [replace(c, config=c.config.with_options(max_model_len=req.context))
+                    for c in cands]
+        candidates = at_floor(candidates)
+        options = {k: replace(o, candidates=at_floor(o.candidates)) for k, o in options.items()}
     # KV types this model's engines refused on an earlier start, with this software
     # (`refusals`): not started again -- every quant's candidates without them -- and said.
     skipped = dict(refused_before or {})
@@ -927,7 +955,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         if anchor_was is not None and (anchor_was["quant"], anchor_was["kv_cache_dtype"]) == \
                 (attempt.quant, attempt.kv_cache_dtype):
             return "it is what the last fit kept"
-        instead = C.best([p for p in points if p.key != key], prefer)
+        instead = pick([p for p in points if p.key != key])
         if instead is not None and not instead.measured and not instead.cached:
             return f"{instead.quant or 'the next choice'} would have to be downloaded instead"
         return None
@@ -1235,8 +1263,8 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         if "quality" not in order or ("performance" in order
                                       and order.index("performance") < order.index("quality")):
             return points, set()
-        hoped = C.best([replace(p, feasible=True, why=None, context=req.context)
-                        if p.quant in no_room else p for p in points], prefer)
+        hoped = pick([replace(p, feasible=True, why=None, context=req.context)
+                        if p.quant in no_room else p for p in points])
         if hoped is None or hoped.quant not in no_room:
             return points, set()
         key = hoped.quant
@@ -1476,7 +1504,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         if not survey and grid.experts is None:
             points, offloaded = await offloading_base(points)
         points = recall(points)
-        top = C.best(steady(points, anchor_was, req.max_slowdown, req.steady_slowdown), prefer)
+        top = pick(steady(points, anchor_was, req.max_slowdown, req.steady_slowdown))
         if top is not None and not top.measured:
             attempt.detail += (f"; the priorities choose "
                                + (f"{top.quant} with " if top.quant else "")
@@ -1543,7 +1571,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                 if blocked is not None:
                     break       # nothing more starts while the cards are held
                 points = recall(points)
-                top = C.best(steady(points, anchor_was, req.max_slowdown, req.steady_slowdown), prefer)
+                top = pick(steady(points, anchor_was, req.max_slowdown, req.steady_slowdown))
                 continue
             cest = await estimate(chosen) if chosen.outcome == FITS else None
             why = (within(chosen, cest, points, top.key) if chosen.outcome == FITS
@@ -1588,7 +1616,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                           for p in points]
             started[top.key] = (chosen, cand.config.name, config, ccid, need)
             points = recall(points)
-            top = C.best(steady(points, anchor_was, req.max_slowdown, req.steady_slowdown), prefer)
+            top = pick(steady(points, anchor_was, req.max_slowdown, req.steady_slowdown))
             pair = (chosen.quant, chosen.kv_cache_dtype)
             if chosen.outcome == SHORT and chosen.could_hold and top is not None \
                     and (top.quant, top.kv_cache_dtype) == pair and pair not in refunded \
@@ -1604,7 +1632,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         result.points = [p.to_doc() for p in points]
 
         # What is kept: the best measured point.
-        final = C.best([p for p in points if p.measured], prefer)
+        final = pick([p for p in points if p.measured])
         if final is None and result.hindered:
             result.interrupted = ("nothing measured meets the bounds, and what might "
                                   "could not be: " + "; ".join(result.hindered))

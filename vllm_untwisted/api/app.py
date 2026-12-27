@@ -1456,7 +1456,9 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                 measured_before = await _measured_before(intent, slot)
                 backend_before, backends_before, learn_backend = await _backend_costs(
                     intent.model_id, slot, bool(intent.requirements and intent.requirements.speculator))
+                use, quality_default = await _list_context(intent)
                 result = await fit.fit_slot(
+                    use=use, quality_default=quality_default,
                     measured_before=measured_before,
                     backend_before=backend_before, backends_before=backends_before,
                     learn_backend=learn_backend,
@@ -1851,6 +1853,24 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         speculating, drafter = drafting
         return lambda dtype: facts.kv_bytes(checkpoint, 1, dtype) + (
             facts.draft_token_bytes(checkpoint, drafter, dtype) if speculating else 0.0)
+
+    async def _list_context(intent) -> tuple[str | None, float | None]:
+        """What fitting by a list of priorities needs beside it: the intent's use, whose
+        floor it is; and its default quality without evals, by the base model's size
+        (`priorities.default_bits`) -- None where the list asks for none."""
+        req = intent.requirements
+        if req is None or not req.priorities:
+            return None, None
+        from vllm_untwisted import practical, priorities as P
+        model = app.state.store.get_entry(intent.model_id) if intent.model_id else None
+        use = (req.select or {}).get("use") or (model.doc.get("use") if model else None) or "chat"
+        if not any(p.target == P.DEFAULT_QUALITY for p in req.priorities):
+            return use, None
+        try:
+            base = await _facts(model.name, "main") if model else None
+        except HTTPException:
+            base = None
+        return use, P.default_bits(practical.parameters(base, None, None))
 
     async def _drafter_facts(req, model) -> dict | None:
         """The facts of an intent's speculator's own checkpoint, where it has one: its
