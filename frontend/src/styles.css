@@ -337,3 +337,13 @@ pre.diff .difffold { color: var(--muted); font-style: italic; }
 .update pre.message { white-space: pre-wrap; margin: 2px 0 4px; color: var(--muted); font: 12px/1.4 ui-monospace, monospace; }
 .update .approve { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 8px; }
 .update .approve p { margin: 0 0 6px; }
+
+/* An intent's priorities: rows dragged by their handle, met top to bottom. */
+.prioritylist { list-style: decimal; padding-left: 1.6em; margin: 8px 0; }
+.prioritylist li { display: flex; align-items: center; gap: 8px; padding: 4px 0;
+                   border-bottom: 1px solid var(--line, #ddd); }
+.prioritylist li.dragging { opacity: 0.4; }
+.prioritylist .handle { cursor: grab; width: 1em; text-align: center; color: var(--quiet, #888); user-select: none; }
+.prioritylist li:last-child .handle { cursor: default; }
+.prioritylist .moves { margin-left: auto; }
+.prioritylist input[type="number"] { width: 5em; }

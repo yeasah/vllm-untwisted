@@ -82,16 +82,6 @@ async function chooseModel(name = "M") {
 }
 
 describe("guide", () => {
-  it("re-evaluates as bounds change, and applies a compromise", async () => {
-    const { asked } = setup();
-    await surveyed();
-    const slider = screen.getByText(/^At most .* slower than resident$/).closest("label")!.querySelector("input")!;
-    fireEvent.change(slider, { target: { value: "3" } });
-    fireEvent.click(await screen.findByText("at most 5% slower, with auto KV"));
-    expect(await screen.findByText(/^Chosen:/)).toBeTruthy();
-    expect(asked.at(-1)!.at_most.slowdown).toBe(0.05);
-  });
-
   it("chooses a cell directly, as bounds that choose it, and unpins back", async () => {
     const { asked } = setup();
     await surveyed();
@@ -128,12 +118,11 @@ describe("guide", () => {
   it("lets a number be cleared and retyped", async () => {
     setup();
     await surveyed();
-    const seqs = screen.getByText(/^Most requests at once/).closest("label")!.querySelector("input")!;
-    fireEvent.change(seqs, { target: { value: "" } });
-    expect(seqs.value).toBe("");                              // not snapped back mid-edit
-    fireEvent.change(seqs, { target: { value: "1" } });
-    const reserve = screen.getByText(/^Of those, at full context/).closest("label")!.querySelector("input")!;
-    expect(reserve.disabled).toBe(true);                      // one request: one session
+    const host = screen.getByText(/^Host RAM for offloaded weights/).closest("label")!.querySelector("input")!;
+    fireEvent.change(host, { target: { value: "" } });
+    expect(host.value).toBe("");                              // not snapped back mid-edit
+    fireEvent.change(host, { target: { value: "8" } });
+    expect(host.value).toBe("8");
   });
 });
 
@@ -163,8 +152,7 @@ describe("guide defaults", () => {
     const { created } = setup({ toolParser: true });
     await surveyed();
     expect((screen.getByText("use tools", { selector: "label" }).querySelector("input") as HTMLInputElement).checked).toBe(true);
-    const seqs = screen.getByText(/^Most requests at once/).closest("label")!.querySelector("input")!;
-    expect(seqs.value).toBe("4");
+    expect((screen.getByLabelText("sequences") as HTMLInputElement).value).toBe("4");
     fireEvent.change(screen.getByPlaceholderText("e.g. coder"), { target: { value: "coder" } });
     fireEvent.click(screen.getByText("Create it"));
     await waitFor(() => expect(created.length).toBe(1));
@@ -173,6 +161,9 @@ describe("guide defaults", () => {
     expect(req.features.tools).toBe(true);
     expect(req.features.reasoning).toBe(false);               // no reasoning parser catalogued
     expect(req.at_least.sequences).toBe(4);
+    // And the list a new intent starts with (docs/design/priorities.md).
+    expect((req as unknown as { priorities: { attribute: string }[] }).priorities.map((p) => p.attribute))
+      .toEqual(["context", "quality", "performance", "concurrency", "kv_precision", "context"]);
   });
 });
 
@@ -483,18 +474,11 @@ describe("guide, as panes", () => {
     fireEvent.click(screen.getAllByText("Use →")[0]);
     expect(shown()).toBe("use");
     fireEvent.click(screen.getByText(/· Priorities$/));
+    expect(shown()).toBe("priorities");
+    fireEvent.click(screen.getByText(/· Explore$/));
     expect(shown()).toBe("explore");
     fireEvent.click(screen.getAllByText("← Advanced").find((b) => !b.closest("[hidden]"))!);
     expect(shown()).toBe("advanced");
-  });
-
-  it("takes a compromise to the pane that holds its bound", async () => {
-    setup();
-    await surveyed();
-    const slider = screen.getByText(/^At most .* slower than resident$/).closest("label")!.querySelector("input")!;
-    fireEvent.change(slider, { target: { value: "3" } });
-    fireEvent.click(await screen.findByText("see Performance"));
-    expect(shown()).toBe("performance");
   });
 });
 
@@ -710,12 +694,12 @@ describe("guide, waiting rather than guessing", () => {
     await chooseModel();
     fireEvent.click(screen.getByText("2 · Use"));
     expect(await screen.findByText(/reading Org\/M/)).toBeTruthy();
-    expect(screen.queryByText(/^At least this context/)).toBeNull();
     await act(async () => answer(new Response(JSON.stringify({ summary: {
       architecture: "M", experts: null, experts_per_token: null, max_position_embeddings: 1048576,
       weights_gib: 4, vision_gib: 0 } }))));
-    const select = (await screen.findByText(/^At least this context/)).closest("label")!.querySelector("select")!;
-    expect([...select.options].map((o) => Number(o.value))).toContain(1048576);
+    fireEvent.click(screen.getByText(/· Priorities$/));
+    const select = screen.getAllByLabelText("context")[0] as HTMLSelectElement;
+    await waitFor(() => expect([...select.options].map((o) => Number(o.value))).toContain(1048576));
     // Not held for the tests after: they would each wait on an answer that never comes.
     vi.stubGlobal("fetch", previous);
   });
@@ -768,19 +752,17 @@ describe("guide, without a survey", () => {
     expect(screen.getAllByText(/^Qwen/, { selector: ".modellist b" }).length).toBe(2);
   });
 
-  it("settles what matters most before any survey, and keeps it with the intent", async () => {
+  it("settles the priorities before any survey, and keeps them with the intent", async () => {
     const { created } = setup();
     render(<Guide />);
     await chooseModel();
     fireEvent.click(screen.getByText(/· Priorities$/));
-    const ups = screen.getAllByTitle("higher").filter((b) => !(b as HTMLButtonElement).disabled);
-    expect(ups[0].closest(".inert")).toBeNull();
-    fireEvent.click(ups[ups.length - 1]);                       // the last priority up one
+    fireEvent.click(screen.getAllByLabelText("down")[0]);       // context below quality
     fireEvent.change(screen.getByPlaceholderText("e.g. coder"), { target: { value: "coder" } });
     fireEvent.click(screen.getByText("Create it"));
     await waitFor(() => expect(created.length).toBe(1));
-    // Quality, then KV precision by default: swapped, and kept that way.
-    expect((created[0].requirements as { prefer: string[] }).prefer).toEqual(["kv_precision", "quality"]);
+    const kept = (created[0].requirements as { priorities: { attribute: string }[] }).priorities;
+    expect(kept.slice(0, 2).map((p) => p.attribute)).toEqual(["quality", "context"]);
   });
 });
 
@@ -831,52 +813,15 @@ describe("guide, models by their practical card", () => {
 });
 
 describe("guide, a sliding-window model's concurrency", () => {
-  it("starts at one request at once, and says what each more costs", async () => {
+  it("keeps asking for four at once: the fit takes as many as the slot holds", async () => {
     setup();
     serve("/api/facts?repo=org%2Fm&revision=4.0bpw", { summary: {
       architecture: "M", max_position_embeddings: 262144, weights_gib: 7.0, vram_gib: 6.2, vision_gib: 0,
       request_window_gib: { auto: 0.8, fp8: 0.4 } } });
-    // The quant the rule chooses: whose facts say what the model is.
-    const previous = globalThis.fetch;
-    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => path === "/api/quants/select"
-      ? new Response(JSON.stringify({ choices: [choice("4.0bpw", 0.004)], left: [], why: null }))
-      : previous(path, init));
     render(<Guide />);
     await chooseModel();
-    fireEvent.click(screen.getByText(/· Concurrency$/));
-    const most = (await screen.findByText(/Most requests at once/)).closest("label")!;
-    await waitFor(() => expect(most.querySelector("input")!.value).toBe("1"));
-    expect(most.textContent).toMatch(/not free on this model.*about 0.4 GiB in 8-bit KV/);
-  });
-
-  it("gives the four back when another model, without sliding windows, is chosen", async () => {
-    setup();
-    serve("/api/catalogue", [
-      { id: "cat_m", name: "Org/M", entries: { quant: [{ id: "cat_q", name: "EXL3", repo: "org/m" }] } },
-      { id: "cat_n", name: "Org/N", entries: { quant: [{ id: "cat_qn", name: "EXL3", repo: "org/n" }] } }]);
-    serve("/api/quants?model=Org%2FN", [{ id: "cat_qn", name: "EXL3", repo: "org/n", family: "exl3",
-      revisions: [{ revision: "4.0bpw", bits: 4, cached: true }] }]);
-    serve("/api/facts?repo=org%2Fm&revision=4.0bpw", { summary: {
-      architecture: "M", max_position_embeddings: 262144, weights_gib: 7.0, vram_gib: 6.2, vision_gib: 0,
-      request_window_gib: { auto: 0.8, fp8: 0.4 } } });
-    serve("/api/facts?repo=org%2Fn&revision=4.0bpw", { summary: {
-      architecture: "N", max_position_embeddings: 262144, weights_gib: 7.0, vram_gib: 6.2, vision_gib: 0 } });
-    const previous = globalThis.fetch;
-    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
-      if (path !== "/api/quants/select") return previous(path, init);
-      const n = String(init?.body).includes("Org/N");
-      return new Response(JSON.stringify({ choices: [n ? { ...choice("4.0bpw", 0.004), quant_id: "cat_qn" }
-                                                      : choice("4.0bpw", 0.004)], left: [], why: null }));
-    });
-    render(<Guide />);
-    await chooseModel();
-    fireEvent.click(screen.getByText(/· Concurrency$/));
-    const most = () => (screen.getByText(/Most requests at once/)).closest("label")!.querySelector("input")!;
-    await waitFor(() => expect(most().value).toBe("1"));
-    fireEvent.click(screen.getByText(/· Model$/));
-    await chooseModel("N");
-    fireEvent.click(screen.getByText(/· Concurrency$/));
-    await waitFor(() => expect(most().value).toBe("4"));
+    fireEvent.click(screen.getByText(/· Priorities$/));
+    expect((screen.getByLabelText("sequences") as HTMLInputElement).value).toBe("4");
   });
 });
 
@@ -908,7 +853,7 @@ describe("guide, a speculator", () => {
     render(<Guide />);
     await chooseModel();
     fireEvent.click(screen.getByText(/· Use$/));
-    await screen.findByText(/^At least this context/);
+    await screen.findByText(/^Used for/);
     expect(screen.queryByText(/^Speculative decoding/)).toBeNull();
     fireEvent.click(screen.getByText(/· Priorities$/));
     fireEvent.change(screen.getByPlaceholderText("e.g. coder"), { target: { value: "coder" } });

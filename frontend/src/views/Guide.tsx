@@ -16,11 +16,11 @@ import { Act } from "../components/Act";
 import { ModelCard } from "../components/ModelCard";
 import { PointGrid } from "../components/PointGrid";
 import { formatMetric, type Metric } from "../components/QualityChart";
-import { k, KV_DTYPES, kvLabel, PRIORITY_LABELS } from "../names";
+import { k, KV_DTYPES, kvLabel } from "../names";
 import { Modes } from "./Modes";
 import { type QuantMode, QuantRule, type Rule } from "./QuantRule";
+import { DEFAULT_PRIORITIES, PriorityList, type PriorityItem } from "../components/PriorityList";
 
-const PRIORITIES = ["quality", "performance", "kv_precision", "context"] as const;
 /** How far under an intent's minimum slot a slot may offer and still count (`fit.NOMINAL_SLACK`). */
 const NOMINAL_SLACK = 0.1;
 const CONTEXTS = [8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576];
@@ -67,6 +67,10 @@ interface Draft {
   editing: string | null;
   /** A catalogue speculator, and a draft length other than its own; null for none. */
   speculator?: Speculator | null;
+  /** What to reach for, in order (`docs/design/priorities.md`). */
+  priorities?: PriorityItem[];
+  /** The least context a fit is kept with, set in Advanced: null for its use's. */
+  floorContext?: number | null;
 }
 
 interface Speculator { method?: string; model?: string; tokens?: number }
@@ -117,6 +121,9 @@ export function draftOf(intent: {
     minSlotGib: (req as { min_slot_gib?: number }).min_slot_gib ?? 0,
     steadySlowdown: (req as { steady_slowdown?: number }).steady_slowdown ?? 0.02,
     speculator: req.speculator ?? null,
+    // Its list -- its own, or as its bounds say it: the manager says either.
+    priorities: req.priorities ?? DEFAULT_PRIORITIES,
+    floorContext: req.floor_context ?? null,
     // On the last pane, where saving is: an edit seldom starts from the model.
     pane: "explore",
   };
@@ -331,29 +338,6 @@ export function Guide({ edit = false }: { edit?: boolean }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [quantMode, revision, sizes, top?.quant_id, top?.revision]);
 
-  // A sliding-window model, met with the sequences as they started: one, not four. Each
-  // request at once holds its window there, whatever its length; four at a reserve of one
-  // left four requests about 9K each (the user, 2026-12-13). Not an edit's, nor a count
-  // someone chose.
-  // And given back when the model changes to one without: concurrency is still worth having
-  // where it is cheap (the user, 2026-12-15) -- unless the one set here was changed since.
-  const windowed = !!facts?.request_window_gib;
-  const oneForWindows = useRef(false);
-  useEffect(() => {
-    if (draft.editing) return;
-    if (windowed && bounds.at_least.sequences === FRESH.bounds.at_least.sequences
-        && bounds.at_least.kv_reserve === 1) {
-      oneForWindows.current = true;
-      set((b) => { b.at_least.sequences = 1; return b; });
-    } else if (!windowed && oneForWindows.current) {
-      oneForWindows.current = false;
-      if (bounds.at_least.sequences === 1) {
-        set((b) => { b.at_least.sequences = FRESH.bounds.at_least.sequences; return b; });
-      }
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [windowed]);
-
   // Every model's own checkpoint, a couple at a time: its parameters (a quant's are packed),
   // its vision tower, its experts -- what the list says of each before one is chosen.
   useEffect(() => {
@@ -443,6 +427,8 @@ export function Guide({ edit = false }: { edit?: boolean }) {
       min_slot_gib: draft.minSlotGib ?? 0,
       steady_slowdown: draft.steadySlowdown ?? 0.02,
       speculator,
+      priorities: draft.priorities ?? DEFAULT_PRIORITIES,
+      floor_context: draft.floorContext ?? null,
     };
   };
   // What the survey measured: the quant choice, and the modes -- whose adapters take VRAM.
@@ -668,18 +654,17 @@ export function Guide({ edit = false }: { edit?: boolean }) {
     { id: "model", title: "Model" },
     { id: "use", title: "Use" },
     ...(modes.length || hub?.loras.length ? [{ id: "modes", title: "Modes" }] : []),
-    { id: "quality", title: "Quality" },
-    { id: "concurrency", title: "Concurrency" },
-    { id: "performance", title: "Performance" },
+    { id: "quality", title: "Quant" },
+    { id: "priorities", title: "Priorities" },
     { id: "advanced", title: "Advanced" },
-    { id: "explore", title: "Priorities" },
+    { id: "explore", title: "Explore" },
   ];
   const at = Math.max(PANES.findIndex((p) => p.id === draft.pane), 0);
   const go = (id: string) => update({ pane: id });
   // Where each bound a compromise would change is set.
   const paneOf: Record<string, string> = {
-    context: "use", kv_reserve: "concurrency", slowdown: "performance", exclude: "advanced",
-    offload: "performance",
+    context: "priorities", kv_reserve: "priorities", slowdown: "priorities", exclude: "advanced",
+    offload: "advanced",
   };
   const pane = (id: string, body: React.ReactNode) => (
     <section key={id} className="card pane" hidden={PANES[at].id !== id} aria-label={id}>
@@ -813,15 +798,6 @@ export function Guide({ edit = false }: { edit?: boolean }) {
             </select>
             <span className="hint">weighs quality by the kind of text it will see</span>
           </label>
-          <label>At least this context
-            <select value={bounds.at_least.context}
-                    onChange={(e) => set((b) => { b.at_least.context = Number(e.target.value); return b; })}>
-              {contextChoices.map((c) => <option key={c} value={c}>{k(c)}</option>)}
-              {!contextChoices.includes(bounds.at_least.context) &&
-                <option value={bounds.at_least.context}>{k(bounds.at_least.context)}</option>}
-            </select>
-            <span className="hint">the longest session, prompt and answer together</span>
-          </label>
         </div>
         {(offered.tools || offered.reasoning || offered.vision) && (
           <div className="row">
@@ -868,6 +844,20 @@ export function Guide({ edit = false }: { edit?: boolean }) {
                onChange={(m) => update({ modes: m })} batch={bounds.at_least.loras ?? 1} moe={moe}
                model={model} onHubChange={() => api.hubLoras(model).then(setHub).catch(() => {})}
                family={quantMode === "exact" ? ladders.find((l) => l.name === quant)?.family ?? "" : rule.family} />
+        <div className="row">
+          {loraIds.length > 1 && (
+            <label>LoRAs in one batch
+              <NumberField value={bounds.at_least.loras ?? 1} min={1}
+                           max={Math.min(bounds.at_least.sequences, loraIds.length)}
+                           onChange={(v) => set((b) => { b.at_least.loras = v; return b; })} />
+              <span className="hint">
+                requests for different adapters ({draft.modes.filter(loraOf).map(modeName).join(", ")}) share
+                a batch up to this many;
+                past it they wait their turn. Each costs its own LoRA buffers.
+              </span>
+            </label>
+          )}
+        </div>
       </>)}
 
       {pane("quality", <>
@@ -921,63 +911,40 @@ export function Guide({ edit = false }: { edit?: boolean }) {
         )}
       </>)}
 
-      {pane("concurrency", <>
-        <h2>Concurrency</h2>
+      {pane("priorities", <>
+        <h2>Priorities</h2>
         <p className="quiet">
-          How many requests it serves at once. Past each of these, requests wait their turn: the
-          first token comes later, though nothing fails.
+          What to reach for, top to bottom. Each is met as far as its target before the next is
+          considered, and the one at the bottom takes whatever the slot has left -- so the same
+          model fits a small card as well as a large one, getting more of the list on the larger.
+          Nothing here is a hard limit; the quant above is the one choice that is.
         </p>
-        <div className="row">
-          <label>Most requests at once
-            <NumberField value={bounds.at_least.sequences} min={1}
-                         onChange={(v) => set((b) => { b.at_least.sequences = v; return b; })} />
-            <span className="hint">
-              {facts?.request_window_gib
-                ? `not free on this model: its sliding-window layers hold a window for each request at once, `
-                  + `about ${facts.request_window_gib.fp8} GiB in 8-bit KV (${facts.request_window_gib.auto} in 16-bit) `
-                  + `whatever its length -- besides the tokens the reserve below holds. A fit provides that, or says it cannot`
-                : `several at once cost little on their own -- they share the model -- and an agent harness
-              often runs a few in parallel`}
-            </span>
-          </label>
-          <label>Of those, at full context together
-            <NumberField value={bounds.at_least.kv_reserve} min={1} max={bounds.at_least.sequences} step={0.5}
-                         disabled={bounds.at_least.sequences === 1}
-                         onChange={(v) => set((b) => { b.at_least.kv_reserve = v; return b; })} />
-            <span className="hint">
-              {bounds.at_least.sequences === 1
-                ? "one sequence: one session at full length"
-                : `room in the KV cache for this many full-length sessions; the rest share what is left (1 to ${bounds.at_least.sequences}). Each one more costs a whole context of KV.`}
-            </span>
-          </label>
-          {loraIds.length > 1 && (
-            <label>LoRAs in one batch
-              <NumberField value={bounds.at_least.loras ?? 1} min={1}
-                           max={Math.min(bounds.at_least.sequences, loraIds.length)}
-                           onChange={(v) => set((b) => { b.at_least.loras = v; return b; })} />
-              <span className="hint">
-                requests for different adapters ({draft.modes.filter(loraOf).map(modeName).join(", ")}) share
-                a batch up to this many;
-                past it they wait their turn. Each costs its own LoRA buffers.
-              </span>
-            </label>
-          )}
-        </div>
+        <PriorityList items={draft.priorities ?? DEFAULT_PRIORITIES}
+                      onChange={(items) => update({ priorities: items })}
+                      contexts={contextChoices}
+                      measures={evals?.available ? ["bpw", "kld", "retention", "confident_errors"] : ["bpw"]} />
+        <p className="quiet">
+          Performance is decode at one request, against the model with every weight in VRAM. A fit
+          says, for each slot, which of these it met and which fell short.
+        </p>
       </>)}
 
-      {pane("performance", <>
-        <h2>Performance</h2>
-        {!moe ? (
-          <p className="quiet">
-            Nothing to set for {model || "this model"}: a dense model's weights all stay in VRAM, so it
-            decodes as fast as the card does.
-          </p>
-        ) : <>
-          <p className="quiet">
-            A mixture of experts reads only a few experts a token, so those it uses least can live in
-            host RAM -- and decoding slows when it needs one that is not in VRAM.
-          </p>
-          <div className="row">
+      {pane("advanced", <>
+        <h2>Advanced</h2>
+        <p className="quiet">Choices with good defaults, for when they matter.</p>
+        <div className="row">
+          <label>Never keep a fit with less context than
+            <select aria-label="context floor" value={draft.floorContext ?? 0}
+                    onChange={(e) => update({ floorContext: Number(e.target.value) || null })}>
+              <option value={0}>the default for {rule.use === "agentic" ? "agent work, 24K" : "conversation, 8K"}</option>
+              {CONTEXTS.filter((c) => c <= maxContext).map((c) => <option key={c} value={c}>{k(c)}</option>)}
+            </select>
+            <span className="hint">
+              The one context limit: a slot that cannot hold even this is not fitted at all. Agent work needs
+              more to be usable -- a harness spends several thousand tokens before a session starts.
+            </span>
+          </label>
+          {moe && (
             <label>Host RAM for offloaded weights (GiB)
               <NumberField value={offloadGib} min={0} max={hostCap ?? undefined}
                            onChange={(v) => update({ offloadGib: v })} />
@@ -988,19 +955,8 @@ export function Guide({ edit = false }: { edit?: boolean }) {
                   ${box.memory.available_gib} free now -- shared with everything else on it.`}
               </span>
             </label>
-            <label>At most {Math.round(bounds.at_most.slowdown * 100)}% slower than resident
-              <input type="range" min={1} max={90} value={Math.round(bounds.at_most.slowdown * 100)}
-                     onChange={(e) => set((b) => { b.at_most.slowdown = Number(e.target.value) / 100; return b; })} />
-              <span className="hint">than if every expert were in VRAM: the price of fitting a larger model</span>
-            </label>
-          </div>
-        </>}
-      </>)}
+          )}
 
-      {pane("advanced", <>
-        <h2>Advanced</h2>
-        <p className="quiet">Choices with good defaults, for when they matter.</p>
-        <div className="row">
           <label>Run degraded if a slot shrinks by up to (%)
             <input type="number" min={0} max={50} value={Math.round((draft.degraded ?? 0) * 100)}
                    onChange={(e) => {
@@ -1071,13 +1027,9 @@ export function Guide({ edit = false }: { edit?: boolean }) {
       </>)}
 
       {pane("explore", <>
-        <h2>Priorities</h2>
+        <h2>Explore</h2>
         {/* The intent's own, and kept with it: settled here with or without a survey, which
             only shows what each order would choose. */}
-        <h3 className="section">What matters most</h3>
-        <Priorities prefer={bounds.prefer}
-                    offered={PRIORITIES.filter((p) => p !== "quality" || quantMode !== "exact")}
-                    onChange={(prefer) => set((b) => { b.prefer = prefer; return b; })} />
         {!draft.editing && (
           <p className="quiet">
             Sure it will work in a slot?{" "}
@@ -1380,36 +1332,6 @@ function NumberField({ value, onChange, min, max, step = 1, disabled }: {
              if (valid(e.target.value)) onChange(Number(e.target.value));
            }}
            onBlur={() => setText(String(value))} />
-  );
-}
-
-/** What to maximize above the bounds, in order: each on or off, and moved up or down. */
-function Priorities({ prefer, offered, onChange }: {
-  prefer: string[];
-  offered: readonly string[];
-  onChange: (p: string[]) => void;
-}) {
-  const off = offered.filter((p) => !prefer.includes(p));
-  const move = (i: number, by: number) => {
-    const next = [...prefer];
-    [next[i], next[i + by]] = [next[i + by], next[i]];
-    onChange(next);
-  };
-  return (
-    <div className="row priorities">
-      <span className="quiet">Then prefer, in order:</span>
-      {prefer.map((p, i) => (
-        <span key={p} className="pill">
-          {i + 1}. {PRIORITY_LABELS[p] ?? p}
-          <button disabled={i === 0} onClick={() => move(i, -1)} title="higher">↑</button>
-          <button disabled={i === prefer.length - 1} onClick={() => move(i, 1)} title="lower">↓</button>
-          <button onClick={() => onChange(prefer.filter((x) => x !== p))} title="drop">×</button>
-        </span>
-      ))}
-      {off.map((p) => (
-        <button key={p} className="add" onClick={() => onChange([...prefer, p])}>+ {PRIORITY_LABELS[p] ?? p}</button>
-      ))}
-    </div>
   );
 }
 
