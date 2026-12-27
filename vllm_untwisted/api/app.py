@@ -2339,6 +2339,10 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                         "need_tokens": f.doc.get("need_tokens"),
                         "measured": f.doc.get("measured"),
                         "kept": f.doc.get("kept"),
+                        # Each of the intent's priorities against what it kept: met, short,
+                        # or nothing to meet (`fit.items_met`).
+                        "items": fit.items_met(intent.requirements.ordered(), f.doc.get("kept"))
+                        if intent.requirements is not None and f.doc.get("kept") else [],
                         # What a change of modes is judged against (`fit.lora_outgrown`).
                         "lora_rank": f.doc.get("lora_rank"),
                         "max_loras": f.doc.get("max_loras"),

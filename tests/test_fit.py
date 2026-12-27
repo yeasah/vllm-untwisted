@@ -3878,3 +3878,35 @@ async def test_quality_in_a_list_is_soft_and_a_rule_only_names_the_lines(choosin
         Priority("quality", None, "bpw"), Priority("context"))))
     await run_fit(c, app, slot="card0")
     assert store.get("Coder @ card0").config.option("revision") == "6.0bpw"
+
+
+async def test_a_fit_by_a_list_is_judged_by_the_list(choosing):
+    """Not by the bounds or a rule's limits it no longer uses: what it kept, each item met
+    or short; a changed list stales only an item the fit no longer meets; the floor stales
+    as a bound (docs/design/priorities.md, "Judging a fit")."""
+    from vllm_untwisted.priorities import Priority
+    c, store, app = choosing
+    by_bits(store, context=160_000, prefer=("quality", "kv_precision"), min_bits=6.0)
+    req = store.get_intent("Coder").requirements
+    items = (Priority("quality", 4.0, "bpw"), Priority("kv_precision", "auto"), Priority("context"))
+    store.update_intent("Coder", requirements=dataclasses.replace(req, priorities=items))
+    await run_fit(c, app, slot="card0")
+    [f] = (await c.get("/api/intents/Coder/fits")).json()
+    assert f["stale"] == []                        # 4.0bpw, though the rule says 6 or more
+    report = {m["n"]: m for m in f["items"]}
+    assert report[1]["met"] is True and report[1]["achieved"] == 4.0
+    assert report[2]["met"] is True and report[3]["met"] is None     # best: nothing to meet
+    # Changed so an item is not met: stale; changed with every item met: a refit might do better.
+    now = store.get_intent("Coder").requirements
+    store.update_intent("Coder", requirements=dataclasses.replace(now, priorities=(
+        Priority("quality", 6.0, "bpw"), Priority("context"))))
+    [f] = (await c.get("/api/intents/Coder/fits")).json()
+    assert len(f["stale"]) == 1 and "item 1 (quality 6.0 bpw) is not met" in f["stale"][0]
+    store.update_intent("Coder", requirements=dataclasses.replace(now, priorities=(
+        Priority("quality", 3.0, "bpw"), Priority("context"))))
+    [f] = (await c.get("/api/intents/Coder/fits")).json()
+    assert f["stale"] == [] and any("priorities changed" in b for b in f["improvable"])
+    # The floor, a bound: raised past what it keeps, stale.
+    store.update_intent("Coder", requirements=dataclasses.replace(now, floor_context=10**7))
+    [f] = (await c.get("/api/intents/Coder/fits")).json()
+    assert any("the least kept is" in w for w in f["stale"])

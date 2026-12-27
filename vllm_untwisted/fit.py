@@ -178,6 +178,8 @@ class Attempt:
     need: int | None = None
     #: The attention backend its language model got, as its log said (`logscan`).
     backend: str | None = None
+    #: The KV reserve it was started to hold, a context's worth each (`need.kv_reserve`).
+    reserve: float | None = None
     #: Started with a speculator: its decode is not one token a step, so it is not timed as
     #: the expert cache's (`measure_decode`) -- its slowdown is predicted from its placement
     #: -- and teaches nothing of the model's resident time.
@@ -776,6 +778,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
     async def start_trial(attempt: Attempt, name: str, config: EngineConfig,
                           need: Requirements) -> str | None:
         result.attempts.append(attempt)
+        attempt.reserve = need.kv_reserve
         if fetch is not None and config.option("model"):
             where = f"{config.option('model')}@{config.option('revision') or 'main'}"
             problem = unfetchable.get(where)
@@ -2479,6 +2482,7 @@ def _provides(store: Store, config_id: str | None, winning: Attempt | None,
             "offload_gib": c.option("cpu_offload_gb") or 0,
             "offload_params": list(c.option("cpu_offload_params") or []),
             "tokens": winning.tokens, "slowdown": winning.slowdown,
+            **({"kv_reserve": winning.reserve} if winning.reserve is not None else {}),
             **({"lenient": winning.lenient} if winning.lenient else {})}
 
 
@@ -2538,6 +2542,92 @@ class Assessment:
     #: Started with `max_model_len: auto`, not the context it was fitted at: its slot
     #: shrank, and without an expert cache to give up slots, its KV has less room.
     auto_context: bool = False
+
+
+def _assess_list(then: Requirements, req: Requirements, kept: dict, stale_: list,
+                 better: list) -> None:
+    """A fit by a list of priorities, judged against it (`docs/design/priorities.md`): the
+    floor a bound -- a context kept below it stale; the list unchanged, an item not met only
+    what the slot could do; the list changed, an item the fit no longer meets stale, a refit
+    may do better -- and every item met, a refit that might use the room."""
+    from vllm_untwisted import priorities as P
+    floor = P.floor_context((req.select or {}).get("use"), req.floor_context)
+    if kept.get("context") is not None and kept["context"] < floor:
+        stale_.append(f"it keeps {kept['context']:,} context; the least kept is {floor:,} now")
+    if then.ordered() == req.ordered():
+        return
+    short = [m for m in items_met(req.ordered(), kept) if m["met"] is False]
+    for m in short:
+        stale_.append(f"with the priorities changed, item {m['n']} ({m['said']}) is not met: "
+                      f"{m['achieved_said']}")
+    if not short:
+        better.append("the priorities changed; every item is still met, and a refit might "
+                      "use the room")
+
+
+def _assess_kept_rest(fit, then: Requirements, req: Requirements, kept: dict, stale_: list,
+                      better: list) -> None:
+    """What a fit by a list is judged by besides it, as any fit is: KV exclusions, and what
+    it offloads against what the intent allows."""
+    dtype = kept.get("kv_cache_dtype", "auto")
+    if not req.allows("kv_cache_dtype", dtype):
+        stale_.append(f"{dtype} KV is excluded now")
+    allowed = {name for f in req.offload for name in OFFLOAD_FAMILY.get(f, (f,))}
+    where = fit.doc.get("slot") or {}
+    ranks = 1 if where.get("any_of") else max(len(where.get("gpus") or ()), 1)
+    if kept.get("offload_gib") and (kept["offload_gib"] * ranks > req.offload_gib + 1e-9
+                                    or not set(kept["offload_params"]) <= allowed):
+        stale_.append(f"it offloads {kept['offload_gib'] * ranks:g} GiB of "
+                      f"{', '.join(kept['offload_params'])}; the intent allows "
+                      f"{req.offload_gib:g} GiB of {', '.join(req.offload) or 'nothing'}")
+
+
+def items_met(items, kept: dict | None, quality_default: float | None = None) -> list[dict]:
+    """Each item of a list against what a fit kept: what it achieved, and whether that
+    meets the item -- None for a best-possible item, which has no target -- and whether
+    the figure was estimated rather than measured (a slowdown is the decode model's)."""
+    from vllm_untwisted import priorities as P
+    from vllm_untwisted import selection
+    kept = kept or {}
+    q = kept.get("quant") or {}
+    scores = q.get("scores") or {}
+    bits = selection.bits_of(q.get("revision") or "") or scores.get("bits")
+    out = []
+    for n, item in enumerate(items, 1):
+        a, t = item.attribute, item.target
+        estimated = False
+        if a == "context":
+            got, said = kept.get("context"), f"{kept.get('context') or 0:,} tokens"
+            met = None if t is None or got is None else got >= t
+        elif a == "performance":
+            slow = kept.get("slowdown")
+            got = None if slow is None else round(1.0 - slow, 3)
+            if got is None:
+                got = round(1.0 - (F.kv_slowdown(kept.get("kv_cache_dtype", "auto")) or 0), 3)
+            estimated = slow is not None
+            said = f"{got:.0%} of base" + (", estimated" if estimated else "")
+            met = None if t is None else got >= t - 1e-9
+        elif a == "kv_precision":
+            got = kept.get("kv_cache_dtype", "auto")
+            said = f"{got} KV"
+            met = None if t is None else P.KV_LADDER.index(got) <= P.KV_LADDER.index(t)
+        elif a == "concurrency":
+            s_, r_ = kept.get("sequences") or 1, kept.get("kv_reserve") or 1.0
+            got, said = (s_, r_), f"{s_} at once, {r_:g}x the KV"
+            met = None if t is None else (s_ >= t["sequences"]
+                                          and r_ >= t.get("kv_reserve", 1.0) - 1e-9)
+        else:   # quality
+            measure = item.measure or "bpw"
+            got = bits if measure == "bpw" else scores.get(measure)
+            target = quality_default if t == P.DEFAULT_QUALITY else t
+            said = "not known" if got is None else f"{got:g} {measure}"
+            if t is None or got is None or target is None or isinstance(target, dict):
+                met = None      # nothing asked, or not known: neither met nor short
+            else:
+                met = got <= target if measure in P.LOWER_IS_BETTER else got >= target
+        out.append({"n": n, "item": item.to_doc(), "said": P._said(item), "achieved": got,
+                    "achieved_said": said, "met": met, "estimated": estimated})
+    return out
 
 
 def _assess_rule(then: Requirements, req: Requirements, kept: dict | None,
@@ -2679,7 +2769,17 @@ def assess(fit, intent: Intent, slot: Slot | None, *, lora_rank=UNKNOWN,
             stale_.append("the intent's requirements have changed")
         return Assessment(stale_, better, degraded, auto_context)
 
-    if req.select is not None and then.select is not None:
+    listed = bool(req.priorities or then.priorities)
+    if listed:
+        # A rule under a list names the lines, its limits the list's to reach for: what
+        # stales is the lines, the family, or the quant asked for exactly.
+        def lines(r: Requirements):
+            sel = {k: v for k, v in (r.select or {}).items()
+                   if k not in ("limits", "min_bits", "rank_by", "use")}
+            return (r.quant if not r.select else None, r.revision if not r.select else None, sel)
+        if lines(then) != lines(req):
+            stale_.append("the intent's quant has changed")
+    elif req.select is not None and then.select is not None:
         _assess_rule(then, req, kept.get("quant"), stale_, better)
     elif (then.quant, then.revision, then.select) != (req.quant, req.revision, req.select):
         stale_.append("the intent's quant has changed")
@@ -2688,6 +2788,11 @@ def assess(fit, intent: Intent, slot: Slot | None, *, lora_rank=UNKNOWN,
         stale_.append("the intent's features have changed")
     if then.speculator != req.speculator:
         stale_.append("the intent's speculator has changed")
+    if listed:
+        _assess_list(then, req, kept, stale_, better)
+        _assess_kept_rest(fit, then, req, kept, stale_, better)
+        return Assessment(stale_, better if not stale_ else [], degraded if not stale_ else [],
+                          auto_context and not stale_)
 
     def floor(name: str, now, was, provided, unit: str = "") -> None:
         if provided is not None and now > provided:
