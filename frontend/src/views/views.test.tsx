@@ -1040,3 +1040,28 @@ describe("updates, each reviewed and approved on its own", () => {
     expect((screen.getByText("Approve bbbbbbbbbb").closest("button") as HTMLButtonElement).disabled).toBe(true);
   });
 });
+
+describe("a fit's priorities", () => {
+  it("says each met or short, in the list's order, and how many fell short", async () => {
+    const { Fits } = await import("./Intents");
+    serve("/api/intents/int_1/fits", [{
+      slot: "card0", slot_id: "slot_a", tier: 2, config: "Coder @ card0", config_id: "cfg_1",
+      fitted_at: "now", stale: [], improvable: [], degraded: [], need_tokens: null, measured: null,
+      attempts: [], points: [], compromises: [],
+      items: [
+        { n: 1, item: { attribute: "context", target: 32768 }, said: "context 32768",
+          achieved: 131072, achieved_said: "131,072 tokens", met: true, estimated: false },
+        { n: 2, item: { attribute: "quality", target: 5, measure: "bpw" }, said: "quality 5 bpw",
+          achieved: 4, achieved_said: "4 bpw", met: false, estimated: false },
+        { n: 3, item: { attribute: "performance", target: 0.7 }, said: "performance 0.7",
+          achieved: 0.82, achieved_said: "82% of base, estimated", met: true, estimated: true },
+        { n: 4, item: { attribute: "context", best: true }, said: "best context",
+          achieved: 131072, achieved_said: "131,072 tokens", met: null, estimated: false }],
+    }]);
+    render(<Fits intent="int_1" />);
+    const short = (await screen.findByText("4 bpw")).closest("li")!;
+    expect(short.className).toBe("short");
+    expect(screen.getByText("82% of base, estimated").closest("li")!.className).toBe("met");
+    expect(screen.getAllByText("131,072 tokens")[1].closest("li")!.className).toBe("even");
+  });
+});

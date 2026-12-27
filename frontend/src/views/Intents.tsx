@@ -1,7 +1,7 @@
 // What clients can ask for, what each needs, and what fitting found -- fits fetched when an
 // intent is opened, and again whenever a fit of it finishes.
 import { useCallback, useEffect, useState } from "react";
-import { api, type CatalogueEntry, type Fit, type Intent, type Loras, type FitNeed, type QueuedFit } from "../api/client";
+import { api, type CatalogueEntry, type Fit, type ItemMet, type Intent, type Loras, type FitNeed, type QueuedFit } from "../api/client";
 import { useEvents } from "../api/events";
 import { Act } from "../components/Act";
 import { RunsAs } from "../components/RunsAs";
@@ -268,6 +268,7 @@ export function FitSummary({ intent }: { intent: string }) {
                       ...f.improvable.map((s) => `a refit might do better: ${s}`)].join("\n") || undefined}>
           {f.slot}: {f.config ? (f.stale.length ? "stale" : f.degraded?.length ? "degraded" : "fitted") : "nothing fits"}
           {f.improvable.length > 0 ? " ·  could improve" : ""}
+          {f.config && shortOf(f) ? ` · short of ${shortOf(f)}` : ""}
         </span>
       ))}
       <a className="quietlink" href={`#/fit/${encodeURIComponent(intent)}`}>details on its fit page →</a>
@@ -398,6 +399,30 @@ function AddFromConfig() {
   );
 }
 
+/** How many of its priorities a fit falls short of, as said: "1 of 5", or "" for none. */
+function shortOf(f: Fit): string {
+  const items = f.items ?? [];
+  const short = items.filter((m) => m.met === false).length;
+  return short ? `${short} of ${items.filter((m) => m.met !== null).length}` : "";
+}
+
+/** Each priority against what the fit kept, in the list's order: met, short and by how
+ * much, or -- for the best possible, or a figure not known -- only what it came to. */
+export function ItemsMet({ items }: { items: ItemMet[] }) {
+  return (
+    <ol className="itemsmet">
+      {items.map((m) => (
+        <li key={m.n} className={m.met === false ? "short" : m.met ? "met" : "even"}
+            title={m.estimated ? "estimated by the decode model, not timed" : undefined}>
+          <span className="mark" aria-hidden>{m.met === false ? "✗" : m.met ? "✓" : "·"}</span>
+          {m.said}: <b>{m.achieved_said}</b>
+          {m.met === false && <span className="quiet"> -- short</span>}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
 export function Fits({ intent }: { intent: string }) {
   const [fits, setFits] = useState<Fit[] | null>(null);
   const load = useCallback(() => {
@@ -425,6 +450,7 @@ export function Fits({ intent }: { intent: string }) {
           {(f.degraded ?? []).map((s) => <p key={s} className="warn">degraded, still run: {s}</p>)}
           {f.improvable.map((s) => <p key={s} className="note">a refit might do better: {s}</p>)}
           {f.unrenderable && <p className="note">out of its reach: {f.unrenderable}</p>}
+          {f.config && (f.items ?? []).length > 0 && <ItemsMet items={f.items!} />}
           {f.compromises.map((c) => <p key={c.detail} className="note">would fit with {c.detail}</p>)}
           {f.points.length > 0 && <PointGrid points={f.points} />}
           {f.config && f.slot_id && <Preview intent={intent} slot={f.slot_id} />}

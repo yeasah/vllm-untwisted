@@ -347,3 +347,10 @@ pre.diff .difffold { color: var(--muted); font-style: italic; }
 .prioritylist li:last-child .handle { cursor: default; }
 .prioritylist .moves { margin-left: auto; }
 .prioritylist input[type="number"] { width: 5em; }
+/* A fit's priorities, each met or short. */
+.itemsmet { list-style: none; padding: 0; margin: 6px 0; }
+.itemsmet li { padding: 1px 0; }
+.itemsmet .mark { display: inline-block; width: 1.2em; }
+.itemsmet li.met .mark { color: var(--ok, #2a7); }
+.itemsmet li.short .mark, .itemsmet li.short b { color: var(--warn); }
+.itemsmet li.even .mark { color: var(--quiet, #888); }

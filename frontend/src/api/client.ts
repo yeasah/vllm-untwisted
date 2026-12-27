@@ -51,6 +51,20 @@ export interface Fit {
   /** What it was measured with, which a change of modes is judged against. */
   lora_rank?: number | null;
   max_loras?: number | null;
+  /** Each of the intent's priorities against what it kept (`fit.items_met`). */
+  items?: ItemMet[];
+}
+
+/** A priority against what a fit kept: met, short, or nothing to meet (null) -- a best
+ * possible item, or a figure not known. */
+export interface ItemMet {
+  n: number;
+  item: { attribute: string; target?: unknown; best?: boolean; measure?: string };
+  said: string;
+  achieved: unknown;
+  achieved_said: string;
+  met: boolean | null;
+  estimated: boolean;
 }
 
 export class ApiError extends Error {
