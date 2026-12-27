@@ -2485,7 +2485,12 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         saying why none."""
         req = intent.requirements
         base = app.state.store.get_entry(intent.model_id)
-        found, left, why = await _resolve(base, req.quant, req.select)
+        select = req.select
+        if req.priorities and select:
+            # With a list of its own, a rule names the lines; how good is the list's to reach
+            # for, soft (`docs/design/priorities.md`): every quant they allow, no limit.
+            select = {**select, "limits": [], **({"min_bits": 0} if "min_bits" in select else {})}
+        found, left, why = await _resolve(base, req.quant, select)
         if not found:
             raise HTTPException(422, why + (": " + "; ".join(f"{label}: {w}"
                                                               for label, w in left)
@@ -3117,7 +3122,12 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                                    dense_gib=(dense - dense0) / 2**30,
                                    expert_ratio=experts / experts0 if experts0 else 1.0,
                                    # The one measured first is fetched to be measured.
-                                   cached=c is first[0] or cached(c)),
+                                   cached=c is first[0] or cached(c),
+                                   # For a list's quality items, each in its own measure.
+                                   bits=selection.bits_of(c.revision) or c.scores.get("bits"),
+                                   scores={k: c.scores.get(k) for k in
+                                           ("kld", "retention", "confident_errors")
+                                           if c.scores.get(k) is not None} or None),
                     cands, _choice_out(c), experts_bytes=experts or None))
             out.append((slot, options, None))
         return out

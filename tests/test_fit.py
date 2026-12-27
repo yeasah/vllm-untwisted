@@ -3857,3 +3857,24 @@ async def test_concurrency_in_a_list_is_reached_for_as_far_as_the_slot_holds(box
     [f] = (await c.get("/api/intents/Coder/fits")).json()
     held = [a for a in f["attempts"] if a["outcome"] == "fits"][-1]
     assert held["tokens"] >= 2 * kept.option("max_model_len")
+
+
+async def test_quality_in_a_list_is_soft_and_a_rule_only_names_the_lines(choosing):
+    """With a list of its own, a rule's minimum is no filter: every rate its lines allow is a
+    candidate, and quality is reached for as an item. 4.0bpw meets "at least 4" as well as
+    6.0bpw, and the most context decides -- where the rule's "6 or more" took 6.0bpw alone."""
+    from vllm_untwisted.priorities import Priority
+    c, store, app = choosing
+    by_bits(store, context=160_000, prefer=("quality", "kv_precision"), min_bits=6.0)
+    req = store.get_intent("Coder").requirements
+    store.update_intent("Coder", requirements=dataclasses.replace(req, priorities=(
+        Priority("quality", 4.0, "bpw"), Priority("kv_precision", "auto"), Priority("context"))))
+    events = await run_fit(c, app, slot="card0")
+    quants = {p["quant"] for e in events if e.type == "fit.points" for p in e.data["points"]}
+    assert {"EXL3@3.0bpw", "EXL3@4.0bpw", "EXL3@6.0bpw"} <= quants
+    assert store.get("Coder @ card0").config.option("revision") == "4.0bpw"
+    # Quality uncapped: the best there is, 6.0bpw.
+    store.update_intent("Coder", requirements=dataclasses.replace(req, priorities=(
+        Priority("quality", None, "bpw"), Priority("context"))))
+    await run_fit(c, app, slot="card0")
+    assert store.get("Coder @ card0").config.option("revision") == "6.0bpw"
