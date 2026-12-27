@@ -117,6 +117,18 @@ class Requirements:
     #: than the catalogue's. None for none. Chosen by hand, until fitting can be trusted to
     #: choose (the user, 2026-12-23).
     speculator: dict | None = None
+    #: What to reach for, in order (`priorities.py`, `docs/design/priorities.md`): empty for
+    #: what the bounds and order above say, as every intent stored before it is read.
+    priorities: tuple = ()
+    #: The least context a fit is kept with, set in Advanced: None for its use's.
+    floor_context: int | None = None
+
+    def ordered(self) -> tuple:
+        """The intent's priorities: its own list, else the one its bounds and order say."""
+        from vllm_untwisted import priorities as P
+        return self.priorities or P.migrate(
+            context=self.context, concurrency=self.concurrency, kv_reserve=self.kv_reserve,
+            max_slowdown=self.max_slowdown, prefer=self.prefer, select=self.select)
 
     def to_doc(self) -> dict:
         """As stored and as the API states it: bounds, exclusions, priorities."""
@@ -135,6 +147,10 @@ class Requirements:
             "min_slot_gib": self.min_slot_gib,
             "steady_slowdown": self.steady_slowdown,
             "speculator": self.speculator,
+            # Its own list only: one its bounds say is worked out as it is read, and follows
+            # them if they change (`ordered`).
+            "priorities": [p.to_doc() for p in self.priorities] or None,
+            "floor_context": self.floor_context,
         }
 
     @classmethod
@@ -166,7 +182,9 @@ class Requirements:
             min_slot_gib=float(doc.get("min_slot_gib") or 0.0),
             steady_slowdown=float(doc["steady_slowdown"]) if doc.get("steady_slowdown")
             is not None else STEADY_SLOWDOWN,
-            speculator=_speculator(doc.get("speculator")))
+            speculator=_speculator(doc.get("speculator")),
+            priorities=_priorities(doc.get("priorities")),
+            floor_context=int(doc["floor_context"]) if doc.get("floor_context") else None)
 
     def allows(self, what: str, value: str) -> bool:
         return value not in self.exclude.get(what, ())
@@ -181,6 +199,10 @@ class Requirements:
         doc.pop("degraded")  # how a fit is judged, not what it measures
         doc.pop("min_slot_gib")  # where it is fitted, not what a fit measures
         doc.pop("steady_slowdown")  # how a choice is held, not what is measured
+        # Not yet what a fit is judged by: until fitting reads the list, the bounds above say
+        # what it measures (`docs/design/priorities.md`, "Order of work").
+        doc.pop("priorities")
+        doc.pop("floor_context")
         return doc
 
 
@@ -260,6 +282,10 @@ def check(req: Requirements, store, model_id: str | None) -> Requirements:
         raise ValueError("an image size means nothing without vision")
     if "vision" in req.offload and not req.vision:
         raise ValueError("there is no vision tower to offload without vision")
+    from vllm_untwisted import priorities as P
+    P.check(req.ordered())
+    if req.floor_context is not None and req.floor_context < 1:
+        raise ValueError(f"a context floor is tokens, not {req.floor_context}")
     if req.speculator is not None:
         model = store.get_entry(model_id)
         if speculator_entry(req.speculator, (model.doc if model else {}).get("spec_models")) \
@@ -274,6 +300,12 @@ def check(req: Requirements, store, model_id: str | None) -> Requirements:
 
 #: The longest draft a speculator may be asked for.
 MAX_DRAFT_TOKENS = 32
+
+
+def _priorities(raw) -> tuple:
+    """A list as stored -- or none, for one migrated from the bounds when it is asked for."""
+    from vllm_untwisted import priorities as P
+    return P.from_doc(raw) if raw else ()
 
 
 def _speculator(doc) -> dict | None:

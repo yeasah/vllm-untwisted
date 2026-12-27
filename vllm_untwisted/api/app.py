@@ -4081,8 +4081,12 @@ def _candidate_out(c) -> dict:
 def _requirements_out(store, req) -> dict | None:
     if req is None:
         return None
+    from vllm_untwisted import priorities as P
     quant = store.get_entry(req.quant)
-    return {**req.to_doc(), "quant": quant.name if quant else req.quant, "quant_id": req.quant}
+    return {**req.to_doc(), "quant": quant.name if quant else req.quant, "quant_id": req.quant,
+            # Its list -- its own, or as its bounds say it -- and what in it is harmless and
+            # probably not meant.
+            "priorities": P.to_doc(req.ordered()), "priority_warnings": P.lint(req.ordered())}
 
 
 def _mode_out(mode, link) -> dict:

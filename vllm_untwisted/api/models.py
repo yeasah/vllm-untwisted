@@ -251,6 +251,11 @@ class RequirementsIn(BaseModel):
     steady_slowdown: float = 0.02
     #: A catalogue speculator, and a draft length other than its own; None for none.
     speculator: Speculator | None = None
+    #: What to reach for, in order (`priorities.py`); left out for what the bounds and order
+    #: above say.
+    priorities: list[dict] | None = None
+    #: The least context a fit is kept with; None for the intent's use's.
+    floor_context: int | None = None
 
 
 class OutputIn(BaseModel):

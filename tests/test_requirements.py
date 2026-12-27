@@ -163,6 +163,25 @@ async def test_requirements_over_the_api(store):
             "name": "m", "handle": "m", "model": "Org/Base",
             "requirements": {"quant": "EXL3", "revision": "nope"}})
         assert bad.status_code == 422 and "is not a revision" in bad.json()["detail"]
+        # Its priorities: as migrated from its bounds, and a list of its own kept as given,
+        # what in it changes nothing said (docs/design/priorities.md).
+        assert req["priorities"][0] == {"attribute": "context", "target": 65536}
+        assert req["priorities"][-1] == {"attribute": "kv_precision", "best": True}
+        own = await c.post("/api/intents", json={
+            "name": "p", "handle": "p", "model": "Org/Base",
+            "requirements": {"quant": "EXL3", "revision": "4.00bpw", "floor_context": 16384,
+                             "priorities": [{"attribute": "context", "target": 65536},
+                                            {"attribute": "context", "target": 32768},
+                                            {"attribute": "performance", "best": True}]}})
+        assert own.status_code == 201, own.text
+        got = own.json()["requirements"]
+        assert len(got["priorities"]) == 3 and got["floor_context"] == 16384
+        assert got["priority_warnings"] and "item 2" in got["priority_warnings"][0]
+        wrong = await c.post("/api/intents", json={
+            "name": "w", "handle": "w", "model": "Org/Base",
+            "requirements": {"quant": "EXL3", "revision": "4.00bpw",
+                             "priorities": [{"attribute": "context", "target": 65536}]}})
+        assert wrong.status_code == 422 and "best possible" in wrong.json()["detail"]
 
 
 async def test_revisions_are_the_hubs_branches_through_the_pattern(store, monkeypatch):
