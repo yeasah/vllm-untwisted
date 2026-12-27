@@ -38,6 +38,14 @@ describe("priority list", () => {
     expect(again.get()[0].attribute).toBe("quality");
   });
 
+  it("shows a best-possible item before the last as one, and gives it a target", () => {
+    const list = mount([{ attribute: "context", target: 32768 }, { attribute: "context", best: true },
+                        { attribute: "performance", best: true }]);
+    expect(screen.queryByDisplayValue("NaN")).toBeNull();
+    fireEvent.click(screen.getByText("give a target"));
+    expect(list.get()[1]).toEqual({ attribute: "context", target: 32768 });
+  });
+
   it("says what can change nothing, as the manager does", () => {
     expect(lint(DEFAULT_PRIORITIES)).toEqual([]);
     const said = lint([

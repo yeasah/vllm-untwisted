@@ -60,7 +60,12 @@ export function itemSaid(p: PriorityItem): string {
   if (p.attribute === "context") return `context ${Number(p.target) / 1024}K`;
   if (p.attribute === "performance") return `performance ${Math.round(Number(p.target) * 100)}%`;
   if (p.attribute === "kv_precision") return `KV ${KV_NAMES[String(p.target)] ?? p.target}`;
-  return `quality ${p.target} ${MEASURES[p.measure ?? "bpw"] ?? p.measure}`;
+  const measure = MEASURES[p.measure ?? "bpw"] ?? p.measure;
+  if (p.target === DEFAULT_QUALITY) return `quality default ${measure}`;
+  if (typeof p.target === "object" && p.target) {
+    return `quality no worse than ${(p.target as { no_worse_than?: string }).no_worse_than} (${measure})`;
+  }
+  return `quality ${p.target} ${measure}`;
 }
 
 /** Whether a target asks for more than one before it of the same attribute. */
@@ -228,7 +233,13 @@ export function PriorityList({ items, onChange, contexts, measures = ["bpw"] }: 
                         onChange={(e) => set(i, fresh(e.target.value as Attribute, contexts))}>
                   {ATTRIBUTES.map((a) => <option key={a} value={a}>{ATTRIBUTE_LABELS[a]}</option>)}
                 </select>{" "}
-                at least {editor(p, i)}
+                {/* Best possible before the last -- as a list migrated from an order of
+                    priorities has: no target to edit until one is given. */}
+                {p.best ? (
+                  <>best possible{" "}
+                    <button className="add" onClick={() => set(i, fresh(p.attribute, contexts))}>
+                      give a target</button></>
+                ) : <>at least {editor(p, i)}</>}
               </span>
             )}
             {i !== last && (
