@@ -228,6 +228,33 @@ export interface paths {
         patch: operations["rename_config_api_configs__ref__patch"];
         trace?: never;
     };
+    "/api/configs/{ref}/yaml": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Config Yaml
+         * @description A configuration as the file `vllm serve --config` takes -- its environment in
+         *     header comments -- to be edited and put back (`put_config_yaml`).
+         */
+        get: operations["config_yaml_api_configs__ref__yaml_get"];
+        /**
+         * Put Config Yaml
+         * @description Replace what a configuration holds with a file's: a hand-made one, changed in
+         *     place, the intents linked to it running the new from their next start. Not one a
+         *     fit keeps: what it measured would no longer be of what runs -- refit instead.
+         */
+        put: operations["put_config_yaml_api_configs__ref__yaml_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/configs/{ref}/runs": {
         parameters: {
             query?: never;
@@ -362,6 +389,27 @@ export interface paths {
          * @description Drop a retired handle or an alias.
          */
         delete: operations["forget_handle_api_handles__handle__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/catalogue/practical": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Catalogue Practical
+         * @description The smallest card each catalogue model is practical on, worked out from what the
+         *     box knows (`practical.py`) -- beside the catalogue's own `min_vram`, to judge it by.
+         */
+        get: operations["catalogue_practical_api_catalogue_practical_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -535,6 +583,155 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/regress": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Regress State
+         * @description The suite, and its runs, latest first.
+         */
+        get: operations["regress_state_api_regress_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/regress/suite": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Put Suite */
+        put: operations["put_suite_api_regress_suite_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/regress/runs/{rid}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Regress Run */
+        get: operations["regress_run_api_regress_runs__rid__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/regress/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start Regress
+         * @description Refit the suite: each slot's fit recorded as it stands, every intent's refit
+         *     queued, and -- once none of them is queued or fitting -- each new fit judged
+         *     against the one it replaced (`regress.compare`).
+         */
+        post: operations["start_regress_api_regress_runs_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/regress/runs/{rid}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel Regress
+         * @description Stop a run: its refits taken out of the queue, the one fitting cancelled if it is
+         *     the run's, and what was fitted by then judged.
+         */
+        post: operations["cancel_regress_api_regress_runs__rid__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/learned": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Learned
+         * @description What fits learned of a base model, and believe now: KV types its engines refused
+         *     and quants whose weights would not load (`fit.refusals`), and what each KV type's
+         *     backend cost past the profile (`fit.backend_costs`) -- each on the software and kind
+         *     of card it was learned on, where it is used again.
+         */
+        get: operations["learned_api_learned_get"];
+        put?: never;
+        post?: never;
+        /**
+         * Forget Learned
+         * @description Forget what fits learned of a base model -- one refusal (`key`, as listed), the
+         *     backend costs (`kind=backend`), or, with neither, all of it: an escape hatch for
+         *     something learned wrongly (gemma-4-31B's fp8 and nvfp4, refused where the disk had
+         *     filled, the user, 2026-12-14). The next fit finds out again.
+         */
+        delete: operations["forget_learned_api_learned_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/calibration": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Calibration
+         * @description How well fits predicted what their starts then measured (`calibration.py`): every
+         *     pair kept, most recent first, and by kind how far off they run -- of one base model
+         *     or slot if asked.
+         */
+        get: operations["calibration_api_calibration_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/surveys": {
         parameters: {
             query?: never;
@@ -598,6 +795,28 @@ export interface paths {
          *     written, and a later download of the same revision picks up from it.
          */
         post: operations["cancel_download_api_downloads_cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/downloads/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Pause Download
+         * @description Stop a download to carry on later: what it fetched stays, and downloading the
+         *     revision again (`POST /downloads`) resumes from it. As cancelling, but said as
+         *     paused, to be resumed.
+         */
+        post: operations["pause_download_api_downloads_pause_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -718,9 +937,31 @@ export interface paths {
         /**
          * Fit Cancel
          * @description Stop the fit in progress, and the trial it is running. What it already kept
-         *     for a slot stays.
+         *     for a slot stays. With `queued`, every fit waiting its turn goes too -- emptied
+         *     first, so none starts in its place.
          */
         post: operations["fit_cancel_api_fit_cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/intents/{ref}/fits/{slot}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Preview Fit
+         * @description What the intent's fit for a slot would start with -- its configuration file and
+         *     command, sized for the slot as if it were free -- without starting anything.
+         */
+        get: operations["preview_fit_api_intents__ref__fits__slot__preview_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -780,7 +1021,8 @@ export interface paths {
         };
         /**
          * Model Readme
-         * @description A repo's model card, as markdown -- the hub caches it, so a second read is local.
+         * @description A repo's model card, as markdown, and what its front matter says that the hub
+         *     shows as tags -- the hub caches it, so a second read is local.
          */
         get: operations["model_readme_api_readme_get"];
         put?: never;
@@ -806,6 +1048,95 @@ export interface paths {
          *     estimated from the model's config (`adapters.buffer_elements`).
          */
         get: operations["model_loras_api_loras_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/hub-loras": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Hub Loras
+         * @description The LoRAs the hub index lists for a base model (`hub_index.py`): each repo's
+         *     popularity, category, dates and best adapter, the mode it would be offered as, the
+         *     mode it already is if it has been chosen, and why it cannot be served here if it
+         *     cannot. Unavailable, with why, when there is no index to be had.
+         */
+        get: operations["hub_loras_api_hub_loras_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/hub-loras/record": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Hub Lora Record
+         * @description A repo's own record in the hub index: every adapter found in it, best first, its
+         *     tags, and the commit they were found at.
+         */
+        get: operations["hub_lora_record_api_hub_loras_record_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/hub-loras/template": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Hub Lora Template
+         * @description Run a browsed LoRA's own template in its mode, or stop -- a choice apart from
+         *     choosing the adapter, since the template is its publisher's program, run on every
+         *     request. Makes the mode first if it has not been made.
+         */
+        put: operations["hub_lora_template_api_hub_loras_template_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/chat-templates/compare": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Compare Templates
+         * @description A template beside the base model's own, to be told apart: a browsed LoRA's
+         *     (`repo`), or a catalogue template's (`entry`). The base model's is the one its
+         *     engines start with -- at its pin, once pinned. Either side is null, with why, where
+         *     it cannot be read.
+         */
+        get: operations["compare_templates_api_chat_templates_compare_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -918,6 +1249,33 @@ export interface paths {
         patch: operations["patch_settings_api_settings_patch"];
         trace?: never;
     };
+    "/api/settings/hf-token": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Hf Token
+         * @description Whether downloads have a Hugging Face token, and where from -- never the token:
+         *     its last four characters, to tell one from another.
+         */
+        get: operations["hf_token_api_settings_hf_token_get"];
+        /**
+         * Put Hf Token
+         * @description Give downloads a Hugging Face token, or take it away (`token` null) -- kept in the
+         *     store, over one the manager was started with: an env file is a poor place for a
+         *     secret, and a container's is worse. Checked with the hub, where it can be.
+         */
+        put: operations["put_hf_token_api_settings_hf_token_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/settings/default": {
         parameters: {
             query?: never;
@@ -956,6 +1314,29 @@ export interface paths {
          *     Returns at once; the outcome arrives on the event stream.
          */
         post: operations["start_engine_api_engines_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/engines/startable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Startable
+         * @description What could be started by hand now: each intent not running, with every slot it
+         *     has a fit for -- or, linked to a configuration by hand, any that takes it -- free at
+         *     this moment, in the order it would be placed. A default model on standby is as good
+         *     as free (it gives way).
+         */
+        get: operations["startable_api_engines_startable_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1034,6 +1415,119 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/updates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Updates
+         * @description What the last check for updates found of what is in use.
+         */
+        get: operations["get_updates_api_updates_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/updates/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check Updates
+         * @description Check everything in use against the hub, component by component (`uses.py`):
+         *     each branch against the commit it is held to, and of what moved, which files that
+         *     are read changed; and the LoRA index and eval sets. Nothing is fetched or moved --
+         *     each update is reviewed and approved on its own. Each is said as it is checked.
+         */
+        post: operations["check_updates_api_updates_check_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/updates/review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Review Update
+         * @description What an update would take, to be read before it is approved: the branch's commits
+         *     since the one held to -- each with its message, authors and date -- and the files
+         *     read that changed. `found` false where the held commit is not in the branch's
+         *     history: rewritten under it, or further back than is read.
+         */
+        get: operations["review_update_api_updates_review_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/updates/text": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Update Text
+         * @description A changed file's text before (`old`, the held commit) or after (`new`, the hub's)
+         *     -- only of what the update changes, and only small text files. Before, where the hub
+         *     has dropped the held commit, is what the cache holds of it.
+         */
+        get: operations["update_text_api_updates_text_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/updates/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Approve Update
+         * @description Take one update, as reviewed: `commit` is the one the check found, and if the
+         *     branch has moved again since, it is refused -- what is approved is what was read.
+         *     Weights are downloaded at that commit and held to it once here, and the fits on them
+         *     marked for refit; a template is read and pinned there; a tokenizer or a LoRA held
+         *     there, fetched at its next start. An engine running is not touched: what it starts
+         *     with next is.
+         */
+        post: operations["approve_update_api_updates_approve_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/storage": {
         parameters: {
             query?: never;
@@ -1076,6 +1570,29 @@ export interface paths {
          *     by the library's sweep -- and links to payloads gone that no snapshot names.
          */
         post: operations["clean_storage_api_storage_clean_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/storage/incomplete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Clear Incomplete
+         * @description Take out what downloads of a repo stopped part way left: its `.incomplete` blobs.
+         *     Not while a download of it runs, which is writing them. Resuming one later fetches
+         *     again what they held -- which a resume mostly does anyway. With a cache inside a
+         *     container, the Storage page is the one way to reach them.
+         */
+        post: operations["clear_incomplete_api_storage_incomplete_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1149,6 +1666,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/box/measure": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Measure Box
+         * @description Measure again what fits are predicted from: the model cache's disk -- read from
+         *     the largest checkpoint on it -- and the link to each card no engine is on (one in
+         *     use would read slow). Asked for when the disk changed, or is quiet now. The figures
+         *     before are kept if a measurement fails.
+         */
+        post: operations["measure_box_api_box_measure_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/box": {
         parameters: {
             query?: never;
@@ -1214,6 +1754,19 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /**
+         * ApproveIn
+         * @description One update, as reviewed: its component's key, and the commit the check found.
+         */
+        ApproveIn: {
+            /** Key */
+            key: string;
+            /**
+             * Commit
+             * @default
+             */
+            commit: string;
+        };
         /** AtLeast */
         AtLeast: {
             /**
@@ -1468,6 +2021,23 @@ export interface components {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
         };
+        /** HfTokenIn */
+        HfTokenIn: {
+            /** Token */
+            token?: string | null;
+        };
+        /**
+         * HubTemplateIn
+         * @description Whether a browsed LoRA's mode runs the template its adapter brings.
+         */
+        HubTemplateIn: {
+            /** Model */
+            model: string;
+            /** Repo */
+            repo: string;
+            /** On */
+            on: boolean;
+        };
         /** ImportShIn */
         ImportShIn: {
             /** Filename */
@@ -1498,6 +2068,16 @@ export interface components {
             /** Description */
             description?: string | null;
         };
+        /** IncompleteIn */
+        IncompleteIn: {
+            /** Repo */
+            repo: string;
+            /**
+             * Kind
+             * @default model
+             */
+            kind: string | null;
+        };
         /** IntentIn */
         IntentIn: {
             /** Name */
@@ -1515,6 +2095,7 @@ export interface components {
             model?: string | null;
             /** Modes */
             modes?: components["schemas"]["ModeIn"][];
+            output?: components["schemas"]["OutputIn"] | null;
         };
         /** IntentOut */
         IntentOut: {
@@ -1546,6 +2127,10 @@ export interface components {
             requirements?: {
                 [key: string]: unknown;
             } | null;
+            /** Output */
+            output?: {
+                [key: string]: unknown;
+            } | null;
             /** Runs */
             runs?: {
                 [key: string]: unknown;
@@ -1566,6 +2151,7 @@ export interface components {
             /** Modes */
             modes?: components["schemas"]["ModeIn"][] | null;
             requirements?: components["schemas"]["RequirementsIn"] | null;
+            output?: components["schemas"]["OutputIn"] | null;
             /** Handle */
             handle?: string | null;
             /**
@@ -1629,6 +2215,17 @@ export interface components {
             /** Families */
             families?: string[];
         };
+        /**
+         * OutputIn
+         * @description The longest reply a harness is told to expect (`/model/info`): a share of the
+         *     context, at most a cap of tokens. Either left out is the box's (settings `output_*`).
+         */
+        OutputIn: {
+            /** Share */
+            share?: number | null;
+            /** Cap */
+            cap?: number | null;
+        };
         /** RenameIn */
         RenameIn: {
             /** Name */
@@ -1683,6 +2280,17 @@ export interface components {
              * @default 0
              */
             degraded: number;
+            /**
+             * Min Slot Gib
+             * @default 0
+             */
+            min_slot_gib: number;
+            /**
+             * Steady Slowdown
+             * @default 0.02
+             */
+            steady_slowdown: number;
+            speculator?: components["schemas"]["Speculator"] | null;
         };
         /** RunOut */
         RunOut: {
@@ -1696,6 +2304,8 @@ export interface components {
             became_ready: boolean;
             /** Failure Kind */
             failure_kind: string | null;
+            /** Failure Summary */
+            failure_summary?: string | null;
             /** Startup Seconds */
             startup_seconds: number | null;
             /** Compile State */
@@ -1792,6 +2402,15 @@ export interface components {
             /** Any Of */
             any_of?: boolean | null;
         };
+        /** Speculator */
+        Speculator: {
+            /** Method */
+            method?: string | null;
+            /** Model */
+            model?: string | null;
+            /** Tokens */
+            tokens?: number | null;
+        };
         /** StartIn */
         StartIn: {
             /** Ref */
@@ -1800,6 +2419,18 @@ export interface components {
             intent?: string | null;
             /** Slot */
             slot?: string | null;
+        };
+        /** SuiteIn */
+        SuiteIn: {
+            /** Items */
+            items: components["schemas"]["SuiteItemIn"][];
+        };
+        /** SuiteItemIn */
+        SuiteItemIn: {
+            /** Intent */
+            intent: string;
+            /** Slots */
+            slots?: string[] | null;
         };
         /**
          * SurveyIn
@@ -1844,6 +2475,11 @@ export interface components {
         WatchResetIn: {
             /** Uuid */
             uuid?: string | null;
+        };
+        /** YamlIn */
+        YamlIn: {
+            /** Content */
+            content: string;
         };
     };
     responses: never;
@@ -2426,6 +3062,74 @@ export interface operations {
             };
         };
     };
+    config_yaml_api_configs__ref__yaml_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ref: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    put_config_yaml_api_configs__ref__yaml_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ref: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["YamlIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     config_runs_api_configs__ref__runs_get: {
         parameters: {
             query?: {
@@ -2806,6 +3510,45 @@ export interface operations {
             };
         };
     };
+    catalogue_practical_api_catalogue_practical_get: {
+        parameters: {
+            query?: {
+                bits_small?: number;
+                bits?: number;
+                bits_large?: number;
+                max_slowdown?: number;
+                context?: number;
+                derate?: number;
+                min_kv?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     catalogue_api_catalogue_get: {
         parameters: {
             query?: never;
@@ -3065,6 +3808,254 @@ export interface operations {
             };
         };
     };
+    regress_state_api_regress_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    put_suite_api_regress_suite_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SuiteIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    regress_run_api_regress_runs__rid__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                rid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    start_regress_api_regress_runs_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    cancel_regress_api_regress_runs__rid__cancel_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                rid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    learned_api_learned_get: {
+        parameters: {
+            query: {
+                model: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    forget_learned_api_learned_delete: {
+        parameters: {
+            query: {
+                model: string;
+                key?: string | null;
+                kind?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    calibration_api_calibration_get: {
+        parameters: {
+            query?: {
+                model?: string | null;
+                slot?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     start_survey_api_surveys_post: {
         parameters: {
             query?: never;
@@ -3158,6 +4149,41 @@ export interface operations {
         };
     };
     cancel_download_api_downloads_cancel_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DownloadIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    pause_download_api_downloads_pause_post: {
         parameters: {
             query?: never;
             header?: never;
@@ -3330,7 +4356,9 @@ export interface operations {
     };
     fit_cancel_api_fit_cancel_post: {
         parameters: {
-            query?: never;
+            query?: {
+                queued?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -3346,6 +4374,49 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_fit_api_intents__ref__fits__slot__preview_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ref: string;
+                slot: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -3454,6 +4525,143 @@ export interface operations {
         parameters: {
             query: {
                 model: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    hub_loras_api_hub_loras_get: {
+        parameters: {
+            query: {
+                model: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    hub_lora_record_api_hub_loras_record_get: {
+        parameters: {
+            query: {
+                model: string;
+                repo: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    hub_lora_template_api_hub_loras_template_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HubTemplateIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    compare_templates_api_chat_templates_compare_get: {
+        parameters: {
+            query: {
+                model: string;
+                repo?: string | null;
+                entry?: string | null;
             };
             header?: never;
             path?: never;
@@ -3680,6 +4888,63 @@ export interface operations {
             };
         };
     };
+    hf_token_api_settings_hf_token_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    put_hf_token_api_settings_hf_token_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HfTokenIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     default_status_api_settings_default_get: {
         parameters: {
             query?: never;
@@ -3751,6 +5016,28 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    startable_api_engines_startable_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    }[];
                 };
             };
         };
@@ -3885,6 +5172,153 @@ export interface operations {
             };
         };
     };
+    get_updates_api_updates_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    check_updates_api_updates_check_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    review_update_api_updates_review_get: {
+        parameters: {
+            query: {
+                key: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_text_api_updates_text_get: {
+        parameters: {
+            query: {
+                key: string;
+                path: string;
+                side: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    approve_update_api_updates_approve_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApproveIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_storage_api_storage_get: {
         parameters: {
             query?: never;
@@ -3960,6 +5394,41 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+        };
+    };
+    clear_incomplete_api_storage_incomplete_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IncompleteIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -4054,6 +5523,28 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    measure_box_api_box_measure_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
                 };
             };
         };
