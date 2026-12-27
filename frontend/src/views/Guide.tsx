@@ -20,6 +20,7 @@ import { k, KV_DTYPES, kvLabel } from "../names";
 import { Modes } from "./Modes";
 import { type QuantMode, QuantRule, type Rule } from "./QuantRule";
 import { DEFAULT_PRIORITIES, PriorityList, type PriorityItem } from "../components/PriorityList";
+import { ItemsMet } from "../components/ItemsMet";
 
 /** How far under an intent's minimum slot a slot may offer and still count (`fit.NOMINAL_SLACK`). */
 const NOMINAL_SLACK = 0.1;
@@ -405,6 +406,10 @@ export function Guide({ edit = false }: { edit?: boolean }) {
   /** The intent as drafted. `broad` is what a survey resolves: the rule without its limits,
    * so every evaluation after can apply the limits as they move, without another start.
    * A cell chosen by hand of one quant names that quant exactly. */
+  // The context no fit is kept below: the intent's own, else its use's -- and a cell chosen
+  // by hand raises it to that cell's, as it did the bounds' floor.
+  const floorContext = draft.pinned
+    ? Math.max(draft.pinned.point.context, draft.floorContext ?? 0) : draft.floorContext ?? null;
   const requirements = (broad = false) => {
     const pinnedQuant = !broad && pinned?.point.quant ? pinned.point.quant : null;
     const exact = quantMode === "exact" || pinnedQuant;
@@ -428,7 +433,7 @@ export function Guide({ edit = false }: { edit?: boolean }) {
       steady_slowdown: draft.steadySlowdown ?? 0.02,
       speculator,
       priorities: draft.priorities ?? DEFAULT_PRIORITIES,
-      floor_context: draft.floorContext ?? null,
+      floor_context: floorContext,
     };
   };
   // What the survey measured: the quant choice, and the modes -- whose adapters take VRAM.
@@ -522,12 +527,14 @@ export function Guide({ edit = false }: { edit?: boolean }) {
   useEffect(() => {
     if (!survey || survey.state !== "done") return;
     const t = setTimeout(() => {
-      api.evaluate(survey.id, { ...bounds, ...(ruled ? { select, quants: pinnedQuant ? [pinnedQuant] : null } : {}) })
+      api.evaluate(survey.id, { ...bounds, priorities: draft.priorities ?? DEFAULT_PRIORITIES,
+                                floor_context: floorContext,
+                                ...(ruled ? { select, quants: pinnedQuant ? [pinnedQuant] : null } : {}) })
         .then(setEvaluation).catch((e) => setError(e.message));
     }, 120);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bounds, survey, selectKey, pinnedQuant]);
+  }, [bounds, survey, selectKey, pinnedQuant, draft.priorities, floorContext]);
   const surveyStale = !!survey && !!draft.surveyKey && draft.surveyKey !== surveyKey;
   const [shownQuant, setShownQuant] = useState<string | null>(null);
   // The quant whose grid is shown: the one asked for while the rule still allows it, else
@@ -1137,7 +1144,11 @@ export function Guide({ edit = false }: { edit?: boolean }) {
                     `, ~${Math.round(evaluation.choice.slowdown * 100)}% slower than resident`}
                   <span className="quiet"> -- or choose another cell</span>
                 </p>
-              ) : (
+              ) : null}
+              {evaluation.choice && evaluation.items && evaluation.items.length > 0 && (
+                <ItemsMet items={evaluation.items} />
+              )}
+              {!evaluation.choice && evaluation.compromises.length > 0 && (
                 <div className="compromises">
                   <p className="warn">Nothing in this slot meets these bounds. It would with:</p>
                   {evaluation.compromises.map((c) => (
@@ -1153,7 +1164,6 @@ export function Guide({ edit = false }: { edit?: boolean }) {
                       )}
                     </span>
                   ))}
-                  {evaluation.compromises.length === 0 && <p className="quiet">no single change found</p>}
                 </div>
               )}
             </>

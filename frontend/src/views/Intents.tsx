@@ -1,12 +1,13 @@
 // What clients can ask for, what each needs, and what fitting found -- fits fetched when an
 // intent is opened, and again whenever a fit of it finishes.
 import { useCallback, useEffect, useState } from "react";
-import { api, type CatalogueEntry, type Fit, type ItemMet, type Intent, type Loras, type FitNeed, type QueuedFit } from "../api/client";
+import { api, type CatalogueEntry, type Fit, type Intent, type Loras, type FitNeed, type QueuedFit } from "../api/client";
 import { useEvents } from "../api/events";
 import { Act } from "../components/Act";
 import { RunsAs } from "../components/RunsAs";
 import { PointGrid } from "../components/PointGrid";
 import { handleIssue } from "./Guide";
+import { ItemsMet } from "../components/ItemsMet";
 import { bucket } from "./Modes";
 import { kvLabel, needed, priorities } from "../names";
 
@@ -404,23 +405,6 @@ function shortOf(f: Fit): string {
   const items = f.items ?? [];
   const short = items.filter((m) => m.met === false).length;
   return short ? `${short} of ${items.filter((m) => m.met !== null).length}` : "";
-}
-
-/** Each priority against what the fit kept, in the list's order: met, short and by how
- * much, or -- for the best possible, or a figure not known -- only what it came to. */
-export function ItemsMet({ items }: { items: ItemMet[] }) {
-  return (
-    <ol className="itemsmet">
-      {items.map((m) => (
-        <li key={m.n} className={m.met === false ? "short" : m.met ? "met" : "even"}
-            title={m.estimated ? "estimated by the decode model, not timed" : undefined}>
-          <span className="mark" aria-hidden>{m.met === false ? "✗" : m.met ? "✓" : "·"}</span>
-          {m.said}: <b>{m.achieved_said}</b>
-          {m.met === false && <span className="quiet"> -- short</span>}
-        </li>
-      ))}
-    </ol>
-  );
 }
 
 export function Fits({ intent }: { intent: string }) {

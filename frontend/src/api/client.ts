@@ -506,6 +506,8 @@ export interface Evaluation {
   points: Point[];
   choice: Point | null;
   compromises: Compromise[];
+  /** By a list of priorities: each item met or short at the choice. */
+  items?: ItemMet[];
   why?: string;
 }
 
@@ -579,7 +581,8 @@ export const api = {
                         modes?: string[] }) =>
     call<{ id: string; slot: string; model: string }>("POST", "/api/surveys", body),
   survey: (id: string) => call<Survey>("GET", `/api/surveys/${encodeURIComponent(id)}`),
-  evaluate: (id: string, body: Bounds & { select?: Select | null; quants?: string[] | null }) =>
+  evaluate: (id: string, body: Bounds & { select?: Select | null; quants?: string[] | null;
+                                          priorities?: unknown[]; floor_context?: number | null }) =>
     call<Evaluation>("POST", `/api/surveys/${encodeURIComponent(id)}/evaluate`, body),
   evals: (model: string) => call<Evals>("GET", `/api/evals?model=${encodeURIComponent(model)}`),
   devices: () => call<{ wsl: boolean; devices: Device[] }>("GET", "/api/devices"),

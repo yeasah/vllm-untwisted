@@ -744,6 +744,47 @@ async def test_a_survey_is_evaluated_against_any_bounds_without_another_start(bo
     assert store.intents() == [store.get_intent("Coder")] and store.list() == []
 
 
+async def test_a_survey_is_previewed_by_a_list_each_item_met_or_short(box):
+    """No bound but the floor: the grid chosen from by the list, capped lexicographic, and
+    each item said met or short -- still not one more start."""
+    c, store, app = box
+    sid = await survey(c, app, at_least={"context": 200_000})
+    starts = len(store.db.execute("SELECT id FROM runs").fetchall())
+
+    async def evaluate(items, **more):
+        r = await c.post(f"/api/surveys/{sid}/evaluate", json={"priorities": items, **more})
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    got = await evaluate([{"attribute": "context", "target": 65536},
+                          {"attribute": "kv_precision", "target": "auto"},
+                          {"attribute": "context", "best": True}])
+    assert got["choice"] and got["compromises"] == []
+    assert [i["item"]["attribute"] for i in got["items"]] == ["context", "kv_precision", "context"]
+    # 16-bit KV holds 64K and more: both met, and the rest of the context it holds.
+    assert got["choice"]["kv_cache_dtype"] == "auto" and got["choice"]["context"] > 65536
+    assert [i["met"] for i in got["items"]] == [True, True, None]
+    # Context first past what 16-bit holds: fp8 taken, and KV precision short.
+    longer = await evaluate([{"attribute": "context", "target": 200_000},
+                             {"attribute": "kv_precision", "target": "auto"},
+                             {"attribute": "context", "best": True}])
+    assert longer["choice"]["kv_cache_dtype"] == "fp8"
+    assert [i["met"] for i in longer["items"]] == [True, False, None]
+    # The grid shown is the choice's concurrency's.
+    assert {(p["sequences"], p["kv_reserve"]) for p in got["points"]} == {(1, 1.0)}
+    # Concurrency reached for: more at once, as far as the slot holds.
+    many = await evaluate([{"attribute": "concurrency", "target": {"sequences": 4, "kv_reserve": 1}},
+                           {"attribute": "context", "best": True}])
+    assert many["choice"]["sequences"] == 4
+    # A floor nothing holds: no choice, and why.
+    none = await evaluate([{"attribute": "context", "best": True}], floor_context=10**7)
+    assert none["choice"] is None and "nothing holds" in none["why"]
+    bad = await c.post(f"/api/surveys/{sid}/evaluate",
+                       json={"priorities": [{"attribute": "context", "target": 8192}]})
+    assert bad.status_code == 422 and "best possible" in bad.json()["detail"]
+    assert len(store.db.execute("SELECT id FROM runs").fetchall()) == starts
+
+
 async def test_a_survey_of_an_expert_cache_moves_with_the_ceiling(trading, kv_free):
     c, store, app = trading
     sid = await survey(c, app, at_least={"context": 200_000},

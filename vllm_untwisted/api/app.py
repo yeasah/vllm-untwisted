@@ -2233,6 +2233,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
             if not variants:
                 return {"points": [], "choice": None, "compromises": [],
                         "why": "the quant rule allows none of the quants surveyed"}
+        if body.priorities:
+            return await _evaluate_by_list(survey, body, variants, excluded)
         return choose.evaluate(
             survey["base"], floor=floor, display_floor=body.display_floor or floor // 4,
             max_context=survey["max_context"], max_slowdown=body.at_most.slowdown,
@@ -2246,6 +2248,51 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                        or {}).get("offload") or {}).get("families", ()) else None),
             ranks=next((1 if s.any_of else max(len(s.gpus), 1)
                         for s in app.state.manager.slots() if s.name == survey["slot"]), 1))
+
+    async def _evaluate_by_list(survey: dict, body, variants, excluded) -> dict:
+        """A survey's grid chosen from by a list of priorities: every context from the floor
+        and every concurrency of the ladder predicted from its one start, no bound but the
+        floor, the choice capped lexicographic -- and each item said met or short of it, as
+        a kept fit's are. The grid shown is the choice's concurrency's."""
+        from vllm_untwisted import priorities as P, practical
+        try:
+            items = P.from_doc(body.priorities)
+            P.check(items)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        use = ((survey.get("requirements") or {}).get("select") or {}).get("use")
+        floor = P.floor_context(use, body.floor_context)
+        asked = [p.target for p in items if p.attribute == "concurrency" and not p.best]
+        ladder = choose.concurrency_ladder(
+            max([int(t["sequences"]) for t in asked] or [1]),
+            max([float(t.get("kv_reserve", 1.0)) for t in asked] or [1.0]))
+        default = None
+        if any(p.target == P.DEFAULT_QUALITY for p in items):
+            try:
+                default = P.default_bits(practical.parameters(
+                    await _facts(survey["model"], "main"), None, None))
+            except HTTPException:
+                default = None
+        points = choose.predict(
+            survey["base"], floor=floor, max_context=survey["max_context"], max_slowdown=1.0,
+            dtypes=[d for d in survey["dtypes"] if d not in excluded], prefer_context=True,
+            variants=variants, ladder=ladder)
+        choice = choose.best_by(points, items, floor=floor, defaults={"quality": default})
+        shown = [p for p in points if choice is None
+                 or (p.quant, p.sequences, p.reserve) == (choice.quant, choice.sequences,
+                                                         choice.reserve)]
+        kept = None
+        if choice is not None:
+            kept = {"context": choice.context, "sequences": choice.sequences,
+                    "kv_reserve": choice.reserve, "kv_cache_dtype": choice.kv_cache_dtype,
+                    "slowdown": choice.slowdown,
+                    "quant": {"revision": (choice.quant or "").partition("@")[2] or None,
+                              "scores": {**(choice.scores or {}),
+                                         **({"bits": choice.bits} if choice.bits else {})}}}
+        return {"points": [p.to_doc() for p in shown],
+                "choice": choice.to_doc() if choice else None, "compromises": [],
+                "items": fit.items_met(items, kept, default) if kept else [],
+                "why": None if choice else f"nothing holds even {floor:,} tokens of context here"}
 
     def _survey_or_404(sid: str) -> dict:
         survey = app.state.surveys.get(sid)

@@ -10,7 +10,8 @@ const point = (dtype: string, context: number, slowdown: number, feasible: boole
 });
 
 interface Asked { at_least: { context: number }; at_most: { slowdown: number };
-                  exclude: { kv_cache_dtype?: string[] } }
+                  exclude: { kv_cache_dtype?: string[] };
+                  priorities?: { attribute: string; target?: unknown }[]; floor_context?: number | null }
 
 function setup({ toolParser = false, specModels = undefined as unknown[] | undefined } = {}) {
   serve("/api/catalogue", [{ id: "cat_m", name: "Org/M", ...(toolParser ? { tool_parser: "x" } : {}),
@@ -49,6 +50,11 @@ function setup({ toolParser = false, specModels = undefined as unknown[] | undef
         choice: ok ? (only ? pts[2] : pts[0]) : null,
         compromises: ok ? [] : [{ bound: "slowdown", from: 0.03, to: 0.05, with: "auto",
                                  detail: "at most 5% slower, with auto KV" }],
+        items: ok && b.priorities ? [
+          { n: 1, item: b.priorities[0], said: "context 32K", achieved: 32768,
+            achieved_said: "32,768 tokens", met: true, estimated: false },
+          { n: 2, item: b.priorities[1], said: "quality default bpw", achieved: 3,
+            achieved_said: "3 bpw", met: false, estimated: false }] : undefined,
       }));
     }
     if (path === "/api/intents" && init?.method === "POST") created.push(JSON.parse(String(init.body)));
@@ -89,9 +95,20 @@ describe("guide", () => {
     expect(await screen.findByText(/Chosen by hand: 4-bit nvfp4 at 64K/)).toBeTruthy();
     await waitFor(() => expect(asked.at(-1)!.at_least.context).toBe(65536));
     expect(asked.at(-1)!.exclude.kv_cache_dtype).toEqual(["auto", "fp8", "turboquant_4bit_nc"]);
+    // The list's floor raised to the cell's context, as the bounds' was.
+    expect(asked.at(-1)!.floor_context).toBe(65536);
     fireEvent.click(screen.getByText("unpin"));
     await waitFor(() => expect(asked.at(-1)!.at_least.context).toBe(32768));
+    expect(asked.at(-1)!.floor_context).toBeNull();
     expect(asked.at(-1)!.exclude.kv_cache_dtype ?? []).toEqual([]);
+  });
+
+  it("previews by the list: each item met or short at the choice", async () => {
+    const { asked } = setup();
+    await surveyed();
+    expect(asked.at(-1)!.priorities?.[0]).toEqual({ attribute: "context", target: 32768 });
+    expect(await screen.findByText("32,768 tokens")).toBeTruthy();
+    expect(screen.getByText("3 bpw").closest("li")!.className).toBe("short");
   });
 
   it("offers only what the model can do, and keeps an intent by its handle alone", async () => {

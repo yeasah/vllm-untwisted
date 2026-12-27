@@ -381,6 +381,10 @@ class EvaluateIn(BaseModel):
     #: surveyed -- a survey resolves the broadest -- and quants to keep to (`Variant.key`).
     select: dict | None = None
     quants: list[str] | None = None
+    #: An intent's list of priorities, and its context floor: the grid chosen from by it, not
+    #: the bounds above (`docs/design/priorities.md`).
+    priorities: list[dict] | None = None
+    floor_context: int | None = None
 
 
 class SelectIn(BaseModel):
