@@ -75,6 +75,18 @@ class Point:
     quality_higher: bool = True
     #: With a quant chosen by a rule: whether it is downloaded.
     cached: bool = True
+    #: Short only of the slowdown allowed: it holds, and is too slow for the bound. Under a
+    #: list of priorities, which has no bound, such a point is as good as any that holds.
+    slow: bool = False
+    #: The quant's bit rate, and its scores by measure (`priorities.QUALITY_MEASURES`), for
+    #: quality items in a measure of their own.
+    bits: float | None = None
+    scores: dict | None = None
+
+    @property
+    def holds(self) -> bool:
+        """Whether it fits the slot at all -- its KV held -- whatever bound it misses."""
+        return self.feasible or self.slow
 
     @property
     def key(self) -> tuple[str | None, str, int]:
@@ -197,6 +209,9 @@ class Variant:
     #: Whether its weights are downloaded: within every priority's band, one that is wins
     #: over one that would have to be fetched (`best`).
     cached: bool = True
+    #: Its bit rate, and its scores by measure, for priorities in a measure of their own.
+    bits: float | None = None
+    scores: dict | None = None
 
 
 def rebase(base: Base, v: Variant) -> Base | None:
@@ -235,7 +250,8 @@ def tagged(points: list[Point], v: Variant | None) -> list[Point]:
     if v is None:
         return points
     return [replace(p, quant=v.key, quality=v.quality, quality_band=v.band,
-                    quality_higher=v.higher_is_better, cached=v.cached) for p in points]
+                    quality_higher=v.higher_is_better, cached=v.cached, bits=v.bits,
+                    scores=v.scores) for p in points]
 
 
 #: Why a quant is predicted not to start at all: what a base measured resident -- no expert
@@ -330,7 +346,7 @@ def point(base: Base, dtype: str, context: int, *, max_slowdown: float,
         if ok and lost is not None and lost > max_slowdown:
             return Point(dtype, context, False,
                          f"decode ~{lost:.0%} slower with {dtype} KV, {max_slowdown:.0%} allowed",
-                         kv_tokens=capacity, slowdown=lost)
+                         kv_tokens=capacity, slowdown=lost, slow=True)
         return Point(dtype, context, ok,
                      None if ok else f"{capacity:,} tokens of KV, {need:,} needed{windows}",
                      kv_tokens=capacity, slowdown=lost)
@@ -352,7 +368,7 @@ def point(base: Base, dtype: str, context: int, *, max_slowdown: float,
     ok = slowdown <= max_slowdown
     return Point(dtype, context, ok, None if ok else
                  f"decode ~{slowdown:.0%} slower than resident, {max_slowdown:.0%} allowed",
-                 token_ms=token, slowdown=slowdown, vram_share=placement.share)
+                 token_ms=token, slowdown=slowdown, vram_share=placement.share, slow=not ok)
 
 
 def predict(base: Base, *, floor: int, max_context: int | None, max_slowdown: float,
@@ -610,6 +626,87 @@ def best(points: Iterable[Point], prefer: Sequence[str]) -> Point | None:
                                     -p.context if longer else p.context))
 
 
+#: Bands of the attributes priorities are of (`best_by`), as `best`'s: performance in points
+#: of its share, context as a share of the longest; KV precision and concurrency exact.
+PRIORITY_BANDS = {"performance": PERFORMANCE_BAND, "context": CONTEXT_BAND}
+
+
+def priority_value(p: Point, item, defaults: dict | None = None) -> float | None:
+    """A point's value of an item's attribute, higher better -- None where not known."""
+    a = item.attribute
+    if a == "context":
+        return float(p.context)
+    if a == "performance":
+        return 1.0 - (p.slowdown or 0.0)
+    if a == "kv_precision":
+        return float(PRECISION[p.kv_cache_dtype])
+    if a == "concurrency":
+        return 0.0            # met as the intent's, until points vary in it
+    if a == "quality":
+        measure = item.measure or "bpw"
+        got = p.bits if measure == "bpw" else (p.scores or {}).get(measure)
+        if got is None:
+            return None
+        return -float(got) if measure in ("kld", "confident_errors") else float(got)
+    return None
+
+
+def priority_cap(item, defaults: dict | None = None) -> float | None:
+    """An item's target as a value (`priority_value`), or None for the best possible -- or a
+    target not comparable here (another quant's label), taken as the best."""
+    t = item.target
+    if t is None:
+        return None
+    if item.attribute == "context":
+        return float(t)
+    if item.attribute == "performance":
+        return float(t)
+    if item.attribute == "kv_precision":
+        return float(PRECISION[t])
+    if item.attribute == "concurrency":
+        return 0.0
+    if item.attribute == "quality":
+        if t == "default":
+            t = (defaults or {}).get("quality")
+            if t is None:
+                return None
+        if isinstance(t, dict):
+            return None
+        return -float(t) if (item.measure or "bpw") in ("kld", "confident_errors") else float(t)
+    return None
+
+
+def best_by(points: Iterable[Point], items, *, floor: int = 0,
+            defaults: dict | None = None) -> Point | None:
+    """The point a list of priorities chooses (`docs/design/priorities.md`): among those that
+    hold, at the floor's context or more, each item in turn keeps the points within its band
+    of the best value capped at its target -- so a point past the target is as good as one at
+    it, and the next item decides between them. Points whose value of an item is not known go
+    behind those whose is. What the list leaves even: downloaded first, then longer context,
+    then more precise KV."""
+    cand = [p for p in points if p.holds and p.context >= floor]
+    for item in items:
+        if not cand:
+            break
+        cap = priority_cap(item, defaults)
+        valued = [(p, v) for p in cand if (v := priority_value(p, item, defaults)) is not None]
+        if not valued:
+            continue
+        capped = [(p, v if cap is None else min(v, cap)) for p, v in valued]
+        top = max(v for _, v in capped)
+        band = PRIORITY_BANDS.get(item.attribute, 0.0)
+        if item.attribute == "context":
+            band *= top
+        elif item.attribute == "quality":
+            band = max((p.quality_band for p, _ in capped), default=0.0) \
+                if (item.measure or "bpw") != "bpw" else 0.0
+        cand = [p for p, v in capped if v >= top - band - 1e-9]
+    if not cand:
+        return None
+    return min(cand, key=lambda p: (not p.cached, -p.context, -PRECISION[p.kv_cache_dtype],
+                                    KV_DTYPES.index(p.kv_cache_dtype)))
+
+
 def _goodness(p: Point) -> float:
     """Quality as higher-is-better, whichever way its metric runs."""
     return p.quality if p.quality_higher else -p.quality
@@ -685,13 +782,13 @@ def recalibrated(points: list[Point], at: Point, tokens: int, *, reserve: float,
             held = max(p.kv_tokens - lost, 0)
             need = needs(p.context)
             ok = need <= held
-            out.append(replace(p, kv_tokens=held, feasible=ok,
+            out.append(replace(p, kv_tokens=held, feasible=ok, slow=p.slow and ok,
                                why=None if ok else f"{held:,} tokens of KV, {need:,} needed"))
             continue
         held = int(p.kv_tokens * factor)
         need = needs(p.context)
         ok = need <= held
-        out.append(replace(p, kv_tokens=held, feasible=ok,
+        out.append(replace(p, kv_tokens=held, feasible=ok, slow=p.slow and ok,
                            why=None if ok else f"{held:,} tokens of KV, {need:,} needed"))
     if prefer_context:
         # The longest whose need is within what was held: a need only grows with context.

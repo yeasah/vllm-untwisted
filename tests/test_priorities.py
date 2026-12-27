@@ -85,3 +85,67 @@ def test_the_floor_is_the_intent_s_use_s_unless_set():
     """An agent's harness spends 8.4K before a session starts (the user, 2026-12-27)."""
     assert P.floor_context("chat") == 8192 and P.floor_context("agentic") == 24576
     assert P.floor_context("agentic", 16384) == 16384 and P.floor_context(None) == 8192
+
+
+# -- choosing by a list (`choose.best_by`) ------------------------------------------------
+
+def pt(dtype, context, *, slowdown=None, bits=None, kld=None, feasible=True, slow=False,
+       quant=None, cached=True):
+    from vllm_untwisted.choose import Point
+    return Point(dtype, context, feasible, None if feasible else "no", slowdown=slowdown,
+                 bits=bits, scores={"kld": kld} if kld is not None else None, slow=slow,
+                 quant=quant, cached=cached)
+
+
+def test_each_item_is_reached_for_up_to_its_target_and_the_next_decides_past_it():
+    """Context to 32K, then quality, then context to the most: a point past 32K is as good as
+    one at it for the first item, and the better quant wins -- then the longer context."""
+    from vllm_untwisted.choose import best_by
+    points = [pt("fp8", 32768, bits=3.0), pt("fp8", 65536, bits=3.0),
+              pt("fp8", 32768, bits=5.0), pt("fp8", 49152, bits=5.0), pt("fp8", 16384, bits=6.0)]
+    items = (Priority("context", 32768), Priority("quality", 5.0, "bpw"), Priority("context"))
+    got = best_by(points, items)
+    assert (got.bits, got.context) == (5.0, 49152)
+    # Quality first, uncapped: 6.0bpw at 16K, the most it holds.
+    got = best_by(points, (Priority("quality", None, "bpw"), Priority("context")))
+    assert (got.bits, got.context) == (6.0, 16384)
+
+
+def test_a_point_too_slow_for_a_bound_is_still_a_point_that_holds():
+    """No bound under a list: performance is an item, reached for as far as it goes."""
+    from vllm_untwisted.choose import best_by
+    fast, slowish = pt("fp8", 32768, slowdown=0.10), pt("auto", 32768, slowdown=0.40,
+                                                       feasible=False, slow=True)
+    items = (Priority("kv_precision", "auto"), Priority("performance"))
+    assert best_by([fast, slowish], items).kv_cache_dtype == "auto"
+    items = (Priority("performance", 0.80), Priority("kv_precision"))
+    assert best_by([fast, slowish], items).kv_cache_dtype == "fp8"
+    # A point that does not hold is no candidate, whatever it would win.
+    gone = pt("auto", 65536, feasible=False)
+    assert best_by([gone, fast], (Priority("context"),)).context == 32768
+
+
+def test_the_floor_is_hard_and_bands_tie_what_is_near():
+    from vllm_untwisted.choose import best_by
+    tiny, ok = pt("fp8", 4096), pt("fp8", 16384)
+    assert best_by([tiny], (Priority("context"),), floor=8192) is None
+    assert best_by([tiny, ok], (Priority("context"),), floor=8192) is ok
+    # Within 3 points of performance, tied: the next item decides.
+    a, b = pt("fp8", 32768, slowdown=0.10), pt("auto", 32768, slowdown=0.12)
+    assert best_by([a, b], (Priority("performance"), Priority("kv_precision"))) is b
+
+
+def test_quality_in_a_measure_of_its_own_and_the_default_as_resolved():
+    from vllm_untwisted.choose import best_by
+    lo, hi = pt("fp8", 32768, bits=3.0, kld=0.030), pt("fp8", 32768, bits=4.0, kld=0.012)
+    assert best_by([lo, hi], (Priority("quality", 0.02, "kld"), Priority("context"))) is hi
+    # Both under the cap of 0.05: tied, and the next item decides.
+    near = pt("auto", 32768, bits=3.0, kld=0.030)
+    assert best_by([hi, near], (Priority("quality", 0.05, "kld"),
+                                Priority("kv_precision"))) is near
+    # The default, resolved by the fit: 3bpw asked, both meet it.
+    assert best_by([lo, near], (Priority("quality", "default", "bpw"), Priority("kv_precision")),
+                   defaults={"quality": 3.0}) is near
+    # Unscored goes behind scored.
+    unknown = pt("auto", 32768)
+    assert best_by([unknown, lo], (Priority("quality", None, "kld"), Priority("context"))) is lo
