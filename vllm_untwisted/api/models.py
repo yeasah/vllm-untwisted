@@ -253,6 +253,13 @@ class RequirementsIn(BaseModel):
     speculator: Speculator | None = None
 
 
+class OutputIn(BaseModel):
+    """The longest reply a harness is told to expect (`/model/info`): a share of the
+    context, at most a cap of tokens. Either left out is the box's (settings `output_*`)."""
+    share: float | None = None
+    cap: int | None = None
+
+
 class IntentIn(BaseModel):
     name: str
     #: Supplied, never derived from the name: the person typing it into clients is the
@@ -266,6 +273,7 @@ class IntentIn(BaseModel):
     #: The catalogue's base model, by id or repository id. Needed for modes.
     model: str | None = None
     modes: list[ModeIn] = Field(default_factory=list)
+    output: OutputIn | None = None
 
 
 class IntentPatch(BaseModel):
@@ -278,6 +286,8 @@ class IntentPatch(BaseModel):
     modes: list[ModeIn] | None = None
     #: Replaces the intent's requirements; null clears them.
     requirements: RequirementsIn | None = None
+    #: Replaces the intent's output budget; null returns it to the box's.
+    output: OutputIn | None = None
     #: Set to change the handle; the old one is retired unless `keep_old` is "alias".
     handle: str | None = None
     keep_old: Literal["retired", "alias"] = "retired"
@@ -302,6 +312,8 @@ class IntentOut(BaseModel):
     #: Each as {"id", "mode", "as"}: the catalogue mode and what clients send for it.
     modes: list[dict] = Field(default_factory=list)
     requirements: dict | None = None
+    #: Its own output budget, {"share", "cap"} as given; null for the box's.
+    output: dict | None = None
     #: What it runs, and where: each fitted slot with its configuration, or the one linked
     #: by hand (slot None: wherever it fits), which overrides its fits.
     runs: list[dict] = Field(default_factory=list)

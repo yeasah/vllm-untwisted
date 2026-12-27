@@ -101,6 +101,14 @@ export function Settings() {
           models a known engine owns -- opencode takes <span className="mono">vllm</span> or <span className="mono">lmstudio</span>,
           nothing else -- so set it to one of those for them to find every model without being told.
         </p>
+        <div className="row">
+          <Minutes label="Longest reply (% of context)" value={Math.round(settings.output_share * 100)}
+                   hint="what harnesses that read /model/info are told a reply may take, up to the cap. A model may set its own"
+                   onSet={(v) => set({ output_share: v / 100 })} />
+          <Minutes label="Longest reply (tokens)" value={settings.output_cap}
+                   hint="the most a reply is said to take, however long the context"
+                   onSet={(v) => set({ output_cap: Math.round(v) })} />
+        </div>
         {!settings.router_requires_key && (
           <p className="warn">
             Anyone who can reach the router can use every model. Only for a box nobody else can reach --

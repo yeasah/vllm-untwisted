@@ -218,6 +218,10 @@ export interface Settings {
   placement: "best" | "smallest";
   /** What /v1/models says owns each model: some clients probe only for vllm or lmstudio. */
   models_owned_by: string;
+  /** The longest reply harnesses are told to expect (/model/info): this share of the context... */
+  output_share: number;
+  /** ...and never more than this many tokens. A model may set its own. */
+  output_cap: number;
 }
 
 export interface SpecModel {

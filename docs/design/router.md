@@ -93,6 +93,48 @@ A configuration that renders nothing at all -- every case refused -- cannot answ
 request, and is reported as such. By reading vLLM's code, the FP8 Qwen4 the catalogue offered
 until this day would have been one: vLLM's native encoder, which refuses the pinned template.
 
+### What each model can do, said where harnesses look
+
+Recorded 2026-12-26. `/v1/models` names models and says almost nothing else -- not whether
+one calls tools, sees images or reasons, nor how long its replies may run -- so every harness
+is told these by hand, and told wrong as often as not. LiteLLM answers it with `/model/info`
+(and `/v1/model/info`): per model, its limits, `supports_function_calling`, `supports_vision`,
+`supports_reasoning` and the reasoning efforts, `supported_openai_params`, its endpoints.
+Harnesses read it -- Roo Code and OpenCode natively, the LiteLLM provider for Copilot Chat,
+OpenCode plugins and pi's LiteLLM extension -- so the router answers it, at both paths, in
+LiteLLM's shape (`model_info.py`), for every model a key may use and whether or not it is
+running: tools from the configuration's tool parser, images from a multimodal checkpoint not
+started for text alone, reasoning from its reasoning parser and the efforts measured for it
+(above), the context as `/v1/models` already reports it. Each harness reads its own subset;
+a field is left out where it is not known, since a harness guesses well enough at a field it
+was not given and is misled by one given wrongly.
+
+**The reply's budget is chosen, since vLLM has none.** Nothing short of the context limits a
+reply, and a harness given no `max_output_tokens` guesses (8K, 16K, 32K, half the context,
+0), while one given the whole context reserves it all for the reply. So it is a share of the
+context with a cap -- 25% and 32768 tokens, a box setting an intent can override -- which
+scales down with a short context, where a flat figure would not.
+
+**`max_input_tokens` depends on who asks.** Most harnesses read it as the context, the reply
+included, and keep room for the reply inside it. The Copilot provider reads it as the
+prompt's budget alone, beside the reply's, and asks for the whole reply budget as
+`max_tokens` on every request -- so told the context, it packs prompts that vLLM, which
+allows prompt and reply together no more than the context, refuses near the end. Told the
+context less the reply, it uses all of it. Either answer given to everyone is wrong for
+someone: one makes the end of the context unusable for most, the other unsafe for this one.
+It is told apart by its User-Agent, which it always sends and which cannot be overridden
+(`model_info.INPUT_BUDGET_AGENTS`, each entry with the source that justifies it); an unknown
+client gets the context.
+
+`/v1/models` entries also carry what LiteLLM lists inline -- `mode`, `max_input_tokens`,
+`max_output_tokens`, `supported_endpoints` -- and OpenRouter's `architecture.input_modalities`,
+which harnesses that fall back to the plain list read. `litellm_params.model` is
+`hosted_vllm/<name>`: present because Roo Code skips an entry without one, and not a name
+any catalogue knows, so no harness fills in what it reads from elsewhere.
+
+Until an intent has run once its efforts are not measured (`TODO: effort-probe-at-fit`), and
+it is reported as reasoning without saying how.
+
 ### Templates are the security boundary, and the router is the only gate
 
 To apply a named template per request, the engine has to accept templates in requests,
@@ -125,7 +167,7 @@ Grouped by what reaching them means, which is the shape API-key permissions will
 
 | category | routes | through the router |
 |---|---|---|
-| inference | `GET /v1/models`; `POST /v1/` `chat/completions`, `completions`, `responses`, `messages`, `messages/count_tokens`, `embeddings` | allowed |
+| inference | `GET /v1/models`, `/model/info`, `/v1/model/info`; `POST /v1/` `chat/completions`, `completions`, `responses`, `messages`, `messages/count_tokens`, `embeddings` | allowed |
 | other inference | audio transcription and translation, realtime, score, rerank, pooling, classify, `v2/*`, batch | refused for now; each is a surface of its own |
 | stored state | `GET /v1/responses/{id}`, `.../cancel` | refused until keys can say whose a response is |
 | inspection | tokenize, detokenize, render and derender, `server_info`, `tokenizer_info`, `version`, `metrics`, `load` | refused: model, configuration and traffic detail for administrators |

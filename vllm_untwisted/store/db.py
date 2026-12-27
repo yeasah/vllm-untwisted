@@ -355,6 +355,9 @@ class Intent:
     modes: tuple[ModeLink, ...] = ()
     #: What it needs, to be rendered from (`requirements.py`).
     requirements: Requirements | None = None
+    #: The longest reply a harness is told to expect (`/model/info`), as `share` of the
+    #: context and at most `cap` tokens -- either None, or the whole None, for the box's.
+    output: dict | None = None
 
     def mode(self, part: str) -> ModeLink | None:
         return next((m for m in self.modes if m.as_ == part), None)
@@ -430,7 +433,32 @@ SETTINGS_DEFAULTS: dict[str, object] = {
     # models a known engine owns -- opencode takes "vllm" or "lmstudio", nothing else
     # (found by the user, 2026-12-08) -- so it can be said as one of those.
     "models_owned_by": "untwisted",
+    # The longest reply a harness is told to expect (`/model/info`'s `max_output_tokens`):
+    # this share of an intent's context, and never more than the cap. vLLM has no limit of
+    # its own short of the context; a harness given none guesses, and one given the whole
+    # context reserves it all for the reply. An intent can say otherwise (`Intent.output`).
+    "output_share": 0.25,
+    "output_cap": 32768,
 }
+
+def check_output(output: dict | None) -> dict | None:
+    """An output budget as given (`Intent.output`, the `output_*` settings): a share of
+    the context above 0 and below 1, a cap of at least one token -- either left out for
+    the box's. Nothing given is None."""
+    if not output:
+        return None
+    unknown = set(output) - {"share", "cap"}
+    if unknown:
+        raise ValueError(f"an output budget is a share and a cap, not {', '.join(unknown)}")
+    share, cap = output.get("share"), output.get("cap")
+    if share is not None and (isinstance(share, bool) or not isinstance(share, (int, float))
+                              or not 0 < share < 1):
+        raise ValueError("the output share is a fraction of the context, above 0 and below 1")
+    if cap is not None and (isinstance(cap, bool) or not isinstance(cap, int) or cap < 1):
+        raise ValueError("the output cap is a number of tokens, at least 1")
+    kept = {k: v for k, v in (("share", share), ("cap", cap)) if v is not None}
+    return kept or None
+
 
 #: What a router key may reach beyond the OpenAI endpoints (`router.py`).
 KEY_EXTRAS = ("metrics",)
@@ -831,6 +859,7 @@ class Store:
                    model: str | None = None,
                    modes: list[tuple[str, str | None]] | None = None,
                    requirements: Requirements | None = None,
+                   output: dict | None = None,
                    origin: str = "authored") -> str:
         """An intent needs a configuration linked by hand, requirements to be rendered
         from, or both -- the link then overriding the render."""
@@ -843,6 +872,7 @@ class Store:
         model_id, links = self._modes(model, modes or [])
         if requirements is not None:
             requirements = check_requirements(requirements, self, model_id)
+        output = check_output(output)
         iid = ids.mint(ids.INTENT)
         now = _now()
         self._claim_handle(handle)
@@ -855,7 +885,8 @@ class Store:
                              "model": model_id,
                              "modes": [{"mode": m.mode_id, "as": m.as_} for m in links],
                              "requirements": (requirements.to_doc()
-                                              if requirements else None)}),
+                                              if requirements else None),
+                             "output": output}),
                  origin, now, now))
         except sqlite3.IntegrityError as exc:
             self.db.rollback()
@@ -882,7 +913,9 @@ class Store:
                       modes: list[tuple[str, str | None]] | None = None,
                       requirements: Requirements | None = None,
                       clear_requirements: bool = False,
-                      clear_configuration: bool = False) -> None:
+                      clear_configuration: bool = False,
+                      output: dict | None = None,
+                      clear_output: bool = False) -> None:
         """Everything but the handle, which changes only through `change_handle`. Modes,
         when given, replace the intent's; a new base model needs its modes to match.
         Requirements, when given, replace the intent's."""
@@ -892,7 +925,8 @@ class Store:
                "model": intent.model_id,
                "modes": [{"mode": m.mode_id, "as": m.as_} for m in intent.modes],
                "requirements": (intent.requirements.to_doc()
-                                if intent.requirements else None)}
+                                if intent.requirements else None),
+               "output": intent.output}
         if clear_configuration:
             doc["configuration"] = None
         if clear_requirements:
@@ -916,6 +950,8 @@ class Store:
                              "configuration to run, or both")
         if idle_release_minutes is not None or clear_idle_release:
             doc["idle_release_minutes"] = idle_release_minutes
+        if output is not None or clear_output:
+            doc["output"] = check_output(output)
         if name is not None:
             ids.check_name(name)
         try:
@@ -1079,7 +1115,8 @@ class Store:
                       doc.get("model"),
                       tuple(ModeLink(m["mode"], m["as"]) for m in doc.get("modes", [])),
                       Requirements.from_doc(doc["requirements"])
-                      if doc.get("requirements") else None)
+                      if doc.get("requirements") else None,
+                      doc.get("output"))
 
     # -- catalogue -----------------------------------------------------------------
 
@@ -1444,6 +1481,8 @@ class Store:
             raise ValueError("models_owned_by is a name, such as untwisted, vllm or lmstudio")
         if key == "placement" and value not in ("best", "smallest"):
             raise ValueError("placement is 'best' or 'smallest'")
+        if key in ("output_share", "output_cap"):
+            check_output({key.removeprefix("output_"): value})
         if type(value) is not type(SETTINGS_DEFAULTS[key]) and not (
                 isinstance(SETTINGS_DEFAULTS[key], float) and isinstance(value, int)
                 and not isinstance(value, bool)):

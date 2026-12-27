@@ -795,6 +795,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
             modes=[_mode_out(app.state.store.get_entry(link.mode_id), link)
                    for link in intent.modes],
             requirements=_requirements_out(app.state.store, intent.requirements),
+            output=intent.output,
             runs=[{"slot": next((s.name for s in app.state.manager.slots()
                                  if s.id == r.slot_id), None),
                    "configuration": r.entry.name, "configuration_id": r.entry.id,
@@ -897,7 +898,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                 body.name, body.handle, body.configuration, description=body.description,
                 idle_release_minutes=body.idle_release_minutes, model=body.model,
                 modes=[(ref, m.as_) for ref, m in zip(refs, body.modes)],
-                requirements=_requirements_in(body.requirements))
+                requirements=_requirements_in(body.requirements),
+                output=body.output.model_dump(exclude_none=True) if body.output else None)
         except KeyError as exc:
             raise HTTPException(404, str(exc)) from exc
         except ValueError as exc:
@@ -933,6 +935,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                 requirements=_requirements_in(body.requirements),
                 clear_requirements="requirements" in body.model_fields_set
                 and body.requirements is None,
+                output=body.output.model_dump(exclude_none=True) if body.output else None,
+                clear_output="output" in body.model_fields_set and body.output is None,
                 clear_configuration="configuration" in body.model_fields_set
                 and body.configuration is None)
             if body.handle is not None:

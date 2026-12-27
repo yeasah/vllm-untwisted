@@ -213,7 +213,9 @@ async def cmd_intent(client: httpx.AsyncClient, args) -> int:
             "description": args.description,
             "idle_release_minutes": args.idle_release, "model": args.model,
             "modes": [dict(zip(("mode", "as"), m.split("=", 1))) for m in args.mode],
-            "requirements": _requirements(args)})
+            "requirements": _requirements(args),
+            "output": {k: v for k, v in (("share", args.output_share and args.output_share / 100),
+                                         ("cap", args.output_cap)) if v is not None} or None})
     elif args.action == "handle":
         r = await client.patch(f"/api/intents/{args.name}", json={
             "handle": args.handle, "keep_old": "alias" if args.alias else "retired"})
@@ -1632,6 +1634,11 @@ def build_parser() -> argparse.ArgumentParser:
                    help="a catalogue mode to expose, NAME or NAME=AS; repeatable")
     p.add_argument("--idle-release", type=float, dest="idle_release",
                    help="minutes idle before its engine is stopped (0 never)")
+    p.add_argument("--output-share", type=float, dest="output_share",
+                   help="the longest reply harnesses are told to expect, as a percent of the "
+                        "context (default: the box's)")
+    p.add_argument("--output-cap", type=int, dest="output_cap",
+                   help="... and never more than this many tokens (default: the box's)")
     p.add_argument("--alias", action="store_true",
                    help="with `handle`: keep the old handle working rather than retiring it")
     need = p.add_argument_group("requirements", "what it needs, to be rendered and fitted")

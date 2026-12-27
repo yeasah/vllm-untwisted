@@ -41,7 +41,8 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 from starlette.types import Receive, Scope, Send
 
-from vllm_untwisted import efforts, modes, placement
+from vllm_untwisted import efforts, model_info, modes, placement
+from vllm_untwisted import facts as F
 from vllm_untwisted.engine import EngineState
 from vllm_untwisted.manager import Engine, Manager, Unfitted
 from vllm_untwisted.store import ApiKey, CatalogueEntry, Intent
@@ -57,6 +58,10 @@ log = logging.getLogger(__name__)
 #: permissions will be granted in.
 ALLOWED = frozenset({
     ("GET", "/v1/models"),
+    # LiteLLM's account of what each model can do (`model_info.py`), answered here: at
+    # both paths, as LiteLLM serves it, since harnesses differ in which they ask.
+    ("GET", "/model/info"),
+    ("GET", "/v1/model/info"),
     ("POST", "/v1/chat/completions"),
     ("POST", "/v1/completions"),
     ("POST", "/v1/responses"),
@@ -64,6 +69,8 @@ ALLOWED = frozenset({
     ("POST", "/v1/messages/count_tokens"),
     ("POST", "/v1/embeddings"),
 })
+
+MODEL_INFO = frozenset({"/model/info", "/v1/model/info"})
 
 #: Endpoints a request can carry a chat template on in this vLLM. The Responses API renders
 #: with the engine's default only, and the Messages API has no field for one.
@@ -176,34 +183,83 @@ class Router:
         return JSONResponse({"status": "ok",
                              "engines": {e.id: str(e.state) for e in self.manager.live()}})
 
-    def models(self, key: ApiKey | None = None) -> Response:
+    def models(self, key: ApiKey | None = None, user_agent: str | None = None) -> Response:
         """What a client may ask for: every intent's handle, running or not -- of those its
         key may use. Availability is the appliance's to arrange, not something a client
-        should have to watch."""
+        should have to watch. With what LiteLLM lists inline beside each (`model_info`)."""
         data = []
         owner = str(self.store.settings()["models_owned_by"])
+        for intent, mode, name in self._listed(key):
+            served = self._served(intent, mode)
+            share, cap = self._output_budget(intent)
+            described = mode.description if mode is not None else intent.description
+            data.append({"id": name, "object": "model", "created": 0, "owned_by": owner,
+                         # As vLLM lists a LoRA: under the model it runs on.
+                         **({"parent": intent.handle} if mode is not None else {}),
+                         **({"max_model_len": served.context} if served.context else {}),
+                         **({"description": described} if described else {}),
+                         # Said up front, not only when a request is refused: a harness
+                         # can usually be pointed at chat completions instead.
+                         **({"endpoints": list(served.endpoints)}
+                            if served.endpoints != model_info.ENDPOINTS else {}),
+                         **model_info.inline(served, share=share, cap=cap,
+                                             user_agent=user_agent)})
+        return JSONResponse({"object": "list", "data": data})
+
+    def model_info(self, key: ApiKey | None = None, user_agent: str | None = None) -> Response:
+        """LiteLLM's `/model/info`: what each model can do, in the shape harnesses that
+        configure themselves from it read (`model_info.py`)."""
+        data = []
+        for intent, mode, name in self._listed(key):
+            share, cap = self._output_budget(intent)
+            data.append(model_info.entry(name, self._served(intent, mode), share=share,
+                                         cap=cap, user_agent=user_agent))
+        return JSONResponse({"data": data})
+
+    def _listed(self, key: ApiKey | None):
+        """Each model a key may name: an intent, then each of its modes -- as (intent,
+        mode entry or None, the name a client sends)."""
         for intent in self.store.intents():
             if key is not None and key.models is not None and intent.id not in key.models:
                 continue
-            context = self._context_of(intent)
-            sized = {"max_model_len": context} if context else {}
-            data.append({"id": intent.handle, "object": "model", "created": 0,
-                         "owned_by": owner, **sized,
-                         **({"description": intent.description}
-                            if intent.description else {})})
+            yield intent, None, intent.handle
             for link in intent.modes:
                 mode = self.store.get_entry(link.mode_id)
-                # As vLLM lists a LoRA: under the model it runs on.
-                data.append({"id": f"{intent.handle}:{link.as_}", "object": "model",
-                             "created": 0, "owned_by": owner, "parent": intent.handle,
-                             **sized,
-                             **({"description": mode.description}
-                                if mode and mode.description else {}),
-                             # Said up front, not only when a request is refused: a harness
-                             # can usually be pointed at chat completions instead.
-                             **({"endpoints": sorted(TEMPLATED)}
-                                if mode and mode.doc.get("chat_template") else {})})
-        return JSONResponse({"object": "list", "data": data})
+                if mode is not None:
+                    yield intent, mode, f"{intent.handle}:{link.as_}"
+
+    def _output_budget(self, intent: Intent) -> tuple[float, int]:
+        settings = self.store.settings()
+        own = intent.output or {}
+        return (float(own.get("share", settings["output_share"])),
+                int(own.get("cap", settings["output_cap"])))
+
+    def _served(self, intent: Intent, mode: CatalogueEntry | None) -> model_info.Served:
+        """What a model is served with: from its engine's configuration while one runs,
+        else from the configuration it would run."""
+        engine = self.manager.engine_for(intent)
+        config = engine.launched if engine is not None and engine.launched else None
+        if config is None:
+            runnable = self.manager.runnables(intent)
+            config = runnable[0].entry.config if runnable else None
+        options = dict(config.options) if config is not None else {}
+        facts = None
+        if isinstance(options.get("model"), str):
+            facts = self.store.model_facts(options["model"],
+                                           str(options.get("revision") or "main"))
+        template = (mode.doc.get("chat_template") if mode is not None else None) or ""
+        found = self.manager.efforts_for(intent)
+        return model_info.Served(
+            context=self._context_of(intent),
+            tools=bool(options.get("enable_auto_tool_choice") and options.get("tool_call_parser")),
+            vision=model_info.vision_served(
+                options, F.multimodal(facts["facts"]) if facts else None),
+            reasoning=bool(options.get("reasoning_parser")),
+            efforts=found.get(template) if found else None,
+            default_effort=mode.doc.get("default_reasoning") if mode is not None else None,
+            endpoints=(tuple(sorted(TEMPLATED))
+                       if mode is not None and mode.doc.get("chat_template")
+                       else model_info.ENDPOINTS))
 
     def _context_of(self, intent: Intent) -> int | None:
         """An intent's context length: its engine's, while one runs; otherwise what what it
@@ -248,7 +304,9 @@ class Router:
                                 "through this endpoint", type_="invalid_request_error",
                                 code="endpoint_not_allowed")
         if request.url.path == "/v1/models" and self.store.intents():
-            return self.models(key)
+            return self.models(key, request.headers.get("user-agent"))
+        if request.url.path in MODEL_INFO:
+            return self.model_info(key, request.headers.get("user-agent"))
         body = await request.body()
         doc: dict = {}
         scrubbed: list[str] = []
