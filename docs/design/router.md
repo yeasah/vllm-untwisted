@@ -60,16 +60,21 @@ default of most harnesses, among them -- while its native encoder spells `off` a
 Qwen3.8-27B's takes `medium` but not `high`; a mode's template can add efforts its model was
 never given. A harness set up by hand gets this wrong, and the request that results is a 400.
 
-So it is measured, never written down (`efforts.py`). Once an engine is up, vLLM's GPU-less
-render server is started with the configuration it runs, and one conversation is rendered at
+So it is measured, never written down (`efforts.py`). When a fit keeps a configuration for a
+slot, vLLM's GPU-less render server is started with what the intent would start with there,
+and one conversation is rendered at
 each effort, with nothing said about reasoning, and with `enable_thinking` false and true --
 once with the configuration's own template and once with each mode's. That is the request
 path a chat completion takes, so it sees what the engine sees: the renderer vLLM picks for
 the architecture, the plugin's corrections to that choice, the pinned template, and vLLM's own
 mapping of an effort onto `enable_thinking`. It reads no template, and so is the same for
 one in Python. About ten seconds, cached by the configuration less its sizing, the templates'
-pins and the software: measured again only when one of those changes. A fit's trials are
-not measured, since a render server loading beside one would disturb what it measures.
+pins and the software: measured again only when one of those changes, and so once for a
+configuration however many slots keep it. It runs after the fit's trial is down and before
+the next starts, since a render server loading beside a trial would disturb what it measures;
+and it runs at the fit, not the first start, because a harness reads `/model/info` to set
+itself up before the request that first starts an intent. What a fit did not measure -- a
+configuration linked by hand -- is measured once its engine is up.
 
 Comparing the token ids gives, for each template:
 
@@ -132,8 +137,8 @@ which harnesses that fall back to the plain list read. `litellm_params.model` is
 `hosted_vllm/<name>`: present because Roo Code skips an entry without one, and not a name
 any catalogue knows, so no harness fills in what it reads from elsewhere.
 
-Until an intent has run once its efforts are not measured (`TODO: effort-probe-at-fit`), and
-it is reported as reasoning without saying how.
+An intent linked by hand to a configuration is not measured until its engine first runs, and
+until then is reported as reasoning without saying how.
 
 ### Templates are the security boundary, and the router is the only gate
 

@@ -103,6 +103,26 @@ def base_templates(request, monkeypatch, tmp_path_factory):
     return asked
 
 
+@pytest.fixture(autouse=True)
+def effort_probes(request, monkeypatch):
+    """No reasoning-effort probe starts vLLM's render server: a test's configuration is no
+    model vLLM could load, and each attempt costs vLLM's import. Each probe is refused, as
+    one that could not run is, and returns the calls made -- unless the test supplies its
+    own probe, or is marked `real_effort_probes`."""
+    asked: list[dict] = []
+    if request.node.get_closest_marker("real_effort_probes"):
+        return asked
+    from vllm_untwisted import efforts
+
+    async def probe(config_text, env, templates, launcher, timeout=300.0):
+        asked.append({"config": config_text, "templates": dict(templates)})
+        raise RuntimeError("the suite does not start render servers")
+    monkeypatch.setattr(efforts, "probe", probe)
+    return asked
+
+
 def pytest_configure(config):
     config.addinivalue_line("markers", "real_base_templates: read base models' templates "
                                        "through hub_fetch, not the suite's stand-in")
+    config.addinivalue_line("markers", "real_effort_probes: let reasoning-effort probes "
+                                       "start vLLM's render server")

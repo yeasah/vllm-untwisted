@@ -870,44 +870,84 @@ class Manager:
 
     def _measure_efforts(self, engine: Engine) -> None:
         """An engine's efforts: from the cache, or measured in the background now that it
-        is up, with everything it reads local. Not for a fit's trial, whose measurements a
-        render server loading beside it would disturb."""
+        is up, with everything it reads local -- for what was not measured when it was
+        fitted (`measure_fitted_efforts`): a configuration linked by hand, or a cache
+        emptied since. Not for a fit's trial, whose measurements a render server loading
+        beside it would disturb."""
         if engine.intent is None or engine.trial or engine.launched is None:
             return
         key = self._effort_key(engine.intent, engine.entry)
         engine.efforts = efforts.from_stored(self.store.effort_probe(key))
         if engine.efforts is not None or key in self._probing:
             return
-        config = engine.launched
         templates_ = {"": None, **{t: engine.templates[t]
                                    for t in self._mode_templates(engine.intent)
                                    if t in engine.templates}}
+        self._probing[key] = asyncio.get_running_loop().create_task(
+            self._probe_efforts(key, engine.launched, templates_, engine.intent))
 
-        async def measure() -> None:
-            try:
-                result = await efforts.probe(config.render(), config.env, templates_,
-                                             config.launcher)
-            except Exception as exc:
-                log.warning("could not measure %s's reasoning efforts: %s",
-                            engine.intent.handle, exc)
+    async def measure_fitted_efforts(self, intent: Intent, slot_id: str) -> None:
+        """Measure the efforts of what a fit just kept for a slot, with its trial down -- so
+        a harness reading `/model/info` before the intent's first start, as one configured
+        for it does, is told them. What it would start with (`preview`), from the cache the
+        trials filled, and the templates its modes enforce at their pins. Never raises: a
+        fit is not failed by this, and a start measures what this could not."""
+        found = self.store.get_fit(intent.id, slot_id)
+        entry = self.store.get(found.config_id) if found and found.config_id else None
+        if entry is None:
+            return
+        key = self._effort_key(intent, entry)
+        if self.store.effort_probe(key) is not None:
+            return
+        if key in self._probing:
+            await asyncio.shield(self._probing[key])
+            return
+        try:
+            config = await self.preview(intent, slot_id)
+            if config.option("chat_template") is None and uses.base_template_used(
+                    self.store, intent, pins.at_held(self.store, entry.config)) is not None:
+                # Not in the cache: measured with the quant's template, it would be wrong.
+                log.warning("not measuring %s's efforts: its base template is not cached",
+                            intent.handle)
                 return
-            finally:
-                self._probing.pop(key, None)
-            self.store.put_effort_probe(key, result)
-            measured = efforts.from_stored(result)
-            # Every engine running this, not only the one that asked: another may have
-            # started while it was measured.
-            for other in list(self.engines.values()):
-                if other.efforts is None and other.intent is not None and not other.trial \
-                        and self._effort_key(other.intent, other.entry) == key:
-                    other.efforts = measured
-            engine.efforts = measured
-            refused = (measured or {}).get("")
-            if refused is not None and refused.refused:
-                log.warning("%s cannot render a chat request: %s", engine.intent.handle,
-                            refused.refused)
+            templates_: dict[str, str | None] = {"": None}
+            for t in self._mode_templates(intent):
+                pin = self.store.template_pin(t)
+                template = self.store.get_entry(t)
+                if pin is None or template is None:
+                    continue        # never started with it: its first start measures it
+                got = await templates.fetch(template.doc, config.launcher,
+                                            revision=pin["revision"])
+                if hashlib.sha256(got["text"].encode()).hexdigest() == pin["sha256"]:
+                    templates_[t] = got["text"]
+        except Exception as exc:
+            log.warning("could not prepare to measure %s's efforts: %s", intent.handle, exc)
+            return
+        task = asyncio.get_running_loop().create_task(
+            self._probe_efforts(key, config, templates_, intent))
+        self._probing[key] = task
+        await asyncio.shield(task)
 
-        self._probing[key] = asyncio.get_running_loop().create_task(measure())
+    async def _probe_efforts(self, key: str, config: EngineConfig,
+                             templates_: dict[str, str | None], intent: Intent) -> None:
+        """Run the probe, keep what it found, and give it to every engine running this."""
+        try:
+            result = await efforts.probe(config.render(), config.env, templates_,
+                                         config.launcher)
+        except Exception as exc:
+            log.warning("could not measure %s's reasoning efforts: %s", intent.handle, exc)
+            return
+        finally:
+            self._probing.pop(key, None)
+        self.store.put_effort_probe(key, result)
+        measured = efforts.from_stored(result)
+        for engine in list(self.engines.values()):
+            if engine.efforts is None and engine.intent is not None and not engine.trial \
+                    and self._effort_key(engine.intent, engine.entry) == key:
+                engine.efforts = measured
+        refused = (measured or {}).get("")
+        if refused is not None and refused.refused:
+            log.warning("%s cannot render a chat request: %s", intent.handle, refused.refused)
 
     # -- stopping -----------------------------------------------------------------
 

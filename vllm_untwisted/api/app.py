@@ -1496,6 +1496,10 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                     with contextlib.suppress(Exception):
                         software = await fp.software(DEFAULT_LAUNCHER)
                 fit.keep(app.state.store, intent, result, software=software)
+                if result.config_id:
+                    # Now, with the trial down: a harness configured for this intent reads
+                    # its efforts before the request that first starts it.
+                    await app.state.manager.measure_fitted_efforts(intent, slot.id)
                 # Whether the intent will run what was found, or a configuration of its
                 # own that overrides its fits.
                 own = app.state.manager.runnables(app.state.store.get_intent(intent.id))

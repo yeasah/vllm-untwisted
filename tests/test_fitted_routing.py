@@ -366,3 +366,42 @@ async def test_what_could_be_started_by_hand_is_each_model_and_its_free_slots(ma
         [coder] = [s for s in (await c.get("/api/engines/startable")).json() if s["handle"] == "coder"]
         assert [x["slot"] for x in coder["slots"]] == ["card1"]
         manager.engines.pop(other.id)
+
+
+async def test_what_a_fit_kept_has_its_efforts_measured_before_any_start(manager, monkeypatch):
+    """So a harness reading /model/info before the request that first starts the intent is
+    told them; and measured once for a configuration however many slots keep it."""
+    from vllm_untwisted import effort_probe, efforts
+    from test_efforts import QWEN4_JINJA
+    probes = []
+
+    async def probe(config_text, env, templates, launcher, timeout=300.0):
+        probes.append(config_text)
+        return {"schema": effort_probe.SCHEMA, "renders": {"": QWEN4_JINJA}}
+    monkeypatch.setattr(efforts, "probe", probe)
+    intent = manager.store.get_intent("Coder")
+    assert manager.efforts_for(intent) is None
+    fitted(manager.store, "card0")
+    await manager.measure_fitted_efforts(intent, manager.store.get_slot("card0").id)
+    assert not manager.engines
+    assert manager.efforts_for(intent)[""].levels == ("none", "low", "high", "xhigh")
+    assert "max_model_len: 8192" in probes[0]
+    # The same configuration kept for another slot is not measured again.
+    store = manager.store
+    i, slot = store.get_intent("Coder"), store.get_slot("card1")
+    store.put_fit(i.id, slot.id, store.get_fit(i.id, store.get_slot("card0").id).config_id,
+                  fit.TIER, store.get_fit(i.id, store.get_slot("card0").id).doc)
+    await manager.measure_fitted_efforts(intent, slot.id)
+    assert len(probes) == 1
+
+
+async def test_a_fit_whose_efforts_cannot_be_measured_is_not_failed(manager, monkeypatch):
+    from vllm_untwisted import efforts
+
+    async def probe(config_text, env, templates, launcher, timeout=300.0):
+        raise RuntimeError("the render server exited (1): no such model")
+    monkeypatch.setattr(efforts, "probe", probe)
+    intent = manager.store.get_intent("Coder")
+    fitted(manager.store, "card0")
+    await manager.measure_fitted_efforts(intent, manager.store.get_slot("card0").id)
+    assert manager.efforts_for(intent) is None
