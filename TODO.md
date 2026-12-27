@@ -474,6 +474,33 @@ The event stream is the candidate because it already exists and the status page 
 another client of it. Not fake reasoning deltas -- rejected, see
 [docs/design.md](docs/design.md).
 
+## `engine-seed` -- No sampling replayed across restarts nobody sees
+
+vLLM seeds every engine with 0, so each fresh start replays the same random stream: the Nth
+sampled reply after a restart comes out the same, temperature or not. The appliance starts
+and stops engines out of sight, so a rare sample becomes one that "reproduces at every engine
+restart" -- which points at the appliance, and once sent an investigation after a
+hallucination that looked like an injected tool result (opencode on Qwen3.8-27B with a DFlash
+drafter, 2026-12-26: the drafter's extra draws only moved which sample a fixed seed landed
+on). Unblocks telling a model's rare output from a fault in the stack.
+
+**Candidate approach:** a random seed for each start, in `Manager.prepare`, unless the
+configuration sets one -- recorded with the run, so a reproduction can be asked for by
+starting with that seed. The candidate because the seed is the whole of the replay, and
+recording it keeps reproduction possible by choice.
+
+## `request-tap` -- A key's raw requests and responses, live, if it is ever worth it
+
+Not wanted yet: recorded so the design is not lost if the balance tips. Seeing exactly what a
+harness sent and what came back, through the key's status page. Unblocks diagnosing what a
+client and the router each did to a request, without guessing.
+
+**Candidate approach:** on `request-progress`'s status page, opened with the key's secret,
+forwarding only requests that carry a header the harness opts in with, nothing stored,
+time-boxed, rendered as text only. The candidate because each part closes a way it could be
+used to read someone's conversations. See [docs/design/router.md](docs/design/router.md)
+("Seeing what a key's requests carry").
+
 ## `speculator-fitting` -- The fit chooses whether to speculate, and how far
 
 A speculator chosen by hand is fitted (2026-12-23): rendered from the catalogue, never on FA2

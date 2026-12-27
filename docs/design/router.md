@@ -255,3 +255,35 @@ to make it findable.
 `reasoning_content` deltas would show up live in most clients, and it pollutes what the
 client stores and what some send back on the next turn. It fakes a channel the model
 owns.
+
+### Seeing what a key's requests carry: a live tap, if ever
+
+Recorded 2026-12-26, as a design kept for if the balance tips; not built. Wanting the raw
+requests and responses is common -- a harness sending something odd, a rewrite that should
+have happened, a model claiming its context held what nothing sent (opencode on Qwen3.8-27B,
+the same day: a "pre-seeded tool result" with no tool call before it in the client's own
+record). It is also a way to read people's conversations, which is the reason it does not
+exist. If it ever does, it takes this shape, every part of which is there to keep it from
+becoming the way someone's data leaves:
+
+- **Authorized by the key, not by a login.** It lives on the key's status page (see
+  "Progress the API cannot carry"), opened with the key's secret. An admin cannot open it:
+  secrets are shown once and kept as hashes. What it cannot defend against is whoever has a
+  shell on the box, who runs the router and can read anything; the aim is that the feature
+  never widens that.
+- **Nothing kept.** Forwarded to the page while it is open and enabled, and dropped when the
+  page cannot keep up rather than buffered. Tapped bodies never reach an access or error log.
+- **The client opts in, per request.** Only requests carrying a header the harness is set to
+  send (`x-untwisted-tap`) are tapped, so a leaked key alone exposes nothing: without this, a
+  key's leak escalates from using the models to reading every conversation on it, live.
+  Harnesses take custom headers (opencode, the Copilot provider), and one line of config while
+  debugging is when it is wanted anyway. An unstored tap only ever serves what can be
+  reproduced, so being always available is worth little.
+- **Bounded and visible.** Enabled for minutes, never indefinitely, and ended by closing the
+  page; a tapped response says so in a header.
+- **The page treats what it shows as hostile.** Model output and pasted prompts are
+  adversarial by nature: shown as text only, never as markup, under a strict
+  Content-Security-Policy -- or the tap becomes a way to attack whoever reads it.
+- **Both sides of the router.** What the client sent and what the engine was given --
+  scrubbed, a mode's defaults applied, efforts rewritten -- since the difference is often the
+  point.
