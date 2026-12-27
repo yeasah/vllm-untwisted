@@ -6,6 +6,9 @@ Split from `docs/design.md` on 2026-12-10, as written; `docs/design.md` is now t
 
 Recorded 2026-12-02, as the plan after the fit tiers; not built.
 
+> Proposed to be replaced (2026-12-27): one ordered list of capped priorities, no hard bounds
+> but the quant and an implied floor -- [priorities.md](priorities.md).
+
 Requirements as targets invite the intent that says nothing -- all the context, no slowdown,
 every sequence at once -- and a fit that can only report it impossible. Helping a user from
 there to something a slot can do means knowing what it can do, which for an expert-cached
