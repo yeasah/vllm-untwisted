@@ -64,8 +64,10 @@ requirements:
 any quant -> context 32K -> quality default -> performance 70% -> concurrency 4 -> KV
 precision fp8 -> context best possible.
 
-The quality default: without evals, a bit rate that grows with model size, as
-`untwisted practical` reasons; with evals, the best KLD available at that bit rate.
+The quality default: without evals, a bit rate that **shrinks** as the model grows, as
+`untwisted practical` reasons -- 4 bpw under 5B parameters, 3 between, 2 from 100B: small
+models are badly hurt by low rates, large ones tolerate them (`practical.Params`). With
+evals, the best KLD available at that bit rate.
 
 ## Semantics
 
@@ -91,8 +93,18 @@ Without any floor, a slot that can barely load the weights would get a few token
 context -- useless for anything, and worse than no fit. Hard thresholds in the list would
 fix that and wreck the point: a user who writes "maximum context, always" would mean "as
 much as you can" and get "nothing on a small card". So the list stays soft, and there is one
-**implied absolute minimum**: a context below which no fit is kept (8K to start), set in
-Advanced, not in the list. `min_slot_gib` stays beside it, for slots not worth fitting.
+**implied absolute minimum**: a context below which no fit is kept, set in Advanced, not in
+the list. `min_slot_gib` stays beside it, for slots not worth fitting.
+
+**By use**, since what is viable depends on it (the intent's `use`, which already weighs
+quality by its mix):
+
+- **Chat: 8K.** A conversation is usable in that.
+- **Agentic: 16K at the very least, 24K by default.** A harness spends much of a session
+  before it starts: opencode's system prompt is 8.4K tokens, 5.4K of them tool definitions,
+  with its tool optimization on (the user, 2026-12-27). On top of that a task needs working
+  room for its own context and tool returns, and the harness's compaction keeps a margin
+  free -- 16K leaves under 8K for all of it.
 
 ## The attributes
 
@@ -187,6 +199,7 @@ Mechanical, and judged against the migrated list so nothing needs refitting on d
 
 ## Open
 
-- The floor's default, and whether anything but context wants one.
+- The agentic floor's default between 16K and 32K, and whether anything but context wants a
+  floor.
 - How the per-item report shows an estimate that would need another start to measure.
 - Where concurrency's throughput mode is best placed.
