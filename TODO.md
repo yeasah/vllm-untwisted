@@ -490,31 +490,36 @@ used to read someone's conversations. See [docs/design/router.md](docs/design/ro
 
 ## `speculator-fitting` -- The fit chooses whether to speculate, and how far
 
-A speculator chosen by hand is fitted (2026-12-23): rendered from the catalogue, never on FA2
-(Triton held to 7 drafts, FlashInfer where Triton refuses), never with turboquant KV, its
-weights and KV counted, and each start probed at no context and at depth
-(`speculation.probe`), a collapse flagged. Its slowdown is judged by its experts' placement,
-at the resident time measured without one; spec starts teach no resident time.
+A speculator chosen by hand is fitted (2026-12-23 to 26):
 
-What remains, the crux (the user, 2026-12-23):
+- Rendered from the catalogue, its drafted length what its drafter declares where the
+  catalogue gives none; never on FA2 (Triton, held to 7 verified; FlashInfer where Triton
+  refuses), its own drafter off FlashInfer where Triton takes it; never with turboquant KV.
+- Its weights and KV counted, a drafter's sliding layers in the sliding shape.
+- Each start probed, warmed, without thinking, at no context and at depth (1,024 tokens on a
+  novel; `speculation.probe`); a collapse flagged.
+- Its length by batch planned (4a, `speculation.plan`): plain decode timed at 1 to 32
+  streams, E(k) from the probe, the verify calibrated to the probe's step -- a block drafter
+  drafting its whole block and verifying the schedule's length of it, its drafting told
+  from its verify by a second step where the first prediction misses. Rendered as
+  `num_speculative_tokens_per_batch_size`; a short restart takes the free context it holds.
+- Predicted against measured in `untwisted calibration`.
 
-- **A holistic slowdown.** The bound is on effective speed against the model fully resident
-  with no speculator, not on placement alone: a 30% expert cache with a draft head that nets
-  15% is preferred over a 20% cache with none, under a 25% bound. Needs the speculator's gain
-  predicted for unstarted points -- acceptance (portable, pre-measured in the catalogue) and
-  the verify step's cost, which a plain decode at concurrency B(k+1) prices, expert traffic
-  included.
-- **The choice itself**: which speculator, if any, and its draft length, from the intent; a
-  way to force it off; manual until it is reliable.
-- **vLLM's knobs**: `num_speculative_tokens_per_batch_size` (k by batch, 0 past the
-  crossover) and a drafter `max_model_len` (speculation skipped past it, unconfirmed here).
+What remains is absorbed by [docs/design/priorities.md](docs/design/priorities.md):
+performance there is decode at one stream against the model fully resident without a
+speculator, so the holistic slowdown (4b) and the choice of speculator (4c) are one
+attribute's to optimize, after the priorities' migration. Besides:
+
 - **A prompt set** for acceptance: one prose prompt flatters it; code and tool calls differ.
 - Turboquant with a speculator stays banned until its wrong output is understood.
 - **Batch schedules and MTP** (2026-12-25): with `num_speculative_tokens_per_batch_size`, this
   vLLM's MTP drafter fails its warmup (`TargetDependentARSpeculator._prefill` given
   `num_speculative_steps`); the fit falls back to the length that pays alone. DFlash2 takes
-  schedules. Open upstream issues and PRs on the schedule exist; when one lands, MTP
-  schedules start and are kept with no change here.
+  schedules. Open upstream issues and PRs exist; when one lands, MTP schedules start and are
+  kept with no change here.
+- Refusals learned within one fit only -- Triton not taking a drafter or a target, a drafter
+  on FlashInfer: each first fit of a model and dtype pays a start to find them again.
+- A drafter `max_model_len` (speculation skipped past it): unconfirmed here.
 
 ## `recipe-render` -- Recipes generated, not gathered by hand
 
