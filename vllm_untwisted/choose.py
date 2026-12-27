@@ -82,6 +82,10 @@ class Point:
     #: quality items in a measure of their own.
     bits: float | None = None
     scores: dict | None = None
+    #: Its concurrency, where points vary in it (a list's concurrency item): sequences at
+    #: once and the KV reserve, each a context's worth. None: the intent's own.
+    sequences: int | None = None
+    reserve: float | None = None
 
     @property
     def holds(self) -> bool:
@@ -89,8 +93,9 @@ class Point:
         return self.feasible or self.slow
 
     @property
-    def key(self) -> tuple[str | None, str, int]:
-        return (self.quant, self.kv_cache_dtype, self.context)
+    def key(self) -> tuple:
+        base = (self.quant, self.kv_cache_dtype, self.context)
+        return base if self.sequences is None else (*base, self.sequences, self.reserve)
 
     def to_doc(self) -> dict:
         return {"quant": self.quant, "quality": self.quality,
@@ -99,7 +104,9 @@ class Point:
                 "token_ms": None if self.token_ms is None else round(self.token_ms, 2),
                 "slowdown": None if self.slowdown is None else round(self.slowdown, 4),
                 "vram_share": None if self.vram_share is None else round(self.vram_share, 3),
-                "kv_tokens": self.kv_tokens, "measured": self.measured}
+                "kv_tokens": self.kv_tokens, "measured": self.measured,
+                **({"sequences": self.sequences, "kv_reserve": self.reserve}
+                   if self.sequences is not None else {})}
 
 
 @dataclass(frozen=True, slots=True)
@@ -371,16 +378,42 @@ def point(base: Base, dtype: str, context: int, *, max_slowdown: float,
                  token_ms=token, slowdown=slowdown, vram_share=placement.share, slow=not ok)
 
 
+def concurrency_ladder(sequences: int, reserve: float) -> list[tuple[int, float]]:
+    """The concurrencies a list's concurrency item is reached for through: sequences doubling
+    up to what it asks, each with one context's KV and with the reserve asked -- what a slot
+    that cannot hold all of it may still hold some of (the user, 2026-12-27)."""
+    steps, n = [], 1
+    while n < sequences:
+        steps.append(n)
+        n *= 2
+    steps.append(sequences)
+    out = []
+    for s in steps:
+        for r in sorted({1.0, min(float(reserve), float(s))}):
+            out.append((s, r))
+    return out
+
+
 def predict(base: Base, *, floor: int, max_context: int | None, max_slowdown: float,
             dtypes: Sequence[str], prefer_context: bool,
-            variants: Sequence[Variant] | None = None) -> list[Point]:
+            variants: Sequence[Variant] | None = None,
+            ladder: Sequence[tuple[int, float]] | None = None) -> list[Point]:
     """Every point worth ranking, predicted from the base -- for each variant, if a quant
     is chosen by a rule. Above the floor only when context is preferred: otherwise a longer
     one is never chosen, and is not predicted."""
     if variants:
         return across(base, variants, lambda b: predict(
             b, floor=floor, max_context=max_context, max_slowdown=max_slowdown,
-            dtypes=dtypes, prefer_context=prefer_context))
+            dtypes=dtypes, prefer_context=prefer_context, ladder=ladder))
+    if ladder:
+        # Each concurrency of the ladder as its own base: its sequences' windows, its reserve.
+        out = []
+        for s, r in ladder:
+            at = replace(base, sequences=s, kv_reserve=r)
+            out += [replace(p, sequences=s, reserve=r) for p in predict(
+                at, floor=floor, max_context=max_context, max_slowdown=max_slowdown,
+                dtypes=dtypes, prefer_context=prefer_context)]
+        return out
     limit = max_context or floor
     points = []
     for dtype in dtypes:
@@ -676,6 +709,18 @@ def priority_cap(item, defaults: dict | None = None) -> float | None:
     return None
 
 
+def concurrency_value(p: Point, target: dict | None) -> tuple:
+    """A point's concurrency against what an item asks: sequences, then reserve, each capped
+    at the item's -- the best possible where it asks none. A point not varied in it is the
+    intent's own, which meets it."""
+    if p.sequences is None:
+        return (float("inf"), float("inf"))
+    s, r = float(p.sequences), float(p.reserve or 1.0)
+    if not target:
+        return (s, r)
+    return (min(s, float(target["sequences"])), min(r, float(target.get("kv_reserve", 1.0))))
+
+
 def best_by(points: Iterable[Point], items, *, floor: int = 0,
             defaults: dict | None = None) -> Point | None:
     """The point a list of priorities chooses (`docs/design/priorities.md`): among those that
@@ -689,6 +734,13 @@ def best_by(points: Iterable[Point], items, *, floor: int = 0,
         if not cand:
             break
         cap = priority_cap(item, defaults)
+        if item.attribute == "concurrency":
+            # Sequences first, then the reserve: each capped at what is asked, apart.
+            t = item.target or {}
+            capped = [(p, concurrency_value(p, t)) for p in cand]
+            top = max(v for _, v in capped)
+            cand = [p for p, v in capped if v == top]
+            continue
         valued = [(p, v) for p in cand if (v := priority_value(p, item, defaults)) is not None]
         if not valued:
             continue
@@ -746,8 +798,12 @@ def recalibrated(points: list[Point], at: Point, tokens: int, *, reserve: float,
         return points
     factor = tokens / at.kv_tokens
 
-    def needs(context: int) -> int:
-        return math.ceil(context * (promised(base, context, reserve) if base else reserve))
+    def needs(context: int, p: Point | None = None) -> int:
+        # At the point's own concurrency, where points vary in it.
+        r = reserve if p is None or p.reserve is None else p.reserve
+        b = base if base is None or p is None or p.sequences is None \
+            else replace(base, sequences=p.sequences)
+        return math.ceil(context * (promised(b, context, r) if b else r))
     # Short of the prediction, the miss is room too -- activations grown with context, which
     # no start at the base's context saw: every other KV type has as many bytes less, in its
     # own tokens, by how far its context is past the base's. Muse-Glimmer's 4.00bpw with
@@ -780,13 +836,13 @@ def recalibrated(points: list[Point], at: Point, tokens: int, *, reserve: float,
                 out.append(p)
                 continue
             held = max(p.kv_tokens - lost, 0)
-            need = needs(p.context)
+            need = needs(p.context, p)
             ok = need <= held
             out.append(replace(p, kv_tokens=held, feasible=ok, slow=p.slow and ok,
                                why=None if ok else f"{held:,} tokens of KV, {need:,} needed"))
             continue
         held = int(p.kv_tokens * factor)
-        need = needs(p.context)
+        need = needs(p.context, p)
         ok = need <= held
         out.append(replace(p, kv_tokens=held, feasible=ok, slow=p.slow and ok,
                            why=None if ok else f"{held:,} tokens of KV, {need:,} needed"))

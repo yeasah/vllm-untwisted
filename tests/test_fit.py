@@ -3833,3 +3833,27 @@ async def test_an_intent_with_a_list_of_its_own_is_fitted_by_it(box):
     await run_fit(c, app, slot="card0")
     kept = store.get("Coder @ card0").config
     assert kept.option("kv_cache_dtype") == "fp8" and kept.option("max_model_len") >= 262144 * 0.9
+
+
+async def test_concurrency_in_a_list_is_reached_for_as_far_as_the_slot_holds(box):
+    """Soft, as every item: four at once each with its own 128K can not be held on a slot
+    whose fp8 holds 344K tokens -- four sharing a context's KV can, and are kept, rather than
+    no fit or one at a time (the user, 2026-12-27). Two each with their own can be held."""
+    from vllm_untwisted.priorities import Priority
+    c, store, app = box
+    req = store.get_intent("Coder").requirements
+    store.update_intent("Coder", requirements=dataclasses.replace(req, priorities=(
+        Priority("context", 131072), Priority("concurrency", {"sequences": 4, "kv_reserve": 4.0}),
+        Priority("context"))))
+    await run_fit(c, app, slot="card0")
+    kept = store.get("Coder @ card0").config
+    assert kept.option("max_num_seqs") == 4 and kept.option("max_model_len") >= 131072
+    store.update_intent("Coder", requirements=dataclasses.replace(req, priorities=(
+        Priority("context", 131072), Priority("concurrency", {"sequences": 2, "kv_reserve": 2.0}),
+        Priority("context"))))
+    await run_fit(c, app, slot="card0")
+    kept = store.get("Coder @ card0").config
+    assert kept.option("max_num_seqs") == 2 and kept.option("max_model_len") >= 131072
+    [f] = (await c.get("/api/intents/Coder/fits")).json()
+    held = [a for a in f["attempts"] if a["outcome"] == "fits"][-1]
+    assert held["tokens"] >= 2 * kept.option("max_model_len")

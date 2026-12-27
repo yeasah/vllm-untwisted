@@ -557,6 +557,18 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                       kv_reserve=float(conc.get("kv_reserve", 1.0)),
                       prefer=("context",), steady_slowdown=0.0)
         prefer = ("context",)      # every context predicted: the list reaches for it
+    # The concurrencies a list's concurrency items are reached for through, its largest the
+    # top (`choose.concurrency_ladder`); none without a list -- the intent's own, a bound.
+    ladder = None
+    if items:
+        asked = [p.target for p in items if p.attribute == "concurrency" and not p.best]
+        top_s = max([int(t["sequences"]) for t in asked] or [req.concurrency])
+        top_r = max([float(t.get("kv_reserve", 1.0)) for t in asked] or [req.kv_reserve])
+        ladder = C.concurrency_ladder(top_s, top_r)
+
+    def at_concurrency(p: C.Point) -> C.Point:
+        """A point measured at the intent's own concurrency, keyed as a ladder's is."""
+        return replace(p, sequences=req.concurrency, reserve=req.kv_reserve) if ladder else p
 
     def pick(points):
         """The point the intent's list or its order chooses."""
@@ -1287,7 +1299,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
             result.interrupted = None       # what held is still a finding
             return points, set()
         mine = rebased(options, options[key].variant)
-        tag2 = lambda p: C.tagged([p], mine[key].variant)[0]   # noqa: E731
+        tag2 = lambda p: at_concurrency(C.tagged([p], mine[key].variant)[0])   # noqa: E731
         if two.outcome != FITS:
             _publish_attempt(publish, intent, slot, two, of)
             if two.outcome == HINDERED:
@@ -1315,7 +1327,8 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         fresh = C.predict(grid2, floor=req.context, max_context=max_context,
                           max_slowdown=req.max_slowdown, dtypes=dtypes,
                           prefer_context="context" in prefer,
-                          variants=[mine[k].variant for k in sorted(no_room) if k in mine])
+                          variants=[mine[k].variant for k in sorted(no_room) if k in mine],
+                          ladder=ladder)
         fresh = [p if p.kv_cache_dtype in by_quant.get(p.quant, {}) or not p.feasible
                  else replace(p, feasible=False,
                               why=f"{p.quant} renders no {p.kv_cache_dtype} configuration here")
@@ -1447,7 +1460,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         own = options[rep_key].variant if options else None
 
         def tag(p: C.Point) -> C.Point:
-            return C.tagged([p], own)[0]
+            return at_concurrency(C.tagged([p], own)[0])
 
         grid = _base(attempt, est, moe, link, req, quant=rep_key, ranks=ranks,
                      floor=kv_bytes(attempt.kv_cache_dtype) if kv_bytes else None,
@@ -1469,7 +1482,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                 points += C.predict(grid, floor=req.context,
                                     max_context=max_context, max_slowdown=req.max_slowdown,
                                     dtypes=dtypes, prefer_context="context" in prefer,
-                                    variants=group)
+                                    variants=group, ladder=ladder)
         # A quant that renders no configuration with a dtype cannot be started with it.
         points = [p if p.quant is None or p.kv_cache_dtype in by_quant.get(p.quant, {})
                   or not p.feasible else replace(p, feasible=False,
@@ -1535,6 +1548,16 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
             cand = by_quant[top.quant][top.kv_cache_dtype]
             need = replace(req, context=top.context)
             config = cand.config.with_options(max_model_len=top.context)
+            if top.sequences is not None:
+                # At the point's own concurrency: as many at once, its reserve the expert
+                # cache's to plan by, and judged by what it promises.
+                need = replace(need, concurrency=top.sequences, kv_reserve=top.reserve)
+                config = config.with_options(
+                    max_num_seqs=top.sequences,
+                    performance_mode="throughput" if top.sequences > R.THROUGHPUT_PAST else None)
+                if "EXL3_KV_RESERVE" in config.env:
+                    config = replace(config, env={**config.env,
+                                                  "EXL3_KV_RESERVE": f"{round(top.reserve, 3):g}"})
             chosen = Attempt(len(result.attempts) + 1, top.kv_cache_dtype,
                              round(cand.estimate.offloaded / GiB, 2), choice=True,
                              context=top.context, quant=top.quant,

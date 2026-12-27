@@ -149,3 +149,18 @@ def test_quality_in_a_measure_of_its_own_and_the_default_as_resolved():
     # Unscored goes behind scored.
     unknown = pt("auto", 32768)
     assert best_by([unknown, lo], (Priority("quality", None, "kld"), Priority("context"))) is lo
+
+
+def test_concurrency_is_reached_for_sequences_first_then_reserve():
+    from vllm_untwisted.choose import Point, best_by, concurrency_ladder
+    assert concurrency_ladder(4, 1.5) == [(1, 1.0), (2, 1.0), (2, 1.5), (4, 1.0), (4, 1.5)]
+    assert concurrency_ladder(1, 1.0) == [(1, 1.0)]
+
+    def at(s, r, ctx=32768):
+        return Point("fp8", ctx, True, sequences=s, reserve=r)
+    item = Priority("concurrency", {"sequences": 4, "kv_reserve": 1.5})
+    # Four sharing one context's KV over two each with more: sequences first.
+    assert best_by([at(2, 1.5), at(4, 1.0)], (item, Priority("context"))).sequences == 4
+    # Past what is asked, as good as it -- the next item decides.
+    got = best_by([at(4, 1.5, 32768), at(8, 2.0, 16384)], (item, Priority("context")))
+    assert (got.sequences, got.context) == (4, 32768)
