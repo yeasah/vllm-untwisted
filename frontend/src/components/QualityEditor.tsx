@@ -87,7 +87,7 @@ function BitRates({ item, onChange, ctx }: {
                   onClick={() => onChange({ ...item, target: b })}>{b.toFixed(2)}</button>
         ))}
       </div>
-      <label>at least
+      <label className="field">at least
         <input aria-label="quality" type="number" min={0} step={0.25} value={target ?? ""}
                onChange={(e) => {
                  const v = Number(e.target.value);
@@ -118,6 +118,9 @@ function Figures({ item, onChange, metric, members, family, use, familyName }: {
   const limit: Limit = ref ? { metric, no_worse_than: ref }
     : lower ? { metric, at_most: value ?? 0 } : { metric, at_least: value ?? 0 };
   const scored = family.filter((m) => valueOf(m, metric, use) != null);
+  // KLD as itself, to four figures; the shares as percentages, to a tenth.
+  const pct = metric !== "kld";
+  const shown = value == null ? "" : pct ? +(value * 100).toFixed(1) : +value.toPrecision(4);
   return (
     <>
       {members.length > 0 && (
@@ -128,13 +131,16 @@ function Figures({ item, onChange, metric, members, family, use, familyName }: {
                         : { ...item, target: { no_worse_than: m.label } })} />
       )}
       <div className="row">
-        <label>{lower ? "at most" : "at least"}
-          <input aria-label="quality" type="number" min={0} step={metric === "kld" ? 0.001 : 0.005}
-                 value={ref ? "" : value ?? ""} placeholder={ref ? formatMetric(metric, value) : undefined}
+        <label className="field">{lower ? "at most" : "at least"}
+          <input aria-label="quality" type="number" min={0} max={pct ? 100 : undefined}
+                 step={pct ? 0.1 : 0.001} value={ref ? "" : shown}
+                 placeholder={ref ? String(shown) : undefined}
                  onChange={(e) => {
                    const v = Number(e.target.value);
-                   if (Number.isFinite(v) && v >= 0) onChange({ ...item, target: v });
-                 }} /> {METRIC_LABELS[metric]}
+                   if (Number.isFinite(v) && v >= 0 && (!pct || v <= 100)) {
+                     onChange({ ...item, target: pct ? v / 100 : v });
+                   }
+                 }} />{pct ? "%" : ""} {METRIC_LABELS[metric]}
         </label>
         {ref && <span>no worse than <b>{shortLabel(ref)}</b> ({formatMetric(metric, value)})</span>}
       </div>

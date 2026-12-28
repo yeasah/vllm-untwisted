@@ -101,6 +101,24 @@ describe("priority list", () => {
     expect(within(dialog).getByText(/1 of the 2 exl3 quants scored meet it/)).toBeTruthy();
   });
 
+  it("shows a figure taken from the chart to four places, and shares as percentages", () => {
+    const members = [member("org/m@3.0bpw", 10, 0.0234567891), member("org/m@4.0bpw", 13, 0.0123456789)];
+    const list = mount([{ attribute: "quality", target: 0.0234567891, measure: "kld" }, { attribute: "context", best: true }],
+                       { bits: [3, 4], defaultBits: 3, members, use: "chat", family: "exl3" });
+    fireEvent.click(screen.getByLabelText("edit quality"));
+    const box = within(screen.getByRole("dialog")).getByLabelText("quality") as HTMLInputElement;
+    expect(box.value).toBe("0.02346");
+    expect(list.get()[0].target).toBe(0.0234567891);           // kept as it was taken
+    cleanup();
+    const shares = mount([{ attribute: "quality", target: 0.9, measure: "retention" }, { attribute: "context", best: true }],
+                         { bits: [], defaultBits: null, members: [], use: "chat", family: "exl3" });
+    fireEvent.click(screen.getByLabelText("edit quality"));
+    const pctBox = within(screen.getByRole("dialog")).getByLabelText("quality") as HTMLInputElement;
+    expect(pctBox.value).toBe("90");
+    fireEvent.change(pctBox, { target: { value: "92.5" } });
+    expect(shares.get()[0].target).toBeCloseTo(0.925);
+  });
+
   it("edits concurrency in its editor, requests first, and says what it comes to", () => {
     const list = mount();
     fireEvent.click(screen.getByLabelText("edit concurrency"));
