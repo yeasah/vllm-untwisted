@@ -520,7 +520,11 @@ attribute's to optimize (its step 5):
   there are several, from what is known before a start (the user, 2026-12-28): VRAM tight,
   the cheap built-in quantized MTP head where there is one; VRAM plentiful, the finest
   speculator it can buy -- the drafter's weights and KV against the room the list's earlier
-  items leave, not the fanciest first and down.
+  items leave, not the fanciest first and down. More precisely, with an expert cache: there a
+  drafter's VRAM is expert slots given up, the cost that most offsets its gain. Ornith-1.5-
+  35B-A3B on single (2026-12-28): its own MTP head 1.31x measured alone (1.24x predicted,
+  drafting 32 ms a step), where DFlash2's drafter came to 0.66x before scheduling (51.7 ms a
+  step) and was scheduled off at every batch.
 
 Besides:
 
