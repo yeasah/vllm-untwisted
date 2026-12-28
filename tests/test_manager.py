@@ -101,3 +101,36 @@ async def test_one_start_is_one_run_even_when_the_engine_dies(manager):
 async def test_an_unknown_configuration_is_an_error(manager):
     with pytest.raises(KeyError):
         await manager.start("nope")
+
+
+async def test_a_stop_waits_until_its_processes_hold_nothing_on_its_cards(manager, monkeypatch):
+    """The slot's budget is the next engine's: memory a stopped engine's processes still
+    hold is not free yet -- LFM3-1.7B's next start found free memory rise under its
+    profiling, and failed (2026-12-28). Its own processes asked after, not the card's
+    free memory, which whatever else runs moves as it likes."""
+    import time
+    from types import SimpleNamespace
+    from vllm_untwisted import manager as M
+    monkeypatch.setattr(M, "RELEASE_POLL_S", 0.01)
+    manager.gpus = [SimpleNamespace(index=0, uuid="GPU-a"), SimpleNamespace(index=1, uuid="GPU-b")]
+    engine = SimpleNamespace(id="e1", slot=SimpleNamespace(gpus=[0]))
+    asked = []
+
+    def held():
+        asked.append(1)
+        # Another process on the card, and one of ours on a card the slot does not use:
+        # neither is waited on. Ours on its card, for three asks.
+        return {"GPU-a": {999: 5.0, **({101: 1.2} if len(asked) <= 3 else {})},
+                "GPU-b": {102: 3.0}}
+    manager.processes_on = held
+    await manager._released(engine, {101, 102})
+    assert len(asked) == 4
+    # Never let go: given up on after a while, not waited on for ever.
+    monkeypatch.setattr(M, "RELEASE_WAIT_S", 0.05)
+    manager.processes_on = lambda: {"GPU-a": {101: 1.2}}
+    began = time.monotonic()
+    await manager._released(engine, {101})
+    assert time.monotonic() - began < 1.0
+    # Nothing to ask after, or no way to ask: at once.
+    manager.processes_on = None
+    await manager._released(engine, {101})

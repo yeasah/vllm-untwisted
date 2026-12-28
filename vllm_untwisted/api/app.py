@@ -654,6 +654,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
     # only where the manager knows its cards by UUID -- tests' stand-in cards are not.
     if any(g.uuid for g in app.state.manager.gpus):
         app.state.manager.free_now = lambda: {x.uuid: x.free_gib for x in app.state.sampler()}
+        app.state.manager.processes_on = lambda: {x.uuid: x.procs for x in app.state.sampler()}
 
     # Engine output goes straight onto the stream, with the engine it came from.
     app.state.manager.log_sinks.append(

@@ -814,3 +814,23 @@ file; run with podman on the plugin's 0.12 image, a request through the router a
 Every compiler cache moved onto the cache volume -- the CUDA driver's JIT cache above all --
 took a warm start from 191 s to 17 s. On the plugin's 0.13 a fit runs in the container,
 probe and trim included. What remains: pinning the base by digest, once one is published.
+
+## `profiling-shared-cards` -- vLLM's memory profiling assumes a card of its own
+
+vLLM profiles an engine's memory by the card's free memory before and after a dummy pass,
+assuming nothing else on the card changes meanwhile (`gpu_worker.py`, "other processes
+using the same GPU did not change their memory usage"). On a shared card -- partial-card
+slots, a desktop -- that cannot be arranged: a running engine's transients never stop
+(the user, 2026-12-28). Memory let go mid-profile fails the start ("Error in memory
+profiling"; retried once by a fit, 2026-12-28); memory taken mid-profile passes silently,
+counted as the engine's own overhead, its KV the smaller -- and a fit measuring then
+records the smaller. A stopped engine's own memory is waited out before the next starts
+(`Manager._released`). What would remove the dependence, agreed (the user, 2026-12-28):
+fits profile, serialized; served starts of a kept configuration pin `kv_cache_memory_bytes`
+to its fit's final KV (`Attempt.kv_gib`, rounded up) and turn the extensible cache off --
+which otherwise grows after warmup from the card's free memory then, a second measure a
+neighbour moves. Not for the expert cache until the plugin takes it: its
+`determine_available_memory` wrapper carves its slots from what profiling reports, and
+would carve them from the pinned KV. vLLM's own `VLLM_ENABLE_STARTUP_PLAN` does not suit:
+it saves the low "requested" suggestion, and applies only where the card is as free as
+when it was recorded -- not so on a shared card with its neighbour running.

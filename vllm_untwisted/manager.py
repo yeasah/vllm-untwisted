@@ -132,6 +132,10 @@ SHRINK_GIB = 1.0
 
 #: How long after an engine leaves a card its memory is taken as still ours in transit.
 SETTLE_SECONDS = 10.0
+#: How long a stop waits for its engine's processes to hold nothing on its cards, and how
+#: often it asks (`Manager._released`).
+RELEASE_WAIT_S = 30.0
+RELEASE_POLL_S = 0.25
 
 
 class NoRoom(Exception):
@@ -290,6 +294,10 @@ class Manager:
         #: What each card has free now, by UUID -- to check, as an engine is placed, that a
         #: share of a card something else uses is really there. None where it cannot be asked.
         self.free_now: Callable[[], dict[str, float]] | None = None
+        #: And the GiB each process holds on each card, by UUID then PID -- to wait, as an
+        #: engine stops, until its processes hold nothing there (`_released`). None where
+        #: the driver cannot be asked, or does not list processes (WSL).
+        self.processes_on: Callable[[], dict[str, dict[int, float]]] | None = None
 
         self.engines: dict[str, Engine] = {}
         #: When an engine last left each card, by UUID: its memory is still being given
@@ -972,7 +980,11 @@ class Manager:
         record = engine.supervisor.record
         failure = record.failure if record else None
         served = record is not None and record.ready_at is not None
+        # Its processes, named before they go: what must hold nothing on its cards before
+        # they are the next engine's (`_released`).
+        pids = set(engine.session.survivors()) if engine.session is not None else set()
         await engine.supervisor.stop(grace)
+        await self._released(engine, pids)
         if state_before is EngineState.READY:
             self.store.close_run(engine.id, outcome=STOPPED)
         elif state_before is EngineState.FAILED and failure is not None and served:
@@ -982,6 +994,27 @@ class Manager:
                                  failure_summary=failure.summary)
         self.engines.pop(engine.id, None)
         self._forget(engine)
+
+    async def _released(self, engine: Engine, pids: set[int]) -> None:
+        """Until the stopped engine's processes hold nothing on its cards, `RELEASE_WAIT_S`
+        at most: the slot's budget is the next engine's, and memory a process is still
+        giving back is not yet free -- LFM3-1.7B's next start on dual found free memory rise
+        under its profiling, and failed (the user, 2026-12-28). Asked of its own processes,
+        not of the card's free memory, which whatever else runs moves as it likes."""
+        if not pids or self.processes_on is None:
+            return
+        cards = {g.uuid for g in self.gpus if g.uuid and g.index in engine.slot.gpus}
+        deadline = time.monotonic() + RELEASE_WAIT_S
+        while time.monotonic() < deadline:
+            try:
+                held = await asyncio.to_thread(self.processes_on)
+            except Exception:
+                return
+            if not any(pid in (held.get(u) or {}) for u in cards for pid in pids):
+                return
+            await asyncio.sleep(RELEASE_POLL_S)
+        log.warning("%s: its processes still held memory on its cards %gs after it stopped",
+                    engine.id, RELEASE_WAIT_S)
 
     def kill(self, engine_id: str | None = None) -> None:
         """Escalate: SIGKILL one engine's session, or every engine's. Synchronous, for a
