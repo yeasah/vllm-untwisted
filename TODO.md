@@ -514,9 +514,18 @@ attribute's to optimize (its step 5):
   performance (`choose.performance`): the base start's probe against its plain decode as
   predicted, else what earlier fits of the model with it kept (the slot's own first), else
   none. Kept with the fit (`kept.speedup`), measured where the scheduled start was probed.
-- **5b:** the fit chooses the speculator, none among the options. An unknown one is probed
-  only where the list could gain from it; acceptance kept across fits so a refit probes
-  nothing new; a drafter downloaded only as the quant rule allows. **Which first**, where
+- **5b, done (2026-12-28):** with `choose_speculator` (a new intent's default, by list
+  only; stored intents keep what they had), each quant is an option again with each
+  speculator usable without a download -- the model's own MTP head where the checkpoint
+  keeps one, a drafter already cached -- its drafter's weights, KV a token and KV shape
+  its own, and its speedup what earlier fits kept, else provisioned (`PROVISIONAL_SPEEDUP`)
+  for the first never measured in the order of trial (`speculation.trial_order`). The base
+  start is plain, its decode timed; a confirm start of a speculator's option measures its
+  speedup by its probe, every point of it takes that, and one that lost provisions the
+  next. Declining is the plain option winning: no drafter kept. Open: the order's `depth`
+  is not yet worked out before a start (`decode_cost.useful_depth` has no placement then);
+  learned drafting ms are not yet kept apart from speedups; a schedule that comes to none
+  at every batch still keeps the drafter loaded. **Which first**, where
   there are several, from what is known before a start (the user, 2026-12-28): VRAM tight,
   the cheap built-in quantized MTP head where there is one; VRAM plentiful, the finest
   speculator it can buy -- the drafter's weights and KV against the room the list's earlier

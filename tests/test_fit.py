@@ -381,6 +381,9 @@ async def test_a_fit_is_judged_against_what_it_kept(box):
     assert stale == ["the intent's features have changed"]
     stale, _ = await judged(c, store, speculator={"method": "mtp"})
     assert stale == ["the intent's speculator has changed"]
+    # The fit choosing one now: what it kept holds, and a refit may do better.
+    stale, better = await judged(c, store, choose_speculator=True)
+    assert stale == [] and "the fit may now choose a speculator" in better
 
 
 async def test_a_fit_from_before_it_recorded_what_it_kept_is_judged_strictly(box):
@@ -4013,3 +4016,57 @@ def test_a_point_s_performance_is_said_with_its_speculator_s_part():
     sped = C.Point("fp8", 120832, True, slowdown=0.06, speedup=0.66)
     assert fit.performance_said(sped) == "~62% of base (~94% plain, its speculator 0.66x)"
     assert fit.performance_said(C.Point("fp8", 120832, True, slowdown=0.06)) == "~94% of base"
+
+
+async def test_the_fit_chooses_a_speculator_only_where_the_list_gains_from_it(box, monkeypatch):
+    """Each quant again with the model's own MTP head, an option of its own: never measured,
+    provisioned a gain, so chosen where performance past plain decode is asked -- and then
+    probed, its measured speedup kept with the fit. Where nothing asks for performance, the
+    head is memory for nothing, and none is chosen (docs/design/priorities.md, step 5)."""
+    from vllm_untwisted.priorities import Priority
+
+    async def with_head(store, repo, revision, launcher, degrees=(), plugin=None, refresh=False):
+        return facts(weights=6.0, layers=4, max_pos=262144, mtp=0.3)
+    monkeypatch.setattr(F, "gather", with_head)
+    c, store, app = box
+    req = store.get_intent("Coder").requirements
+    store.update_intent("Coder", requirements=dataclasses.replace(
+        req, choose_speculator=True, priorities=(Priority("performance", 1.15), Priority("context"))))
+    await run_fit(c, app, slot="card0")
+    kept = store.get("Coder @ card0").config
+    assert (kept.option("speculative_config") or {}).get("method") == "mtp"
+    [f] = (await c.get("/api/intents/Coder/fits")).json()
+    assert f["kept"]["speculator"] == {"method": "mtp"} and f["kept"]["speedup"] > 1.15
+    first = f["attempts"][0]
+    assert "by its probe" in f["attempts"][1]["detail"]              # measured, not provisioned
+    stale, _ = await judged(c, store, choose_speculator=False)
+    assert stale == ["it runs a speculator the fit chose, and the intent no longer lets it choose"]
+    assert "speculative_config" not in first["config_yaml"]          # the base is plain
+    store.update_intent("Coder", requirements=dataclasses.replace(
+        req, choose_speculator=True, priorities=(Priority("context"),)))
+    await run_fit(c, app, slot="card0")
+    assert store.get("Coder @ card0").config.option("speculative_config") is None
+
+
+async def test_a_speculator_slower_than_none_is_declined_for_plain_decode(box, monkeypatch):
+    """Probed and found to lose -- Ornith-1.5-35B-A3B's DFlash2 came to 0.66x (2026-12-28):
+    its points take what it measured, the plain option wins, and no drafter is kept."""
+    from vllm_untwisted.priorities import Priority
+
+    async def with_head(store, repo, revision, launcher, degrees=(), plugin=None, refresh=False):
+        return facts(weights=6.0, layers=4, max_pos=262144, mtp=0.3)
+    monkeypatch.setattr(F, "gather", with_head)
+    monkeypatch.setenv("FAKE_SPEC_GAIN", "0.6")
+    c, store, app = box
+    req = store.get_intent("Coder").requirements
+    store.update_intent("Coder", requirements=dataclasses.replace(
+        req, choose_speculator=True, priorities=(Priority("performance", 1.15), Priority("context"))))
+    await run_fit(c, app, slot="card0")
+    assert store.get("Coder @ card0").config.option("speculative_config") is None
+    [f] = (await c.get("/api/intents/Coder/fits")).json()
+    probed = [a for a in f["attempts"] if "by its probe" in a["detail"]]
+    assert probed and probed[0]["speedup"] < 1.0
+    assert "speculator" not in f["kept"]
+    # And no longer chosen by the fit: nothing it chose is running, so nothing to go stale.
+    stale, _ = await judged(c, store, choose_speculator=False)
+    assert stale == []

@@ -251,6 +251,9 @@ class QuantOption:
     choice: dict
     #: Its routed experts, bytes, the whole model's: where it has any.
     experts_bytes: float | None = None
+    #: How its KV grows by dtype, where it differs from the measured quant's: with a
+    #: speculator, its drafter's layers beside the target's (`facts.drafted_shape`).
+    kv_shape: Callable[[str], tuple[float, float, int] | None] | None = None
 
 
 #: Host rows the expert cache keeps spare to swap through, a rank, at most: carved from
@@ -575,6 +578,33 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         top_r = max([float(t.get("kv_reserve", 1.0)) for t in asked] or [req.kv_reserve])
         ladder = C.concurrency_ladder(top_s, top_r)
 
+    def gained(points, name: str, chosen: Attempt, est) -> list:
+        """A speculator's speedup as its confirm start's probe measured it, against the
+        base's plain decode -- its placement's, predicted, with an expert cache -- set on
+        every point of it, for the provisioned figure it was chosen by. Where it lost to
+        that figure, the next never measured is provisioned in its place, the order of
+        trial's (`speculation.trial_order`): each probed only where a list could gain."""
+        plain = (base[0].decode or {}).get("warm_ms") if base else None
+        got = probed_gain(chosen, est, plain)
+        if got is None:
+            return points
+        chosen.speedup = got
+        chosen.detail += f"; its speculator {got:g}x alone, by its probe"
+        out = [replace(p, speedup=got) if speculator_of(p.quant) == name else p
+               for p in points]
+        if got < speculation.PROVISIONAL_SPEEDUP:
+            seen = []
+            for key in options:
+                n = speculator_of(key)
+                if n and n != name and n not in seen:
+                    seen.append(n)
+            fresh = next((n for n in seen if all(
+                p.speedup is None for p in out if speculator_of(p.quant) == n)), None)
+            if fresh is not None:
+                out = [replace(p, speedup=speculation.PROVISIONAL_SPEEDUP)
+                       if speculator_of(p.quant) == fresh else p for p in out]
+        return out
+
     # What a start measuring a base must hold: by a list, only the floor, at one request --
     # concurrency is an item like any other, predicted from the base, not a bound it must
     # meet to be measured at all.
@@ -602,8 +632,8 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
     # The headers' KV bytes are the whole model's; an engine split across cards measures
     # one rank's share of them, which is what they are compared with.
     # Not where every rank holds all of it -- an MLA latent (`facts.kv_replicated`).
-    kv_bytes, kv_shape = per_rank(kv_bytes, kv_shape,
-                                  1 if slot.any_of or not kv_split else max(len(slot.gpus), 1))
+    kv_degree = 1 if slot.any_of or not kv_split else max(len(slot.gpus), 1)
+    kv_bytes, kv_shape = per_rank(kv_bytes, kv_shape, kv_degree)
     # The tokens a step schedules by vLLM's default for the slot's card, where neither the
     # configuration nor the engine says: what a sliding layer holds past its window.
     cards = [g for g in getattr(manager, "gpus", ()) if g.index in slot.gpus]
@@ -617,12 +647,28 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
     if quants:
         candidates = quants[0].candidates
     options = {o.variant.key: o for o in quants or ()}
+    def shape_for(key: str | None, dtype: str):
+        """How an option's KV grows -- its speculator's drafter's layers too -- else the
+        measured quant's, a rank's share as `per_rank` makes it."""
+        own = options.get(key).kv_shape if key and options.get(key) is not None else None
+        if own is not None:
+            return per_rank(None, own, kv_degree)[1](dtype)
+        return kv_shape(dtype) if kv_shape else None
+
+    # The fit choosing the speculator, none among them: an option of each quant with each
+    # (`api.app._speculator_options`), in the order they are tried.
+    chooses = any("speculator" in (o.choice or {}) for o in options.values())
+
+    def speculator_of(key: str | None) -> str | None:
+        o = options.get(key) if key else None
+        spec = (o.choice or {}).get("speculator") if o is not None else None
+        return R.speculator_name(spec) if spec else None
     if items:
         # Rendered for the bounds: started at the floor, from which a list reaches, and at
         # its concurrency -- the expert cache told the reserve that takes, or it plans the
         # bounds' and the start is short of the list's: Ornith-1.5-35B-A3B on single held
         # 25K of 36K needed, told 1 for 1.5, 8.85 GiB of expert slots idle (2026-12-28).
-        def at_floor(cands):
+        def at_floor(cands, key=None):
             out = []
             for c in cands:
                 config = c.config.with_options(
@@ -631,14 +677,14 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                     else None)
                 if "EXL3_KV_RESERVE" in config.env:
                     dtype = config.option("kv_cache_dtype") or "auto"
-                    planned = F.shaped_reserve(kv_shape(dtype) if kv_shape else None,
+                    planned = F.shaped_reserve(shape_for(key, dtype),
                                                req.context, req.kv_reserve, req.concurrency)
                     config = replace(config, env={**config.env,
                                                   "EXL3_KV_RESERVE": f"{round(planned, 3):g}"})
                 out.append(replace(c, config=config))
             return out
         candidates = at_floor(candidates)
-        options = {k: replace(o, candidates=at_floor(o.candidates)) for k, o in options.items()}
+        options = {k: replace(o, candidates=at_floor(o.candidates, k)) for k, o in options.items()}
     # KV types this model's engines refused on an earlier start, with this software
     # (`refusals`): not started again -- every quant's candidates without them -- and said.
     skipped = dict(refused_before or {})
@@ -884,7 +930,9 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
             elif ready and attempt.speculating:
                 attempt.speculation = await speculation.probe(record.port, engine.id,
                                                               need.context)
-            elif ready and "experts_vram_gib" in facts:
+            elif ready and ("experts_vram_gib" in facts or chooses):
+                # Timed with an expert cache, for its placement; and choosing a speculator,
+                # for plain decode to set each one's probe against.
                 attempt.decode = await measure_decode(record.port, engine.id)
                 if attempt.decode is not None:
                     hits = [m for line in engine.supervisor.log_tail(400)
@@ -902,7 +950,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         # at this context times it, fractions of one included, and each request that may
         # run at once pays its window besides (`facts.effective_reserve`).
         promised = need
-        shape = kv_shape(attempt.kv_cache_dtype) if kv_shape else None
+        shape = shape_for(attempt.quant, attempt.kv_cache_dtype)
         if shape is not None:
             full, sliding, window = shape
             in_flight = 2 * int(facts.get("max_num_batched_tokens")
@@ -1464,6 +1512,8 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                 # download has failed, of those already here.
                 pool = options if not unfetchable else {
                     k: o for k, o in options.items() if o.variant.cached or k == rep_key}
+                # A smaller quant, not the same with a speculator: what held is the question.
+                pool = {k: o for k, o in pool.items() if speculator_of(k) is None}
                 def likely(o: QuantOption) -> bool:
                     c = next(iter(o.candidates), None)
                     slow = None if c is None else predicted_slowdown(c, o.experts_bytes, moe,
@@ -1610,7 +1660,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                     performance_mode="throughput" if top.sequences > R.THROUGHPUT_PAST else None)
                 if "EXL3_KV_RESERVE" in config.env:
                     # As the promise is judged: with sliding layers, a window a request.
-                    planned = F.shaped_reserve(kv_shape(top.kv_cache_dtype) if kv_shape else None,
+                    planned = F.shaped_reserve(shape_for(top.quant, top.kv_cache_dtype),
                                                top.context, top.reserve, top.sequences)
                     config = replace(config, env={**config.env,
                                                   "EXL3_KV_RESERVE": f"{round(planned, 3):g}"})
@@ -1693,6 +1743,8 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                           and p.feasible and not p.measured
                           and math.ceil(p.context * req.kv_reserve) > held else p
                           for p in points]
+            if chooses and (name_ := speculator_of(top.quant)) is not None:
+                points = gained(points, name_, chosen, cest)
             started[top.key] = (chosen, cand.config.name, config, ccid, need)
             points = recall(points)
             top = pick(steady(points, anchor_was, req.max_slowdown, req.steady_slowdown))
@@ -2543,14 +2595,17 @@ def keep(store: Store, intent: Intent, result: SlotResult, *,
 UNKNOWN = object()
 
 
-def probed_gain(attempt: Attempt, est: D.Estimate | None) -> float | None:
+def probed_gain(attempt: Attempt, est: D.Estimate | None,
+                plain_ms: float | None = None) -> float | None:
     """A speculating start's speedup at one stream, as far as it can be told before plain
-    decode is timed: its probe's rate at no context against its placement's plain decode as
-    predicted (`_predicted`). None without either."""
+    decode is timed at every batch: its probe's rate at no context against its placement's
+    plain decode as predicted (`_predicted`), or a plain start's as timed (`plain_ms`, a
+    model without an expert cache). None without either."""
     rate = ((attempt.speculation or {}).get("shallow") or {}).get("tokens_per_s")
-    if not attempt.speculating or not rate or est is None or not est.token_ms:
+    token_ms = est.token_ms if est is not None and est.token_ms else plain_ms
+    if not attempt.speculating or not rate or not token_ms:
         return None
-    return round(rate * est.token_ms / 1000.0, 2)
+    return round(rate * token_ms / 1000.0, 2)
 
 
 def kept_speedup(winning: Attempt) -> float | None:
@@ -2576,6 +2631,10 @@ def _provides(store: Store, config_id: str | None, winning: Attempt | None,
             "offload_params": list(c.option("cpu_offload_params") or []),
             "tokens": winning.tokens, "slowdown": winning.slowdown,
             **({"speedup": gain} if (gain := kept_speedup(winning)) is not None else {}),
+            # The speculator it runs, as a requirement names one: the fit's choice, or the
+            # intent's own -- what later fits learn its speedup by.
+            **({"speculator": {k: spec[k] for k in ("method", "model") if spec.get(k)}}
+               if isinstance(spec := c.option("speculative_config"), dict) else {}),
             **({"kv_reserve": winning.reserve} if winning.reserve is not None else {}),
             **({"lenient": winning.lenient} if winning.lenient else {})}
 
@@ -2887,6 +2946,14 @@ def assess(fit, intent: Intent, slot: Slot | None, *, lora_rank=UNKNOWN,
         stale_.append("the intent's features have changed")
     if then.speculator != req.speculator:
         stale_.append("the intent's speculator has changed")
+    elif then.choose_speculator != req.choose_speculator:
+        # The fit choosing now: what it kept still holds, and a refit may do better. No
+        # longer: a drafter it chose is one the intent did not ask for.
+        if req.choose_speculator:
+            better.append("the fit may now choose a speculator")
+        elif kept.get("speculator") and not req.speculator:
+            stale_.append("it runs a speculator the fit chose, and the intent no longer "
+                          "lets it choose")
     if listed:
         _assess_list(then, req, kept, stale_, better)
         _assess_kept_rest(fit, then, req, kept, stale_, better)

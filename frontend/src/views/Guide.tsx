@@ -69,6 +69,8 @@ interface Draft {
   editing: string | null;
   /** A catalogue speculator, and a draft length other than its own; null for none. */
   speculator?: Speculator | null;
+  /** The fit chooses the speculator, none among them -- only beside none chosen by hand. */
+  chooseSpeculator?: boolean;
   /** What to reach for, in order (`docs/design/priorities.md`). */
   priorities?: PriorityItem[];
   /** The least context a fit is kept with, set in Advanced: null for its use's. */
@@ -87,6 +89,8 @@ const FRESH: Draft = {
   model: "", quant: "", revision: "", features: { tools: true, reasoning: true, vision: true },
   offloadGib: 16, slot: "", surveyId: null, handle: "", name: "", pinned: null, offloadVision: true,
   quantMode: "evals", minBits: 0, chart: "kld", surveyKey: null, lines: null, modes: [], pane: "model", editing: null,
+  // A new intent's speculator is the fit's to choose: performance is reached for as an item.
+  chooseSpeculator: true,
   rule: { family: "", use: "agentic", rank_by: "kld", limits: [] },
   bounds: {
     at_least: { context: 32768, sequences: 4, kv_reserve: 1, loras: 1 },
@@ -123,6 +127,7 @@ export function draftOf(intent: {
     minSlotGib: (req as { min_slot_gib?: number }).min_slot_gib ?? 0,
     steadySlowdown: (req as { steady_slowdown?: number }).steady_slowdown ?? 0.02,
     speculator: req.speculator ?? null,
+    chooseSpeculator: !!(req as { choose_speculator?: boolean }).choose_speculator,
     // Its list -- its own, or as its bounds say it: the manager says either.
     priorities: req.priorities ?? DEFAULT_PRIORITIES,
     floorContext: req.floor_context ?? null,
@@ -433,13 +438,15 @@ export function Guide({ edit = false }: { edit?: boolean }) {
       min_slot_gib: draft.minSlotGib ?? 0,
       steady_slowdown: draft.steadySlowdown ?? 0.02,
       speculator,
+      choose_speculator: !speculator && !!draft.chooseSpeculator && specModels.length > 0,
       priorities: draft.priorities ?? DEFAULT_PRIORITIES,
       floor_context: floorContext,
     };
   };
   // What the survey measured: the quant choice, and the modes -- whose adapters take VRAM.
   const surveyKey = JSON.stringify([...(quantMode === "exact" ? [model, "exact", quant, revision]
-    : [model, quantMode, rule.family]), [...draft.modes].sort(), speculator]);
+    : [model, quantMode, rule.family]), [...draft.modes].sort(), speculator,
+    !speculator && !!draft.chooseSpeculator]);
 
   // -- download, then survey -----------------------------------------------------------
   const [download, setDownload] = useState<{ bytes: number; total: number | null } | null>(null);
@@ -821,12 +828,16 @@ export function Guide({ edit = false }: { edit?: boolean }) {
         {specModels.length > 0 && (
           <div className="row">
             <label title={SPECULATOR_HINT}>Speculative decoding
-              <select value={speculator ? specModels.indexOf(specOf(speculator)!) : -1}
+              <select aria-label="speculative decoding"
+                      value={speculator ? specModels.indexOf(specOf(speculator)!) : draft.chooseSpeculator ? -2 : -1}
                       onChange={(e) => {
-                        const m = specModels[Number(e.target.value)];
-                        update({ speculator: m ? { method: m.method, model: m.model } : null });
+                        const v = Number(e.target.value);
+                        const m = specModels[v];
+                        update({ speculator: m ? { method: m.method, model: m.model } : null,
+                                 chooseSpeculator: v === -2 });
                       }}>
-                <option value={-1}>none</option>
+                <option value={-2}>chosen by the fit</option>
+                <option value={-1}>none, ever</option>
                 {specModels.map((m, i) => <option key={i} value={i}>{specLabel(m)}</option>)}
               </select>
               <span className="hint">{SPECULATOR_HINT}</span>
@@ -1279,10 +1290,13 @@ const FEATURE_HINTS: Record<string, string> = {
   vision: "take images, held to about 1 megapixel each -- what its vision tower is profiled for; "
     + "video and audio, where the model takes them, are kept off",
 };
-/** What a speculator is for, and where it does not pay: chosen by hand until fitting can be
- * trusted to choose (the user's sweeps, `untwisted spec-sweep`, 2026-12-22). */
+/** What a speculator is for, and where it does not pay (the user's sweeps, `untwisted
+ * spec-sweep`, 2026-12-22) -- chosen by hand, or by the fit as performance asks
+ * (docs/design/priorities.md, step 5). */
 const SPECULATOR_HINT = "faster replies to one or two requests at a time, most on dense models; "
-  + "little or a loss at high concurrency, and on MoE models with experts in host RAM";
+  + "little or a loss at high concurrency, and on MoE models with experts in host RAM. Chosen by "
+  + "the fit, it is one way to reach a performance item: tried only where the list could gain "
+  + "from it, never a drafter that would have to be downloaded";
 
 export function specLabel(m: { method?: string; model?: string }): string {
   return `${m.method ?? "draft"} ${m.model ?? "(its own head)"}`;

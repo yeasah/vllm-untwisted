@@ -1,7 +1,8 @@
 # Priorities: one ordered list, not bounds and an order
 
-Proposed 2026-12-27 by the user; written up as agreed in discussion the same day. Built the
-same day through step 4 of the order of work; step 5, speculation inside performance, is not.
+Proposed 2026-12-27 by the user; written up as agreed in discussion the same day. Built
+2026-12-27 and 28, step 5 as `TODO.md` (`speculator-fitting`) records it: a speculator's
+speedup inside performance, and the fit choosing among them, none included.
 It replaces "Bounds and priorities" in [intents.md](intents.md) and the survey loop of
 [guider.md](guider.md), and it is the frame step 4 of speculator fitting is built in
 (`TODO.md`, `speculator-fitting`).

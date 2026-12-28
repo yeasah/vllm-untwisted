@@ -251,6 +251,8 @@ class RequirementsIn(BaseModel):
     steady_slowdown: float = 0.02
     #: A catalogue speculator, and a draft length other than its own; None for none.
     speculator: Speculator | None = None
+    #: The fit chooses the speculator, none among them; only beside no `speculator`.
+    choose_speculator: bool = False
     #: What to reach for, in order (`priorities.py`); left out for what the bounds and order
     #: above say.
     priorities: list[dict] | None = None

@@ -118,6 +118,45 @@ def miss_ms(shape: Shape, placement: Placement, link: Link, *, scale: float = 1.
     return ms
 
 
+def distinct(experts: int, top_k: int, tokens: int) -> float:
+    """Experts a layer reads for `tokens` routed together, each to `top_k` of `experts`:
+    every token's own, less those another already read -- routed independently, which
+    overcounts, since routing correlates: a pessimistic step."""
+    if experts <= 0:
+        return float(top_k * tokens)
+    return experts * (1 - (1 - top_k / experts) ** tokens)
+
+
+def step_ratio(shape: Shape, placement: Placement, link: Link, resident_ms: float,
+               experts: int, tokens: int, *, scale: float = 1.0) -> float:
+    """A step verifying `tokens` against one token's, where experts sit as `placement`
+    puts them: the resident time a step pays once -- memory-bound, it reads the dense
+    weights once however many tokens -- and the misses of the distinct experts the step
+    routes to. What makes a long draft dear on a cached MoE: each token verified reads
+    experts of its own, and the misses grow with them."""
+    one = miss_ms(shape, placement, link, scale=scale)
+    if one <= 0:
+        return 1.0
+    grown = one * distinct(experts, shape.top_k, tokens) / shape.top_k
+    return (resident_ms + grown) / (resident_ms + one)
+
+
+#: Acceptance a position, optimistic, for the depth a slot could pay for at best.
+OPTIMISTIC_ACCEPTANCE = 0.8
+
+
+def useful_depth(ratio, *, acceptance: float = OPTIMISTIC_ACCEPTANCE,
+                 most: int = 16) -> int:
+    """The longest draft that could pay at all, verifying it costing `ratio(k + 1)` steps of
+    one token: the tokens a step keeps at that acceptance, drafting free, against that cost
+    -- past it, no drafter of any acceptance gains. `most` where nothing stops it."""
+    for k in range(1, most + 1):
+        kept = (1 - acceptance ** (k + 1)) / (1 - acceptance)
+        if kept <= ratio(k + 1):
+            return k - 1
+    return most
+
+
 #: How far one measurement may move the share the curve is read at.
 CALIBRATION_LIMITS = (0.25, 4.0)
 

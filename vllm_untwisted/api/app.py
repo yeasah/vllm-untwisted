@@ -38,6 +38,7 @@ from vllm_untwisted.api.events import CLOSED, EventBus
 from vllm_untwisted import ngram_share, pins, uses
 from vllm_untwisted import (adapters, choose, decode_cost, devices, engine_env, evals, facts, fit,
                             hub_index, placement, practical, probe, regress, render, selection,
+                            speculation,
                             storage, templates)
 from vllm_untwisted.store import Intent, ids
 from vllm_untwisted.store.db import ModeLink
@@ -1441,7 +1442,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                     bus.publish("fit.slot", intent=intent.id, name=intent.name,
                                 slot=slot.name, outcome="unrenderable", detail=why)
                     continue
-                quants = cands if intent.requirements.select else None
+                quants = cands if intent.requirements.select or \
+                    _chooses_speculator(intent.requirements) else None
                 quant, revision = _measured_first(intent, quants)
                 try:
                     checkpoint = await _facts(quant.doc["repo"], revision)
@@ -1821,10 +1823,17 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
     async def _plan(intent, slot_ref: str | None, say=lambda detail: None):
         """Each slot's candidates -- or with a quant chosen by a rule, its quants. `say`
         is told each step, for what can take minutes: reading every quant's facts."""
-        if intent.requirements is not None and intent.requirements.select:
+        if intent.requirements is not None and (intent.requirements.select
+                                                or _chooses_speculator(intent.requirements)):
             return await _quant_plan(intent, slot_ref, say)
         say("reading the checkpoint")
         return await _rendered(intent, slot_ref)
+
+    def _chooses_speculator(req) -> bool:
+        """Whether the fit chooses the speculator: asked, by a list -- the bounds' fit has no
+        attribute it could raise -- and none chosen by hand."""
+        return bool(req is not None and req.choose_speculator and req.priorities
+                    and not req.speculator)
 
     def _measured_first(intent, quants):
         """The catalogue quant and revision a fit starts with."""
@@ -1885,13 +1894,15 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         found = []
         for i in store.intents():
             req = i.requirements
-            if i.model_id != model_id or req is None or not req.speculator \
-                    or speculator_name(req.speculator) != said:
+            if i.model_id != model_id or req is None:
                 continue
             for f in store.fits(i.id):
-                sped = (f.doc.get("kept") or {}).get("speedup")
-                if sped:
-                    found.append((f.slot_id == slot_id, f.fitted_at or "", float(sped)))
+                kept = f.doc.get("kept") or {}
+                # The speculator it kept -- the fit's choice, or the intent's by hand.
+                spec = kept.get("speculator") or req.speculator
+                if not spec or speculator_name(spec) != said or not kept.get("speedup"):
+                    continue
+                found.append((f.slot_id == slot_id, f.fitted_at or "", float(kept["speedup"])))
         return max(found)[2] if found else None
 
     async def _default_quality(model, items) -> float | None:
@@ -2026,7 +2037,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
             await clear_standby(app)
             [(slot, cands, why)] = await _plan(stand_in, slot_ref, say)
             survey["planning"] = None
-            quants = cands if stand_in.requirements.select else None
+            quants = cands if stand_in.requirements.select or \
+                _chooses_speculator(stand_in.requirements) else None
             if why is not None:
                 raise ValueError(f"nothing renders for {slot.name}: {why}")
             quant, revision = _measured_first(stand_in, quants)
@@ -2264,7 +2276,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         floor = body.at_least.context
         variants = survey.get("variants") or None
         if variants and (body.select is not None or body.quants is not None):
-            keep = {v.key for v in variants}
+            keep = {choose.quant_key(v.key) for v in variants}
             if body.select is not None:
                 store = app.state.store
                 base = store.find_entry("model", survey["model"])
@@ -2280,7 +2292,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                             if v.key in now else v for v in variants]
             if body.quants is not None:
                 keep &= set(body.quants)
-            variants = [v for v in variants if v.key in keep]
+            # A quant with a speculator is kept or not as the quant is.
+            variants = [v for v in variants if choose.quant_key(v.key) in keep]
             if not variants:
                 return {"points": [], "choice": None, "compromises": [],
                         "why": "the quant rule allows none of the quants surveyed"}
@@ -3108,8 +3121,17 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         store, manager = app.state.store, app.state.manager
         req = intent.requirements
         model = store.get_entry(intent.model_id)
-        say("choosing the quants the rule allows")
-        choices = await _choices(intent)
+        if req.select:
+            say("choosing the quants the rule allows")
+            choices = await _choices(intent)
+        else:
+            # One quant exactly, its speculators the options (`_chooses_speculator`).
+            q = store.get_entry(req.quant)
+            choices = [selection.Choice(q.id, q.name, req.revision,
+                                        selection.bits_of(req.revision), True,
+                                        selection.BITS_BAND,
+                                        {"bits": selection.bits_of(req.revision)}
+                                        if selection.bits_of(req.revision) else {})]
         # Each one's facts, a few at a time: read afresh -- the first time, or after the
         # plugin changes -- each is a process and a trip to the hub.
         found, done = {}, 0
@@ -3239,7 +3261,85 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                                            ("kld", "retention", "confident_errors")
                                            if c.scores.get(k) is not None} or None),
                     cands, _choice_out(c), experts_bytes=experts or None))
+            if _chooses_speculator(req):
+                options += await _speculator_options(
+                    intent, slot, model, req, rendered, found, options,
+                    expert_cache=bool(moe and "experts" in req.offload),
+                    room_gib=max(first[1][0].estimate.headroom, 0.0) / 2**30)
             out.append((slot, options, None))
+        return out
+
+    async def _speculator_options(intent, slot, model, req, rendered, found, plain,
+                                  *, expert_cache: bool, room_gib: float) -> list:
+        """Each quant again with each speculator the model lists that can run here without
+        a download -- its own MTP head where the checkpoint keeps one, a drafter already in
+        the cache -- as an option of its own: its drafter's weights beside the quant's, its
+        KV a token beside the target's, and its speedup at one stream as earlier fits
+        measured it, or provisioned for the first never measured, in the order a fit tries
+        them (`speculation.trial_order`), so that one is probed only where the list could
+        gain from it. Turboquant is never rendered with one (`SPECULATOR_BANNED_KV`)."""
+        from dataclasses import replace as _replace
+        from vllm_untwisted.requirements import speculator_name
+        entries = [e for e in (model.doc.get("spec_models") or [])]
+        some = found[rendered[0][0].key]
+        usable = []
+        for e in entries:
+            spec = {k: e[k] for k in ("method", "model") if e.get(k)}
+            if not e.get("model"):
+                head = some["bytes"].get("mtp", 0)
+                if not head:
+                    continue            # its quant keeps no head of its own to draft with
+                usable.append((spec, None, head / 2**30))
+                continue
+            if not _cached(e["model"], str(e.get("revision") or "main")):
+                continue                # never fetched for a choice the fit makes
+            try:
+                drafter = await _facts(e["model"], str(e.get("revision") or "main"))
+            except HTTPException:
+                continue
+            usable.append((spec, drafter, facts.weight_bytes(drafter, embedding=True) / 2**30))
+        if not usable:
+            return []
+        weighed = [speculation.SpecOption(
+            spec, gib, block=speculation.block_verified(spec.get("method")),
+            learned=_speedup_before(intent.model_id, spec, slot.id))
+            for spec, _, gib in usable]
+        order = speculation.trial_order(weighed, expert_cache=expert_cache, room_gib=room_gib)
+        provisioned = next((o for o, _ in order if o.learned is None), None)
+        out = []
+        for o, why in order:
+            drafter = next(d for spec, d, _ in usable if spec == o.spec)
+            gain = o.learned if o.learned is not None else (
+                speculation.PROVISIONAL_SPEEDUP if o is provisioned else None)
+            for (c, _), base_opt in zip(rendered, plain):
+                one = _replace(req, quant=c.quant_id, revision=c.revision, select=None,
+                               speculator=o.spec, choose_speculator=False)
+                try:
+                    cands = render.render(intent.name, one, model, app.state.store.get_entry(c.quant_id),
+                                          found[c.key], slot, app.state.manager.as_vllm_sees(),
+                                          _ngram_source(app.state.store.get_entry(c.quant_id).doc["repo"],
+                                                        c.revision),
+                                          _processor_of(model, found[c.key]), _parts_offload(),
+                                          drafter=drafter)
+                except render.Unrenderable:
+                    continue
+                if not cands:
+                    continue
+                f = found[c.key]
+                per_token = facts.kv_bytes(f, 1, "auto")
+                kv_ratio = 1.0 + (facts.draft_token_bytes(f, drafter) / per_token
+                                  if per_token else 0.0)
+                v = base_opt.variant
+                out.append(fit.QuantOption(
+                    _replace(v, key=f"{v.key}{choose.SPECULATOR_SEP}{speculator_name(o.spec)}",
+                             weights_gib=v.weights_gib + o.drafter_gib,
+                             dense_gib=v.dense_gib + o.drafter_gib, kv_ratio=kv_ratio,
+                             speedup=gain, cached=v.cached),
+                    cands, {**base_opt.choice, "speculator": o.spec, "speculator_why": why},
+                    experts_bytes=base_opt.experts_bytes,
+                    # Its drafter's layers in its KV: the reserve the expert cache is told,
+                    # and the promise judged (`facts.drafted_shape`).
+                    kv_shape=_kv_shape(f, (True, drafter))))
         return out
 
     @api.get("/revisions")

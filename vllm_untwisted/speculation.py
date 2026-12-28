@@ -13,6 +13,7 @@ import gzip
 import json
 import re
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
@@ -384,3 +385,77 @@ def plan(timed: dict, per_position: Sequence[float], rate: float, method: str | 
             "drafted_ms": round(measured, 2), "verify_scale": round(scale, 3),
             "by_batch": by_batch, "schedule": schedule,
             "k": max((g["k"] for g in by_batch.values()), default=0)}
+
+
+# -- which speculator first, where the fit chooses (docs/design/priorities.md, step 5) ----
+
+#: The speedup a speculator never measured is weighed at, the first in the order of trial
+#: only: enough to be chosen where a list could gain from a gain, and so probed -- a
+#: confirm start measures it, and that replaces this (`fit`). The rest count none until
+#: that one is measured and loses.
+PROVISIONAL_SPEEDUP = 1.2
+
+@dataclass(frozen=True, slots=True)
+class SpecOption:
+    """A speculator the catalogue lists for a model, as the fit weighs it before a start."""
+    #: As a requirement names it: `{"method": ..., "model": ...}`.
+    spec: dict
+    #: Its drafter's weights in VRAM, GiB: a head of the model's own, its layer; None where
+    #: not known (a drafter not downloaded, its facts unread).
+    drafter_gib: float | None
+    #: A block drafter (DFlash, DSpark): it drafts its whole block a step, its value in
+    #: verifying deep.
+    block: bool = False
+    #: Its speedup alone at one stream as earlier fits of the model measured it, and the ms
+    #: a step its drafting took there -- None where it was never measured.
+    learned: float | None = None
+    drafting_ms: float | None = None
+
+    @property
+    def own_head(self) -> bool:
+        return not self.spec.get("model")
+
+
+def trial_order(options, *, expert_cache: bool, room_gib: float | None = None,
+                depth: int | None = None) -> list[tuple[SpecOption, str]]:
+    """The speculators in the order a fit tries them, each with why -- from what is known
+    before a start. What earlier fits measured first: the best gain first, and one that
+    lost last. Then, never measured, by what they cost (the user, 2026-12-28):
+
+    - **With an expert cache**, a drafter's VRAM is expert slots given up -- the cost that
+      most offsets its gain -- so the cheapest first, a model's own MTP head before any
+      drafter of its own; and where the slot can verify no deeper than two (`depth`,
+      `decode_cost.useful_depth`), a block drafter last, its value in depth gone.
+    - **Without**, a drafter's VRAM is context or KV only: the finest the room buys first --
+      a block drafter, then a drafter of its own, then a head -- those that do not fit the
+      room (`room_gib`) last.
+
+    Drafting is what learning is for: Ornith-1.5-35B-A3B's MTP head drafted at 32 ms a step
+    and DFlash2 at 52, against 14 ms of plain decode (2026-12-28) -- not to be told from
+    either's weights."""
+    def known(o: SpecOption) -> bool:
+        return o.learned is not None
+    measured = sorted((o for o in options if known(o)), key=lambda o: -o.learned)
+    gained = [(o, f"{o.learned:g}x alone before") for o in measured if o.learned > 1.0]
+    lost = [(o, f"{o.learned:g}x alone before: slower than none") for o in measured
+            if o.learned <= 1.0]
+    fresh = [o for o in options if not known(o)]
+    shallow = depth is not None and depth <= 2
+    if expert_cache:
+        def cost(o: SpecOption) -> tuple:
+            return (o.block and shallow, o.drafter_gib is None, o.drafter_gib or 0.0)
+        ranked = [(o, "never measured; with an expert cache, the cheapest first"
+                   + ("; a block drafter last, the slot verifying no deeper than "
+                      f"{depth}" if o.block and shallow else ""))
+                  for o in sorted(fresh, key=cost)]
+    else:
+        def fits(o: SpecOption) -> bool:
+            return room_gib is None or o.drafter_gib is None or o.drafter_gib <= room_gib
+        def finest(o: SpecOption) -> tuple:
+            return (not fits(o), 0 if o.block else 2 if o.own_head else 1,
+                    -(o.drafter_gib or 0.0))
+        ranked = [(o, "never measured; the finest the room buys first"
+                   + ("" if fits(o) else f"; its {o.drafter_gib:.1f} GiB more than the "
+                      f"{room_gib:.1f} GiB left"))
+                  for o in sorted(fresh, key=finest)]
+    return gained + ranked + lost

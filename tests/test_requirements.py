@@ -252,3 +252,13 @@ def test_a_speculator_is_one_the_catalogue_lists_for_the_base_model(store):
     assert Requirements.from_doc(got.to_doc()).speculator == got.speculator
     assert add(store, "h2", speculator={"method": "mtp"}).startswith("int")
     assert Requirements.from_doc({"quant": "q"}).speculator is None
+
+
+def test_a_speculator_chosen_by_the_fit_is_kept_and_never_beside_one_chosen_by_hand():
+    """Off for every intent stored before it -- read, written and sized as it was."""
+    from vllm_untwisted.requirements import Requirements
+    old = Requirements.from_doc({"quant": "q", "at_least": {"context": 32768}})
+    assert not old.choose_speculator and "choose_speculator" not in old.to_doc()
+    on = Requirements.from_doc({**old.to_doc(), "choose_speculator": True})
+    assert on.choose_speculator and Requirements.from_doc(on.to_doc()) == on
+    assert on.sizing() != old.sizing()           # a change a fit is judged by

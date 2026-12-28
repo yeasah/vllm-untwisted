@@ -197,6 +197,9 @@ class Engine(BaseHTTPRequestHandler):
             # Faster by what its drafter keeps a step, as its counters say: a speculator
             # that pays. Without one, a millisecond a token at any number of streams.
             gain = 1 + sum(int(100 * 0.7 ** (i + 1)) / 100 for i in range(SPEC_TOKENS))
+            # FAKE_SPEC_GAIN: a speculator whose drafting costs more than it keeps.
+            if SPEC_TOKENS and os.environ.get("FAKE_SPEC_GAIN"):
+                gain = float(os.environ["FAKE_SPEC_GAIN"])
             # FAKE_BATCH_COST: what each other stream at once adds to a token's time, as a
             # share of one stream's -- a batch's verify costing something.
             cost = float(os.environ.get("FAKE_BATCH_COST", 0))
@@ -228,9 +231,13 @@ class Engine(BaseHTTPRequestHandler):
         self.end_headers()
         # A decode the expert cache is timed on: as many tokens as asked, at the rate the
         # placement allows, then the hit rate the plugin would report.
-        timed = DECODE is not None and body.get("ignore_eos")
+        # Without an expert cache, as many at the plain rate a speculating reply is set
+        # against: a millisecond or two a token (`measure_decode`, choosing a speculator).
+        timed = bool(body.get("ignore_eos")) and (
+            DECODE is not None or not float(os.environ.get("FAKE_EXPERTS_GIB", 0)))
         chunks = body.get("max_tokens", 3) if timed else body.get("chunks", 3)
-        interval = DECODE["token_ms"] / 1000 if timed else body.get("interval", 0.0)
+        interval = ((DECODE["token_ms"] / 1000 if DECODE is not None else 0.002) if timed
+                    else body.get("interval", 0.0))
         try:
             for i in range(chunks):
                 chunk = {"object": "chat.completion.chunk", "model": body.get("model"),
@@ -239,7 +246,7 @@ class Engine(BaseHTTPRequestHandler):
                 self.wfile.flush()
                 if not self._wait(interval):
                     return record("aborted")
-            if timed and os.environ.get("EXL3_CACHE_STATS"):   # as the plugin: only asked
+            if timed and DECODE is not None and os.environ.get("EXL3_CACHE_STATS"):   # as the plugin: only asked
                 print(f"(EngineCore pid=1) INFO [expert_cache.py:378] expert cache: step "
                       f"{chunks}; last {chunks}: VRAM hit {DECODE['hit_pct']:.1f}% of routed, "
                       f"slot hit 50.0% of offloaded, 3 promotions", flush=True)

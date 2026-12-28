@@ -77,3 +77,18 @@ def test_freed_vram_becomes_slots_and_comes_off_disk_first():
     assert (q.vram, q.host) == pytest.approx((12.37, 6.50))
     assert q.disk == pytest.approx(3.62) and q.total == pytest.approx(p.total)
     assert D.moved(p, freed_gib=50, host_rows_gib=6.5).share == 1.0
+
+
+def test_a_step_of_tokens_reads_experts_of_its_own_and_bounds_the_depth_that_pays():
+    """Each token verified routes to experts of its own: on a cached MoE a step's cost
+    climbs with its tokens, and with few experts in VRAM, past a few no draft pays."""
+    assert D.distinct(256, 8, 1) == pytest.approx(8)
+    assert 8 < D.distinct(256, 8, 4) < 32                       # some read twice
+    shape, link = D.Shape(40, 8, 1.2e6), D.Link(24.0, 4.0)
+    few = D.Placement(2.0, 13.0, 0.0)
+    ratio = lambda n: D.step_ratio(shape, few, link, 10.0, 256, n)     # noqa: E731
+    assert ratio(1) == pytest.approx(1.0) and ratio(8) > 3.0
+    assert D.useful_depth(ratio, acceptance=0.5) <= 2
+    resident = D.Placement(15.0, 0.0, 0.0)
+    assert D.step_ratio(shape, resident, link, 10.0, 256, 8) == 1.0
+    assert D.useful_depth(lambda n: 1.0, acceptance=0.5) == 16

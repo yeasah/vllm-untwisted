@@ -843,16 +843,16 @@ describe("guide, a sliding-window model's concurrency", () => {
 });
 
 describe("guide, a speculator", () => {
-  it("is none until chosen, then one the catalogue lists, with a draft length if asked", async () => {
+  it("is the fit's to choose until chosen, then one the catalogue lists, with a draft length if asked", async () => {
     const { created } = setup({ specModels: [{ method: "mtp", num_speculative_tokens: 3 },
       { method: "dflash", model: "org/m-dflash", num_speculative_tokens: 7 }] });
     render(<Guide />);
     await chooseModel();
     fireEvent.click(screen.getByText(/· Use$/));
     const pick = (await screen.findByText(/^Speculative decoding/)).closest("label")!.querySelector("select")!;
-    expect(pick.value).toBe("-1");
+    expect(pick.value).toBe("-2");
     expect([...pick.options].map((o) => o.textContent)).toEqual(
-      ["none", "mtp (its own head)", "dflash org/m-dflash"]);
+      ["chosen by the fit", "none, ever", "mtp (its own head)", "dflash org/m-dflash"]);
     fireEvent.change(pick, { target: { value: "1" } });
     const tokens = screen.getByText(/^Draft tokens/).closest("label")!.querySelector("input")!;
     expect(tokens.placeholder).toBe("7");
@@ -863,6 +863,29 @@ describe("guide, a speculator", () => {
     await waitFor(() => expect(created.length).toBe(1));
     expect((created[0].requirements as { speculator: unknown }).speculator).toEqual(
       { method: "dflash", model: "org/m-dflash", tokens: 5 });
+    expect((created[0].requirements as { choose_speculator: boolean }).choose_speculator).toBe(false);
+  });
+
+  it("is the fit's to choose by default, and never where none, ever is chosen", async () => {
+    const { created } = setup({ specModels: [{ method: "mtp", num_speculative_tokens: 3 }] });
+    render(<Guide />);
+    await chooseModel();
+    fireEvent.click(screen.getByText(/· Priorities$/));
+    fireEvent.change(screen.getByPlaceholderText("e.g. coder"), { target: { value: "coder" } });
+    fireEvent.click(screen.getByText("Create it"));
+    await waitFor(() => expect(created.length).toBe(1));
+    expect(created[0].requirements).toMatchObject({ speculator: null, choose_speculator: true });
+    cleanup();
+    const again = setup({ specModels: [{ method: "mtp", num_speculative_tokens: 3 }] });
+    render(<Guide />);
+    await chooseModel();
+    fireEvent.click(screen.getByText(/· Use$/));
+    fireEvent.change(await screen.findByLabelText("speculative decoding"), { target: { value: "-1" } });
+    fireEvent.click(screen.getByText(/· Priorities$/));
+    fireEvent.change(screen.getByPlaceholderText("e.g. coder"), { target: { value: "coder" } });
+    fireEvent.click(screen.getByText("Create it"));
+    await waitFor(() => expect(again.created.length).toBe(1));
+    expect(again.created[0].requirements).toMatchObject({ speculator: null, choose_speculator: false });
   });
 
   it("is not asked for where the model lists none", async () => {

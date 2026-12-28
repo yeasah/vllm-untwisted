@@ -155,6 +155,9 @@ class Base:
     #: Cards it ran across: what it measured -- its KV, its experts' placement -- is a
     #: card's, and a quant's weights are spread over all of them (`rebase`).
     ranks: int = 1
+    #: KV a token against what it measured, for a variant whose KV grows otherwise: a
+    #: speculator's drafter adds its own layers' (`Variant.kv_ratio`).
+    kv_scale: float = 1.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -223,6 +226,20 @@ class Variant:
     #: Its bit rate, and its scores by measure, for priorities in a measure of their own.
     bits: float | None = None
     scores: dict | None = None
+    #: With a speculator, as the fit chooses among them: KV a token over the measured
+    #: quant's -- its drafter's layers besides -- and its speedup at one stream, as known
+    #: or provisioned (`fit`); None counts no gain.
+    kv_ratio: float = 1.0
+    speedup: float | None = None
+
+
+#: Between a quant's key and its speculator's name, in a variant's key: `Q@rev+mtp ...`.
+SPECULATOR_SEP = "+"
+
+
+def quant_key(key: str) -> str:
+    """The quant of a variant's key, its speculator's name left off where it has one."""
+    return key.split(SPECULATOR_SEP, 1)[0]
 
 
 def rebase(base: Base, v: Variant) -> Base | None:
@@ -232,6 +249,7 @@ def rebase(base: Base, v: Variant) -> Base | None:
     hold 209,184 tokens from 4.00bpw's start and held 620,448 -- and corrected by that, every
     16-bit prediction was three times too large (the user, 2026-12-20)."""
     v = replace(v, weights_gib=v.weights_gib / base.ranks, dense_gib=v.dense_gib / base.ranks)
+    base = replace(base, kv_scale=base.kv_scale * v.kv_ratio)
     if base.experts is None:
         if not v.weights_gib:
             return replace(base, quant=v.key)
@@ -262,7 +280,8 @@ def tagged(points: list[Point], v: Variant | None) -> list[Point]:
         return points
     return [replace(p, quant=v.key, quality=v.quality, quality_band=v.band,
                     quality_higher=v.higher_is_better, cached=v.cached, bits=v.bits,
-                    scores=v.scores) for p in points]
+                    scores=v.scores, speedup=v.speedup if v.speedup else p.speedup)
+            for p in points]
 
 
 #: Why a quant is predicted not to start at all: what a base measured resident -- no expert
@@ -335,7 +354,7 @@ def point(base: Base, dtype: str, context: int, *, max_slowdown: float,
           reserve: float | None = None) -> Point:
     """One point predicted from the base -- at the base's reserve, or another."""
     reserve = base.kv_reserve if reserve is None else reserve
-    ratio = F.KV_DTYPE_BYTES[dtype] / F.KV_DTYPE_BYTES[base.kv_cache_dtype]
+    ratio = F.KV_DTYPE_BYTES[dtype] / F.KV_DTYPE_BYTES[base.kv_cache_dtype] * base.kv_scale
     windows = ""
     if _sliding(base):
         held_to = promised(base, context, reserve)
@@ -422,7 +441,7 @@ def predict(base: Base, *, floor: int, max_context: int | None, max_slowdown: fl
     points = []
     for dtype in dtypes:
         if base.experts is None:
-            ratio = F.KV_DTYPE_BYTES[dtype] / F.KV_DTYPE_BYTES[base.kv_cache_dtype]
+            ratio = F.KV_DTYPE_BYTES[dtype] / F.KV_DTYPE_BYTES[base.kv_cache_dtype] * base.kv_scale
             cap = (_longest(base, ratio, limit) if _sliding(base)
                    else min(int(base.tokens / ratio / base.kv_reserve), limit))
         else:

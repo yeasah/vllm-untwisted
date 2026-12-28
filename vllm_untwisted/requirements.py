@@ -117,6 +117,11 @@ class Requirements:
     #: than the catalogue's. None for none. Chosen by hand, until fitting can be trusted to
     #: choose (the user, 2026-12-23).
     speculator: dict | None = None
+    #: Whether the fit chooses the speculator -- none among the options -- from those the
+    #: catalogue lists for the model (`docs/design/priorities.md`, "Speculation is inside
+    #: performance"). Only beside no `speculator`: one chosen by hand is the one fitted.
+    #: Off for every intent stored before it, whose refits try nothing new.
+    choose_speculator: bool = False
     #: What to reach for, in order (`priorities.py`, `docs/design/priorities.md`): empty for
     #: what the bounds and order above say, as every intent stored before it is read.
     priorities: tuple = ()
@@ -147,6 +152,8 @@ class Requirements:
             "min_slot_gib": self.min_slot_gib,
             "steady_slowdown": self.steady_slowdown,
             "speculator": self.speculator,
+            # Only when on: an intent stored before it reads and sizes as it did.
+            **({"choose_speculator": True} if self.choose_speculator else {}),
             # Its own list only: one its bounds say is worked out as it is read, and follows
             # them if they change (`ordered`).
             "priorities": [p.to_doc() for p in self.priorities] or None,
@@ -183,6 +190,7 @@ class Requirements:
             steady_slowdown=float(doc["steady_slowdown"]) if doc.get("steady_slowdown")
             is not None else STEADY_SLOWDOWN,
             speculator=_speculator(doc.get("speculator")),
+            choose_speculator=bool(doc.get("choose_speculator")),
             priorities=_priorities(doc.get("priorities")),
             floor_context=int(doc["floor_context"]) if doc.get("floor_context") else None)
 
@@ -286,6 +294,8 @@ def check(req: Requirements, store, model_id: str | None) -> Requirements:
     P.check(req.ordered())
     if req.floor_context is not None and req.floor_context < 1:
         raise ValueError(f"a context floor is tokens, not {req.floor_context}")
+    if req.choose_speculator and req.speculator is not None:
+        raise ValueError("a speculator is chosen by hand or by the fit, not both")
     if req.speculator is not None:
         model = store.get_entry(model_id)
         if speculator_entry(req.speculator, (model.doc if model else {}).get("spec_models")) \
