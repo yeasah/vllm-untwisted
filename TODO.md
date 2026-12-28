@@ -841,3 +841,25 @@ themselves, the reservation keeping what it grew to. It would not take post-star
 whose kernels the driver loads outside torch, and would leave every non-torch allocation
 outside the cap's margin; one segment of the whole remainder is also the shape the split
 limit around profiling exists to avoid.
+
+## `adaptive-verification` -- vLLM's own verify length, per step and request
+
+vLLM's adaptive verification (`docs/features/speculative_decoding/adaptive_verification.md`
+in the plugin's vLLM) admits each request's draft positions by their estimated survival
+against a global budget a startup-profiled cost model sets, every step -- what the fit's
+batch schedule (`num_speculative_tokens_per_batch_size`) approximates once per batch size,
+from a timing start. Where it applies, a fit would draft the whole block, skip the timing
+and scheduled starts, and keep the one-stream probe performance is chosen by.
+
+Much less applicable here than hoped (the user, 2026-12-28): it needs an attention backend
+that takes device-decided query lengths -- Triton and FLASH_ATTN do; FlashInfer only on
+SM100, not consumer cards, so not with fp8 or nvfp4 where FlashInfer carries them; GDN and
+mamba2 do, other SSM backends (LFM3's) not -- and not with LoRA, nor `--enforce-eager`.
+
+First, a timed run, to see that it works here at all and what it adds: `untwisted
+spec-sweep --spec-set enable_adaptive_verification=true` beside the same without, on intents
+with a schedule known -- Qwen3.5-2B with DFlash2 on 16-bit KV (Triton), Ornith-1.5-35B-A3B
+with its MTP head (an expert cache: how its misses show in a cost model profiled from
+captured graphs is the question), Gemma's MoE with its assistant drafter -- at 1 to 8
+streams and at depth. Its cost profile reads an 8K synthetic context unless
+`VLLM_ADAPTIVE_VERIFICATION_PROFILE_CONTEXT_LEN` says; a fit would set it to the context kept.
