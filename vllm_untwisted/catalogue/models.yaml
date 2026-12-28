@@ -98,7 +98,7 @@ models:
   min_vram: 24
   tool_parser: hy_v4
   reasoning_parser: hy_v4
-  # DFly supports only unquantized targets, compressed-tensors or blockwise FP8 checkpoints, or online MoE-only fp8_per_block quantization
+  # as of vLLM v0.35.0: DFly supports only unquantized targets, compressed-tensors or blockwise FP8 checkpoints, or online MoE-only fp8_per_block quantization
   # spec_models:
   # - method: 'dfly'
   #   num_speculative_tokens: 5
@@ -119,11 +119,12 @@ models:
   - method: 'mtp'
     num_speculative_tokens: 3
     index_share_for_mtp_iteration: true
-  - method: 'dflash'
-    model: 'RedHatAI/Qwen4-35B-A3B-speculator.dflash2'
-    #num_speculative_tokens: 7
-    draft_sample_method: 'probabilistic'
-    #draft_temperature_scale: 0.6
+  # as of vLLM v0.35.0: Qwen4Exp speculative decoding supports only its native MTP checkpoint and linear n-gram proposers
+  # - method: 'dflash'
+  #   model: 'RedHatAI/Qwen4-35B-A3B-speculator.dflash2'
+  #   #num_speculative_tokens: 7
+  #   draft_sample_method: 'probabilistic'
+  #   #draft_temperature_scale: 0.6
   chat_templates:
   - name: 'Qwen-Fixed-Chat-Templates'
     type: 'hf_repo'
@@ -409,7 +410,7 @@ models:
   spec_models:
   - method: 'mtp'
     num_speculative_tokens: 3
-  # Qwen4Exp speculative decoding supports only its native MTP checkpoint and linear n-gram proposers
+  # as of vLLM v0.35.0: Qwen4Exp speculative decoding supports only its native MTP checkpoint and linear n-gram proposers
   # - method: 'dflash'
   #   model: 'incoai/Qwen3.8-Flash-Next-DFlash2'
   #   num_speculative_tokens: 4
