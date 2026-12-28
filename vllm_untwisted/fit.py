@@ -1181,6 +1181,9 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
             # draft was scheduled alone: scheduled off, its probe is plain decode, and says
             # nothing of the draft predicted (Gemma-26B's 0.53x "measured" 1.02x, 2026-12-25).
             alone = chosen["by_batch"].get(1) or {}
+            if again.speculation is not None and not any(s[2] for s in chosen["schedule"]):
+                # Scheduled off at every batch: what its probe timed is plain decode.
+                again.speculation["off"] = True
             shallow = (again.speculation or {}).get("shallow") or {}
             rate = shallow.get("tokens_per_s")
             if alone.get("k"):
@@ -1572,8 +1575,8 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                                + (f"{top.quant} with " if top.quant else "")
                                + f"{top.kv_cache_dtype} at "
                                f"{top.context:,} context, predicted"
-                               + (f" ~{of_base(top.slowdown, req.max_slowdown)} of base"
-                                  if top.slowdown is not None
+                               + (f" {performance_said(top)}"
+                                  if top.slowdown is not None or top.speedup
                                   else "") + ("" if survey else " -- trying it"))
         _publish_attempt(publish, intent, slot, attempt, of)
         result.points = [replace(p, speedup=gain).to_doc() if gain and items else p.to_doc()
@@ -1617,8 +1620,8 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                              predicted={"kv_tokens": top.kv_tokens, "slowdown": top.slowdown})
             chosen.purpose = chosen.detail = (
                 "confirming what the priorities chose"
-                + (f", predicted ~{of_base(top.slowdown, req.max_slowdown)} of base"
-                   if top.slowdown is not None else "")
+                + (f", predicted {performance_said(top)}"
+                   if top.slowdown is not None or top.speedup else "")
                 + (f", {top.kv_tokens:,} tokens of KV" if top.kv_tokens else ""))
             failing = len(unfetchable)
             ccid = await trial(chosen, cand.config.name, config, need)
@@ -1839,6 +1842,13 @@ def scheduled_config(spec: dict, chosen: dict, drafted: int) -> dict:
     if len({s[2] for s in chosen["schedule"]}) > 1 or chosen["k"] == 0:
         out["num_speculative_tokens_per_batch_size"] = chosen["schedule"]
     return out
+
+
+def performance_said(p: C.Point) -> str:
+    """A point's performance as said: its share of base, and its speculator's part in it."""
+    return f"~{C.performance(p):.0%} of base" + (
+        f" (~{1 - (p.slowdown or 0):.0%} plain, its speculator {p.speedup:g}x)"
+        if p.speedup else "")
 
 
 def plan_said(chosen: dict) -> str:

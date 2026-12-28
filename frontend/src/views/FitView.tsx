@@ -305,7 +305,9 @@ function SlotProgress({ slot, events }: { slot: string; events: FitEvent[] }) {
 
 interface SpecPoint { fill: number; tokens_per_s: number | null; mean_accepted: number | null;
                      sample?: string }
-interface Speculation { shallow: SpecPoint; deep: SpecPoint | null; collapses?: boolean }
+interface Speculation { shallow: SpecPoint; deep: SpecPoint | null; collapses?: boolean;
+                        /** Scheduled off at every batch: plain decode, its drafter loaded. */
+                        off?: boolean }
 
 /** What a start's speculator did: its rate and the tokens a step it kept, at no context and
  * at depth (`speculation.probe`). */
@@ -317,7 +319,7 @@ function SpeculationLine({ s }: { s: Speculation }) {
           title={"decoding with its speculator, as the fit probed it once started"
             + [s.shallow, s.deep].filter((p): p is SpecPoint => !!p?.sample)
               .map((p) => `\n\nat ${k(p.fill)}: ${p.sample}…`).join("")}>
-      {" "}· speculating: {at(s.shallow, "at no context")}
+      {" "}· {s.off ? "plain decode, its speculator scheduled off" : "speculating"}: {at(s.shallow, "at no context")}
       {s.deep ? `; ${at(s.deep, `at ${k(s.deep.fill)}`)}` : ""}
     </span>
   );

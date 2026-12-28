@@ -4004,3 +4004,12 @@ def test_a_kept_speculator_s_speedup_is_the_report_s_and_the_next_fit_s():
     [m] = fit.items_met((Priority("performance", 0.9),),
                         {"slowdown": 0.30, "speedup": 1.5, "kv_cache_dtype": "fp8"})
     assert m["achieved"] == 1.05 and m["met"] and "speculator 1.5x" in m["achieved_said"]
+
+
+def test_a_point_s_performance_is_said_with_its_speculator_s_part():
+    """The Ornith-1.5-35B-A3B fit chose by 94% plain at 0.66x and said "~94% of base" --
+    the placement alone (2026-12-28)."""
+    from vllm_untwisted import choose as C
+    sped = C.Point("fp8", 120832, True, slowdown=0.06, speedup=0.66)
+    assert fit.performance_said(sped) == "~62% of base (~94% plain, its speculator 0.66x)"
+    assert fit.performance_said(C.Point("fp8", 120832, True, slowdown=0.06)) == "~94% of base"
