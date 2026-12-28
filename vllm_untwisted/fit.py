@@ -1201,7 +1201,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         for a in result.attempts:
             if not (a.n > 0 and a.quant == rep_key and a.outcome == SHORT and a.tokens
                     and a.need and a.kv_cache_dtype != dtype
-                    and a.offload_gib >= round(offloaded / GiB, 2) - 1e-6):
+                    and a.offload_gib >= round(offloaded / GiB, 2) - 1e-6) or held_its_plan(a):
                 continue
             held = a.tokens * F.KV_DTYPE_BYTES[a.kv_cache_dtype] / F.KV_DTYPE_BYTES[dtype]
             extra = max(costs.get(dtype, 0.0) - costs.get(a.kv_cache_dtype, 0.0), 0.0)
@@ -1409,6 +1409,14 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
             else:
                 if not options or cascades >= CASCADES:
                     break
+                shorts = [a for a in mine if a.n > 0 and a.outcome == SHORT and a.tokens]
+                if shorts and all(held_its_plan(a) for a in shorts):
+                    # The KV the expert cache was told to plan, held: a smaller quant gives
+                    # its room to experts, not to KV.
+                    mine[-1].detail += ("; each start held the KV the expert cache planned, "
+                                        "so a smaller quant would hold no more")
+                    _publish_attempt(publish, intent, slot, mine[-1], of)
+                    break
                 # With a quant chosen by a rule, nothing holding at the floor is a finding
                 # about the quant measured, not the rule: what the refusals say was
                 # missing, in weights, picks a smaller quant to measure instead -- once a
@@ -1559,15 +1567,18 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                     max_num_seqs=top.sequences,
                     performance_mode="throughput" if top.sequences > R.THROUGHPUT_PAST else None)
                 if "EXL3_KV_RESERVE" in config.env:
+                    # As the promise is judged: with sliding layers, a window a request.
+                    planned = F.shaped_reserve(kv_shape(top.kv_cache_dtype) if kv_shape else None,
+                                               top.context, top.reserve, top.sequences)
                     config = replace(config, env={**config.env,
-                                                  "EXL3_KV_RESERVE": f"{round(top.reserve, 3):g}"})
+                                                  "EXL3_KV_RESERVE": f"{round(planned, 3):g}"})
             chosen = Attempt(len(result.attempts) + 1, top.kv_cache_dtype,
                              round(cand.estimate.offloaded / GiB, 2), choice=True,
                              context=top.context, quant=top.quant,
                              predicted={"kv_tokens": top.kv_tokens, "slowdown": top.slowdown})
             chosen.purpose = chosen.detail = (
                 "confirming what the priorities chose"
-                + (f", predicted ~{pct(top.slowdown, req.max_slowdown)} slower"
+                + (f", predicted ~{of_base(top.slowdown, req.max_slowdown)} of base"
                    if top.slowdown is not None else "")
                 + (f", {top.kv_tokens:,} tokens of KV" if top.kv_tokens else ""))
             failing = len(unfetchable)
@@ -2020,6 +2031,18 @@ def runs_as(config: EngineConfig, port: int = 8000) -> tuple[str, str]:
     return config.render(), " ".join(
         [*(f"{k}={shlex.quote(v)}" for k, v in sorted(env.items())),
          shlex.join(config.argv(port, "config.yaml"))])
+
+
+def held_its_plan(a: Attempt) -> bool:
+    """Whether a start's KV was what the expert cache planned, not what memory allowed: it
+    held its plan, and experts had the rest. What it held then says nothing of what another
+    KV type, or a smaller quant, would -- told too small a reserve, Qwen3.6-35B-A3B held 8,355
+    tokens at every quant, and fp8 was predicted to hold none behind its backend's workspace
+    (the user, 2026-12-27)."""
+    planned = (a.experts or {}).get("expert_kv_planned_gib")
+    vram = (a.experts or {}).get("experts_vram_gib")
+    return bool(planned and a.kv_gib and float(vram or 0) > 0
+                and a.kv_gib >= 0.95 * float(planned))
 
 
 def smaller_quant(options: dict[str, QuantOption], measured: str, attempts: list[Attempt],

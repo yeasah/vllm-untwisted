@@ -510,3 +510,23 @@ def test_a_speculator_drafts_what_its_drafter_declares_where_the_catalogue_says_
     c = R.render("n", req(speculator={"method": "dflash", "model": "org/s-dflash"}), bare,
                  QUANT, facts(), CARD, TWO, drafter=drafter)[0]
     assert c.config.options["speculative_config"]["num_speculative_tokens"] == 15
+
+
+def test_the_expert_cache_is_told_the_reserve_a_drafter_s_windows_take():
+    """The plugin plans `EXL3_KV_RESERVE` requests at the context, a drafter's layers among
+    them; told 1.0 for Qwen3.6-35B-A3B with DFlash2's five sliding layers, it kept 8,355
+    tokens at every quant for a need of 19,959 (the user, 2026-12-27)."""
+    f = facts()
+    drafter = {**facts(weights=1.0), "config": {
+        "num_hidden_layers": 5, "num_key_value_heads": 8, "head_dim": 128,
+        "layer_types": ["sliding_attention"] * 5, "sliding_window": 2048}}
+    spec = {"method": "eagle", "model": "org/s-eagle"}
+    alone = R.render("n", req(concurrency=4), SPECULATING, QUANT, f, CARD, TWO)[0]
+    drafting = R.render("n", req(concurrency=4, speculator=spec), SPECULATING, QUANT, f, CARD,
+                        TWO, drafter=drafter)[0]
+    assert alone.config.env["EXL3_KV_RESERVE"] == "1"
+    shape = R.kv_shape(f, R.speculator_entry(spec, SPECULATING.doc.get("spec_models")),
+                       drafter, "auto")
+    want = F.shaped_reserve(shape, 8192, 1.0, 4)
+    assert want > 1.5
+    assert drafting.config.env["EXL3_KV_RESERVE"] == f"{round(want, 3):g}"

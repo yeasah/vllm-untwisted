@@ -335,6 +335,19 @@ def render(name: str, req: Requirements, model: CatalogueEntry, quant: Catalogue
         c.config.option("kv_cache_dtype") or "auto"), c.estimate.offloaded))
 
 
+def kv_shape(facts: dict, entry: dict | None, drafter: dict | None,
+             dtype: str) -> tuple[float, float, int] | None:
+    """How the KV grows that a start is judged by: the target's sliding layers, and a
+    speculator's beside them -- a drafter of its own, or a head of the model's
+    (`facts.drafted_shape`, as `api.app._kv_shape` gives the fit)."""
+    if entry is None:
+        return F.sliding_shape(facts, dtype)
+    own_head = not entry.get("model")
+    if not own_head and drafter is None:
+        return F.sliding_shape(facts, dtype)
+    return F.drafted_shape(facts, None if own_head else drafter, dtype, own_head=own_head)
+
+
 def _beside(dtype: str, earlier: list[Candidate]) -> str:
     """How a KV dtype stands against the candidates before it that fit: a more precise one
     that also fits is the better choice."""
@@ -430,8 +443,11 @@ def _config(name: str, req: Requirements, model: CatalogueEntry, quant: Catalogu
     env = {}
     if F.exl3(facts):
         # The expert cache sizes itself from the KV it must leave room for.
-        # With sliding layers, the window a request too: the plugin plans whole requests.
-        reserve = F.sliding_reserve(facts, dtype, req.context, req.kv_reserve, req.concurrency)
+        # With sliding layers, the window a request too: the plugin plans whole requests,
+        # a drafter's layers among them (`kv_shape`).
+        reserve = F.shaped_reserve(
+            kv_shape(facts, speculator_entry(req.speculator, model.doc.get("spec_models")),
+                     drafter, dtype), req.context, req.kv_reserve, req.concurrency)
         env["EXL3_KV_RESERVE"] = f"{round(reserve, 3):g}"
         if ngram_revision:
             env[ngram_share.ENV] = ngram_revision

@@ -3951,3 +3951,16 @@ async def test_a_fit_by_a_list_is_judged_by_the_list(choosing):
     store.update_intent("Coder", requirements=dataclasses.replace(now, floor_context=10**7))
     [f] = (await c.get("/api/intents/Coder/fits")).json()
     assert any("the least kept is" in w for w in f["stale"])
+
+
+def test_a_start_that_held_the_expert_cache_s_plan_says_nothing_of_memory():
+    """Qwen3.6-35B-A3B, told a reserve of 1 where DFlash2's windows needed 2.4: 8,355 tokens
+    at every quant, experts given the rest -- and fp8 predicted to hold none (2026-12-27).
+    Short of its plan, the cache was squeezed: what it held is what memory allowed."""
+    experts = {"experts_vram_gib": "6.1", "expert_kv_planned_gib": "0.64"}
+    planned = fit.Attempt(1, "auto", 8.0, outcome=fit.SHORT, tokens=8355, kv_gib=0.64,
+                          experts=dict(experts))
+    assert fit.held_its_plan(planned)
+    squeezed = dataclasses.replace(planned, kv_gib=0.40)
+    assert not fit.held_its_plan(squeezed)
+    assert not fit.held_its_plan(dataclasses.replace(planned, experts=None))

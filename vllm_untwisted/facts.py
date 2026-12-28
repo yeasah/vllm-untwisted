@@ -240,7 +240,16 @@ def sliding_reserve(facts: dict, dtype: str, context: int, reserve: float, seque
                     in_flight: int = SLIDING_IN_FLIGHT) -> float:
     """`effective_reserve` from a checkpoint's headers, with vLLM's default tokens in
     flight: the reserve itself for a model without sliding layers."""
-    shape = sliding_shape(facts, dtype)
+    return shaped_reserve(sliding_shape(facts, dtype), context, reserve, sequences, in_flight)
+
+
+def shaped_reserve(shape: tuple[float, float, int] | None, context: int, reserve: float,
+                   sequences: int, in_flight: int = SLIDING_IN_FLIGHT) -> float:
+    """`effective_reserve` by a shape as `sliding_shape` or `drafted_shape` gives it: the
+    reserve itself without sliding layers. What the expert cache is told to plan for
+    (`EXL3_KV_RESERVE`) must be this, the shape the promise is judged by: told 1.0 for
+    Qwen3.6-35B-A3B with DFlash2's five sliding layers, it kept 8,355 tokens at every quant
+    for a need of 19,959, the rest given to experts (the user, 2026-12-27)."""
     if shape is None:
         return reserve
     full, sliding, window = shape
