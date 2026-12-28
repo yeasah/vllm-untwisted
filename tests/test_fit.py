@@ -3900,6 +3900,27 @@ async def test_concurrency_in_a_list_is_reached_for_as_far_as_the_slot_holds(box
     assert held["tokens"] >= 2 * kept.option("max_model_len")
 
 
+async def test_a_list_s_first_start_holds_the_floor_and_is_told_the_list_s_reserve(box, monkeypatch):
+    """Ornith-1.5-35B-A3B on single: rendered for the bounds, its first start was told a
+    reserve of 1 where the list asked 1.5 -- and judged against 1.5, it was short, three times,
+    and nothing fit (2026-12-28). Told the list's, and judged by the floor alone: a slot that
+    holds the floor at one request is measured, and the list reached for from there."""
+    from vllm_untwisted.priorities import Priority
+    c, store, app = box
+    monkeypatch.setenv("FAKE_KV_TOKENS", "12000")
+    req = store.get_intent("Coder").requirements
+    store.update_intent("Coder", requirements=dataclasses.replace(req, priorities=(
+        Priority("concurrency", {"sequences": 4, "kv_reserve": 4.0}), Priority("context"))))
+    await run_fit(c, app, slot="card0")
+    [f] = (await c.get("/api/intents/Coder/fits")).json()
+    first = f["attempts"][0]
+    assert "EXL3_KV_RESERVE=4" in first["config_yaml"] and "max_num_seqs: 4" in first["config_yaml"]
+    assert first["outcome"] in ("fits", "unchosen")          # held: measured, then reached from
+    kept = store.get("Coder @ card0")
+    assert kept is not None and kept.config.option("max_num_seqs") == 4
+    assert kept.config.option("max_model_len") >= 8192
+
+
 async def test_quality_in_a_list_is_soft_and_a_rule_only_names_the_lines(choosing):
     """With a list of its own, a rule's minimum is no filter: every rate its lines allow is a
     candidate, and quality is reached for as an item. 4.0bpw meets "at least 4" as well as

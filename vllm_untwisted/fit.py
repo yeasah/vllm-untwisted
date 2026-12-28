@@ -575,6 +575,11 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         top_r = max([float(t.get("kv_reserve", 1.0)) for t in asked] or [req.kv_reserve])
         ladder = C.concurrency_ladder(top_s, top_r)
 
+    # What a start measuring a base must hold: by a list, only the floor, at one request --
+    # concurrency is an item like any other, predicted from the base, not a bound it must
+    # meet to be measured at all.
+    base_need = replace(req, concurrency=1, kv_reserve=1.0) if items else req
+
     def at_concurrency(p: C.Point) -> C.Point:
         """A point measured at the intent's own concurrency, keyed as a ladder's is."""
         return replace(p, sequences=req.concurrency, reserve=req.kv_reserve) if ladder else p
@@ -606,10 +611,25 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         candidates = quants[0].candidates
     options = {o.variant.key: o for o in quants or ()}
     if items:
-        # Rendered for the bounds' context: started at the floor, from which a list reaches.
+        # Rendered for the bounds: started at the floor, from which a list reaches, and at
+        # its concurrency -- the expert cache told the reserve that takes, or it plans the
+        # bounds' and the start is short of the list's: Ornith-1.5-35B-A3B on single held
+        # 25K of 36K needed, told 1 for 1.5, 8.85 GiB of expert slots idle (2026-12-28).
         def at_floor(cands):
-            return [replace(c, config=c.config.with_options(max_model_len=req.context))
-                    for c in cands]
+            out = []
+            for c in cands:
+                config = c.config.with_options(
+                    max_model_len=req.context, max_num_seqs=req.concurrency,
+                    performance_mode="throughput" if req.concurrency > R.THROUGHPUT_PAST
+                    else None)
+                if "EXL3_KV_RESERVE" in config.env:
+                    dtype = config.option("kv_cache_dtype") or "auto"
+                    planned = F.shaped_reserve(kv_shape(dtype) if kv_shape else None,
+                                               req.context, req.kv_reserve, req.concurrency)
+                    config = replace(config, env={**config.env,
+                                                  "EXL3_KV_RESERVE": f"{round(planned, 3):g}"})
+                out.append(replace(c, config=config))
+            return out
         candidates = at_floor(candidates)
         options = {k: replace(o, candidates=at_floor(o.candidates)) for k, o in options.items()}
     # KV types this model's engines refused on an earlier start, with this software
@@ -1304,7 +1324,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         _publish_attempt(publish, intent, slot, attempt0, of)
         two = Attempt(len(result.attempts) + 1, dtype, round(cand.estimate.offloaded / GiB, 2),
                       context=req.context, quant=key)
-        cid = await trial(two, cand.config.name, cand.config, req)
+        cid = await trial(two, cand.config.name, cand.config, base_need)
         if cid is None:
             result.interrupted = None       # what held is still a finding
             return points, set()
@@ -1380,7 +1400,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                 attempt = Attempt(n, dtype, round(offloaded / GiB, 2), context=req.context,
                                   quant=rep_key)
                 failing = len(unfetchable)
-                cid = await trial(attempt, cand.config.name, cand.config, req)
+                cid = await trial(attempt, cand.config.name, cand.config, base_need)
                 if cid is None:
                     return result
                 if attempt.outcome == FITS:
