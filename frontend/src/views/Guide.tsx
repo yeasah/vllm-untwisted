@@ -20,6 +20,7 @@ import { k, KV_DTYPES, kvLabel, ofBase } from "../names";
 import { Modes } from "./Modes";
 import { type QuantMode, QuantRule, type Rule } from "./QuantRule";
 import { DEFAULT_PRIORITIES, PriorityList, type PriorityItem } from "../components/PriorityList";
+import { defaultBits } from "../components/QualityEditor";
 import { ItemsMet } from "../components/ItemsMet";
 
 /** How far under an intent's minimum slot a slot may offer and still count (`fit.NOMINAL_SLACK`). */
@@ -929,7 +930,10 @@ export function Guide({ edit = false }: { edit?: boolean }) {
         <PriorityList items={draft.priorities ?? DEFAULT_PRIORITIES}
                       onChange={(items) => update({ priorities: items })}
                       contexts={contextChoices}
-                      measures={evals?.available ? ["bpw", "kld", "retention", "confident_errors"] : ["bpw"]} />
+                      measures={evals?.available ? ["bpw", "kld", "retention", "confident_errors"] : ["bpw"]}
+                      quality={{ bits: bitsOffered, defaultBits: defaultBits(params?.total),
+                                 members: evals?.available ? evals.checkpoints : undefined,
+                                 use: rule.use, family: rule.family }} />
         <p className="quiet">
           Performance is decode at one request, against the model with every weight in VRAM. A fit
           says, for each slot, which of these it met and which fell short.

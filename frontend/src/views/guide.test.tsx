@@ -169,7 +169,7 @@ describe("guide defaults", () => {
     const { created } = setup({ toolParser: true });
     await surveyed();
     expect((screen.getByText("use tools", { selector: "label" }).querySelector("input") as HTMLInputElement).checked).toBe(true);
-    expect((screen.getByLabelText("sequences") as HTMLInputElement).value).toBe("4");
+    expect(screen.getByText(/4 at once, sharing 1× the KV/)).toBeTruthy();
     fireEvent.change(screen.getByPlaceholderText("e.g. coder"), { target: { value: "coder" } });
     fireEvent.click(screen.getByText("Create it"));
     await waitFor(() => expect(created.length).toBe(1));
@@ -838,7 +838,7 @@ describe("guide, a sliding-window model's concurrency", () => {
     render(<Guide />);
     await chooseModel();
     fireEvent.click(screen.getByText(/· Priorities$/));
-    expect((screen.getByLabelText("sequences") as HTMLInputElement).value).toBe("4");
+    expect(screen.getByText(/4 at once, sharing 1× the KV/)).toBeTruthy();
   });
 });
 

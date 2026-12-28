@@ -102,6 +102,28 @@ def default_bits(parameters: float | None) -> float | None:
         if parameters >= p.large_b else p.bits
 
 
+def quality_target(item: Priority, default: float | None = None,
+                   refs: dict | None = None) -> float | None:
+    """A quality item's target as a figure in its measure: itself; the default as it comes
+    out for the model (`default_bits`); or a reference's own figure -- "no worse than"
+    another quant's label, from the eval set (`refs`: label -> measure -> figure). None
+    where it cannot be said: the best possible, a size or a reference not known."""
+    t = item.target
+    if t == DEFAULT_QUALITY:
+        return default
+    if isinstance(t, dict):
+        got = ((refs or {}).get(t.get("no_worse_than") or "") or {}).get(item.measure or "bpw")
+        return None if got is None else float(got)
+    return None if t is None else float(t)
+
+
+def references(items) -> set[str]:
+    """The labels a list's quality items are no worse than."""
+    return {p.target["no_worse_than"] for p in items
+            if p.attribute == "quality" and isinstance(p.target, dict)
+            and p.target.get("no_worse_than")}
+
+
 def floor_context(use: str | None, override: int | None = None) -> int:
     """The least context a fit is kept with: the intent's own, set in Advanced, else its
     use's."""

@@ -1456,9 +1456,9 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                 measured_before = await _measured_before(intent, slot)
                 backend_before, backends_before, learn_backend = await _backend_costs(
                     intent.model_id, slot, bool(intent.requirements and intent.requirements.speculator))
-                use, quality_default = await _list_context(intent)
+                use, quality_default, quality_refs = await _list_context(intent)
                 result = await fit.fit_slot(
-                    use=use, quality_default=quality_default,
+                    use=use, quality_default=quality_default, quality_refs=quality_refs,
                     measured_before=measured_before,
                     backend_before=backend_before, backends_before=backends_before,
                     learn_backend=learn_backend,
@@ -1854,23 +1854,48 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         return lambda dtype: facts.kv_bytes(checkpoint, 1, dtype) + (
             facts.draft_token_bytes(checkpoint, drafter, dtype) if speculating else 0.0)
 
-    async def _list_context(intent) -> tuple[str | None, float | None]:
+    async def _list_context(intent, items=None) -> tuple[str | None, float | None, dict]:
         """What fitting by a list of priorities needs beside it: the intent's use, whose
-        floor it is; and its default quality without evals, by the base model's size
-        (`priorities.default_bits`) -- None where the list asks for none."""
+        floor it is; its default quality without evals, by the base model's size
+        (`priorities.default_bits`) -- None where the list asks for none; and the figures
+        of the quants its quality items are no worse than (`_quality_refs`). `items`: the
+        list to resolve, else the intent's own."""
         req = intent.requirements
-        if req is None or not req.priorities:
-            return None, None
-        from vllm_untwisted import practical, priorities as P
+        items = items if items is not None else (req.priorities if req else ())
+        if req is None or not items:
+            return None, None, {}
         model = app.state.store.get_entry(intent.model_id) if intent.model_id else None
         use = (req.select or {}).get("use") or (model.doc.get("use") if model else None) or "chat"
-        if not any(p.target == P.DEFAULT_QUALITY for p in req.priorities):
-            return use, None
+        return (use, await _default_quality(model, items),
+                await _quality_refs(model, items, use))
+
+    async def _default_quality(model, items) -> float | None:
+        """The default quality as it comes out for the model, where the list asks for it."""
+        from vllm_untwisted import practical, priorities as P
+        if model is None or not any(p.target == P.DEFAULT_QUALITY for p in items):
+            return None
         try:
-            base = await _facts(model.name, "main") if model else None
+            base = await _facts(model.name, "main")
         except HTTPException:
-            base = None
-        return use, P.default_bits(practical.parameters(base, None, None))
+            return None
+        return P.default_bits(practical.parameters(base, None, None))
+
+    async def _quality_refs(model, items, use: str) -> dict:
+        """The figures, by measure, of each quant a list's quality items are no worse than,
+        from the model's eval set: label -> measure -> figure. Empty without references or
+        a set -- an item then reaches for the best, as one not known."""
+        from vllm_untwisted import priorities as P
+        labels = P.references(items)
+        if model is None or not labels:
+            return {}
+        _, _, members = await _eval_members(model)
+        out = {}
+        for m in members:
+            s = m.scored
+            if s.label in labels:
+                out[s.label] = {"bpw": s.bits, **{x: s.metric(x, use) for x in
+                                                  ("kld", "retention", "confident_errors")}}
+        return out
 
     async def _drafter_facts(req, model) -> dict | None:
         """The facts of an intent's speculator's own checkpoint, where it has one: its
@@ -1955,6 +1980,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         # rule allows, reading each one's facts -- can take minutes, said as it goes, and
         # a cancel stops it like the start that follows.
         app.state.surveys[sid] = {"id": sid, "state": "running", "model": model.name,
+                                  "model_id": model.id,
                                   "slot": slot.name, "requirements": req.to_doc(),
                                   "attempts": [], "error": None, "planning": None}
         task = asyncio.create_task(_survey(stand_in, slot_ref), name=f"survey {model.name}")
@@ -2254,7 +2280,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         and every concurrency of the ladder predicted from its one start, no bound but the
         floor, the choice capped lexicographic -- and each item said met or short of it, as
         a kept fit's are. The grid shown is the choice's concurrency's."""
-        from vllm_untwisted import priorities as P, practical
+        from vllm_untwisted import priorities as P
         try:
             items = P.from_doc(body.priorities)
             P.check(items)
@@ -2266,18 +2292,15 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         ladder = choose.concurrency_ladder(
             max([int(t["sequences"]) for t in asked] or [1]),
             max([float(t.get("kv_reserve", 1.0)) for t in asked] or [1.0]))
-        default = None
-        if any(p.target == P.DEFAULT_QUALITY for p in items):
-            try:
-                default = P.default_bits(practical.parameters(
-                    await _facts(survey["model"], "main"), None, None))
-            except HTTPException:
-                default = None
+        model = app.state.store.get_entry(survey["model_id"]) if survey.get("model_id") else None
+        default = await _default_quality(model, items)
+        refs = await _quality_refs(model, items, use or "chat")
         points = choose.predict(
             survey["base"], floor=floor, max_context=survey["max_context"], max_slowdown=1.0,
             dtypes=[d for d in survey["dtypes"] if d not in excluded], prefer_context=True,
             variants=variants, ladder=ladder)
-        choice = choose.best_by(points, items, floor=floor, defaults={"quality": default})
+        choice = choose.best_by(points, items, floor=floor,
+                                defaults={"quality": default, "refs": refs})
         shown = [p for p in points if choice is None
                  or (p.quant, p.sequences, p.reserve) == (choice.quant, choice.sequences,
                                                          choice.reserve)]
@@ -2291,7 +2314,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                                          **({"bits": choice.bits} if choice.bits else {})}}}
         return {"points": [p.to_doc() for p in shown],
                 "choice": choice.to_doc() if choice else None, "compromises": [],
-                "items": fit.items_met(items, kept, default) if kept else [],
+                "items": fit.items_met(items, kept, default, refs) if kept else [],
                 "why": None if choice else f"nothing holds even {floor:,} tokens of context here"}
 
     def _survey_or_404(sid: str) -> dict:
@@ -2361,10 +2384,12 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         return {"slot": found.name, "config_yaml": yaml_, "command": command}
 
     @api.get("/intents/{ref}/fits")
-    def intent_fits(ref: str) -> list[dict]:
+    async def intent_fits(ref: str) -> list[dict]:
         """What fitting the intent found, per slot, and whether it still holds."""
         store = app.state.store
         intent = _or_404(store.get_intent(ref), "intent", ref)
+        listed = intent.requirements.ordered() if intent.requirements is not None else ()
+        _, quality_default, quality_refs = await _list_context(intent, listed)
         slots = {s.id: s for s in app.state.manager.slots()}
         rank = app.state.manager.lora_rank(intent)
         out = []
@@ -2388,8 +2413,9 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                         "kept": f.doc.get("kept"),
                         # Each of the intent's priorities against what it kept: met, short,
                         # or nothing to meet (`fit.items_met`).
-                        "items": fit.items_met(intent.requirements.ordered(), f.doc.get("kept"))
-                        if intent.requirements is not None and f.doc.get("kept") else [],
+                        "items": fit.items_met(listed, f.doc.get("kept"), quality_default,
+                                               quality_refs)
+                        if listed and f.doc.get("kept") else [],
                         # What a change of modes is judged against (`fit.lora_outgrown`).
                         "lora_rank": f.doc.get("lora_rank"),
                         "max_loras": f.doc.get("max_loras"),

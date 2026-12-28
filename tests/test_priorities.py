@@ -164,3 +164,21 @@ def test_concurrency_is_reached_for_sequences_first_then_reserve():
     # Past what is asked, as good as it -- the next item decides.
     got = best_by([at(4, 1.5, 32768), at(8, 2.0, 16384)], (item, Priority("context")))
     assert (got.sequences, got.context) == (4, 32768)
+
+
+def test_a_reference_is_reached_for_as_far_as_its_own_figure():
+    """"No worse than" another quant: its figure from the eval set, a cap like any other --
+    not the best possible, which would decide every item after it."""
+    from vllm_untwisted.choose import best_by
+    item = Priority("quality", {"no_worse_than": "ref:o/m-gguf@Q4_K_M"}, "kld")
+    refs = {"ref:o/m-gguf@Q4_K_M": {"kld": 0.03, "bpw": 4.8}}
+    assert P.quality_target(item, None, refs) == 0.03
+    assert P.quality_target(item, None, {}) is None
+    assert P.quality_target(Priority("quality", "default", "bpw"), 3.0) == 3.0
+    assert P.references((item, Priority("context"))) == {"ref:o/m-gguf@Q4_K_M"}
+    near, best = pt("auto", 32768, bits=3.0, kld=0.025), pt("fp8", 32768, bits=5.0, kld=0.010)
+    # Both no worse than the reference: tied, and the next item decides.
+    items = (item, Priority("kv_precision"))
+    assert best_by([best, near], items, defaults={"refs": refs}) is near
+    # Not resolved: the best possible, as before.
+    assert best_by([best, near], items) is best

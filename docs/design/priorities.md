@@ -1,6 +1,7 @@
 # Priorities: one ordered list, not bounds and an order
 
-Proposed 2026-12-27 by the user; written up as agreed in discussion the same day. Not built.
+Proposed 2026-12-27 by the user; written up as agreed in discussion the same day. Built the
+same day through step 4 of the order of work; step 5, speculation inside performance, is not.
 It replaces "Bounds and priorities" in [intents.md](intents.md) and the survey loop of
 [guider.md](guider.md), and it is the frame step 4 of speculator fitting is built in
 (`TODO.md`, `speculator-fitting`).
@@ -55,9 +56,11 @@ requirements:
 - **The last item** is always "best possible" of one attribute: an uncapped tail, so nothing
   the slot could give is left on the table.
 - **Items may repeat.** A later item of the same attribute raises its cap at that level.
-- **Editing.** Context, KV precision and performance are edited in line; quality,
-  concurrency and the quant item in a modal editor, much like their tabs now (graphs,
-  ladders, selectors). Items are added by the user, and dragged by a handle to reorder.
+- **Editing.** Context, KV precision and performance are edited in line; quality and
+  concurrency in a modal editor -- quality on the family's bit-rate rungs or the eval set's
+  chart, a reference's point taken as "no worse than" it; concurrency on a ladder of
+  requests, then the KV they share. The quant item keeps its own pane. Items are added by
+  the user, and dragged by a handle to reorder.
 
 ### The default
 

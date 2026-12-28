@@ -515,6 +515,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                    passed_over: Sequence[tuple[str, str]] = (),
                    learn_backend: Callable[[dict[str, float], dict[str, str]], None] | None = None,
                    use: str | None = None, quality_default: float | None = None,
+                   quality_refs: dict | None = None,
                    ) -> SlotResult:
     """Fit an intent to one slot (`docs/design/intents.md`, "Bounds and priorities").
 
@@ -582,7 +583,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         """The point the intent's list or its order chooses."""
         if items:
             return C.best_by(points, items, floor=req.context,
-                             defaults={"quality": quality_default})
+                             defaults={"quality": quality_default, "refs": quality_refs})
         return C.best(points, prefer)
     result = SlotResult(slot)
     began = time.monotonic()
@@ -2611,7 +2612,8 @@ def _assess_kept_rest(fit, then: Requirements, req: Requirements, kept: dict, st
                       f"{req.offload_gib:g} GiB of {', '.join(req.offload) or 'nothing'}")
 
 
-def items_met(items, kept: dict | None, quality_default: float | None = None) -> list[dict]:
+def items_met(items, kept: dict | None, quality_default: float | None = None,
+              quality_refs: dict | None = None) -> list[dict]:
     """Each item of a list against what a fit kept: what it achieved, and whether that
     meets the item -- None for a best-possible item, which has no target -- and whether
     the figure was estimated rather than measured (a slowdown is the decode model's)."""
@@ -2648,9 +2650,9 @@ def items_met(items, kept: dict | None, quality_default: float | None = None) ->
         else:   # quality
             measure = item.measure or "bpw"
             got = bits if measure == "bpw" else scores.get(measure)
-            target = quality_default if t == P.DEFAULT_QUALITY else t
+            target = P.quality_target(item, quality_default, quality_refs)
             said = "not known" if got is None else f"{got:g} {measure}"
-            if t is None or got is None or target is None or isinstance(target, dict):
+            if t is None or got is None or target is None:
                 met = None      # nothing asked, or not known: neither met nor short
             else:
                 met = got <= target if measure in P.LOWER_IS_BETTER else got >= target

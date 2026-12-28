@@ -686,7 +686,8 @@ def priority_value(p: Point, item, defaults: dict | None = None) -> float | None
 
 def priority_cap(item, defaults: dict | None = None) -> float | None:
     """An item's target as a value (`priority_value`), or None for the best possible -- or a
-    target not comparable here (another quant's label), taken as the best."""
+    target not known here (a default or reference not resolved), taken as the best.
+    `defaults`: {"quality": the default bit rate, "refs": label -> measure -> figure}."""
     t = item.target
     if t is None:
         return None
@@ -699,13 +700,13 @@ def priority_cap(item, defaults: dict | None = None) -> float | None:
     if item.attribute == "concurrency":
         return 0.0
     if item.attribute == "quality":
-        if t == "default":
-            t = (defaults or {}).get("quality")
-            if t is None:
-                return None
-        if isinstance(t, dict):
+        # The default and a reference, as the fit resolved them: not known, the best.
+        from vllm_untwisted import priorities as P
+        d = defaults or {}
+        t = P.quality_target(item, d.get("quality"), d.get("refs"))
+        if t is None:
             return None
-        return -float(t) if (item.measure or "bpw") in ("kld", "confident_errors") else float(t)
+        return -t if (item.measure or "bpw") in ("kld", "confident_errors") else t
     return None
 
 

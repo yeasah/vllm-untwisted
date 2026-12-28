@@ -1,4 +1,8 @@
 import { useState } from "react";
+import { ConcurrencyEditor } from "./ConcurrencyEditor";
+import { Modal } from "./Modal";
+import { formatMetric, shortLabel } from "./QualityChart";
+import { type QualityContext, QualityEditor } from "./QualityEditor";
 
 /** One item of an intent's priorities (`vllm_untwisted/priorities.py`): an attribute and a
  * target, or the best possible. */
@@ -112,15 +116,26 @@ function k(n: number): string {
 /** An intent's priorities, in order: each an attribute and what to reach for, met top to
  * bottom; dragged by its handle, or moved with its arrows; the last the best possible of
  * something, always. */
-export function PriorityList({ items, onChange, contexts, measures = ["bpw"] }: {
+export function PriorityList({ items, onChange, contexts, measures = ["bpw"], quality }: {
   items: PriorityItem[];
   onChange: (items: PriorityItem[]) => void;
   /** The contexts the model takes, for context's selector. */
   contexts: number[];
   /** Quality's measures there are figures for: bpw always, evals' where there are evals. */
   measures?: string[];
+  /** What quality's editor draws: the family's bit rates, the default here, the eval set. */
+  quality?: QualityContext;
 }) {
   const [dragging, setDragging] = useState<number | null>(null);
+  // The item whose editor is open: quality's and concurrency's are too much for a row.
+  const [editing, setEditing] = useState<number | null>(null);
+  const ctx: QualityContext = quality ?? { bits: [], defaultBits: null };
+  /** The most context the list asks for above item `i`, for concurrency's arithmetic. */
+  const contextBy = (i: number) => Math.max(0, ...items.slice(0, i)
+    .filter((p) => p.attribute === "context" && !p.best).map((p) => Number(p.target))) || null;
+  const edit = (i: number, label: string) => (
+    <button className="add" aria-label={`edit ${label}`} onClick={() => setEditing(i)}>edit…</button>
+  );
   const last = items.length - 1;
   const set = (i: number, p: PriorityItem) => onChange(items.map((x, j) => (j === i ? p : x)));
   const move = (from: number, to: number) => {
@@ -163,46 +178,17 @@ export function PriorityList({ items, onChange, contexts, measures = ["bpw"] }: 
         );
       case "concurrency": {
         const t = p.target as { sequences: number; kv_reserve?: number };
-        return (
-          <span>
-            <input aria-label="sequences" type="number" min={1} value={t.sequences}
-                   onChange={(e) => {
-                     const v = Math.max(1, Math.round(Number(e.target.value) || 1));
-                     set(i, { ...p, target: { sequences: v, kv_reserve: Math.min(t.kv_reserve ?? 1, v) } });
-                   }} /> at once, sharing{" "}
-            <input aria-label="KV reserve" type="number" min={1} max={t.sequences} step={0.5}
-                   value={t.kv_reserve ?? 1}
-                   onChange={(e) => {
-                     const v = Number(e.target.value);
-                     if (Number.isFinite(v) && v >= 1 && v <= t.sequences) set(i, { ...p, target: { ...t, kv_reserve: v } });
-                   }} />x the KV
-          </span>
-        );
+        return <span>{t.sequences} at once, sharing {t.kv_reserve ?? 1}× the KV {edit(i, "concurrency")}</span>;
       }
-      case "quality":
-        return (
-          <span>
-            <select aria-label="quality measure" value={p.measure ?? "bpw"}
-                    onChange={(e) => set(i, { ...p, measure: e.target.value,
-                                              target: e.target.value === "bpw" ? DEFAULT_QUALITY : p.target === DEFAULT_QUALITY ? 0 : p.target })}>
-              {measures.map((m) => <option key={m} value={m}>{MEASURES[m] ?? m}</option>)}
-            </select>{" "}
-            {(p.measure ?? "bpw") === "bpw" && (
-              <label className="check">
-                <input type="checkbox" checked={p.target === DEFAULT_QUALITY}
-                       onChange={(e) => set(i, { ...p, target: e.target.checked ? DEFAULT_QUALITY : 4 })} /> default
-              </label>
-            )}
-            {p.target !== DEFAULT_QUALITY && (
-              <input aria-label="quality" type="number" min={0} step={(p.measure ?? "bpw") === "bpw" ? 0.25 : 0.001}
-                     value={Number(p.target)}
-                     onChange={(e) => {
-                       const v = Number(e.target.value);
-                       if (Number.isFinite(v) && v >= 0) set(i, { ...p, target: v });
-                     }} />
-            )}
-          </span>
-        );
+      case "quality": {
+        const m = p.measure ?? "bpw";
+        const t = p.target;
+        const v = t === DEFAULT_QUALITY
+          ? `the default${m === "bpw" && ctx.defaultBits != null ? ` (${ctx.defaultBits} bpw here)` : ""}`
+          : typeof t === "object" && t ? `no worse than ${shortLabel(String((t as { no_worse_than?: string }).no_worse_than))}`
+          : m === "bpw" ? `${Number(t).toFixed(2)} bpw` : `${formatMetric(m, Number(t))} ${MEASURES[m] ?? m}`;
+        return <span>{v} {edit(i, "quality")}</span>;
+      }
     }
   };
 
@@ -261,6 +247,15 @@ export function PriorityList({ items, onChange, contexts, measures = ["bpw"] }: 
         ))}
       </div>
       {warnings.map((w) => <p key={w} className="warn">{w}</p>)}
+      {editing !== null && items[editing] && !items[editing].best && (
+        <Modal title={items[editing].attribute === "quality" ? "Quality" : "Concurrency"}
+               onClose={() => setEditing(null)}>
+          {items[editing].attribute === "quality"
+            ? <QualityEditor item={items[editing]} onChange={(p) => set(editing, p)} measures={measures} ctx={ctx} />
+            : <ConcurrencyEditor item={items[editing]} onChange={(p) => set(editing, p)}
+                                 context={contextBy(editing)} />}
+        </Modal>
+      )}
     </div>
   );
 }

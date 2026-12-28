@@ -1,17 +1,27 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
+import type { EvalMember } from "../api/client";
+import { said } from "./ConcurrencyEditor";
 import { DEFAULT_PRIORITIES, lint, PriorityList, type PriorityItem } from "./PriorityList";
+import type { QualityContext } from "./QualityEditor";
 
 afterEach(cleanup);
 const CONTEXTS = [8192, 16384, 32768, 65536, 131072, 262144];
 
-function mount(items: PriorityItem[] = DEFAULT_PRIORITIES) {
+function mount(items: PriorityItem[] = DEFAULT_PRIORITIES, quality?: QualityContext) {
   let now = items;
-  const view = render(<PriorityList items={now} contexts={CONTEXTS} measures={["bpw", "kld"]}
-                                    onChange={(n) => { now = n; view.rerender(
-                                      <PriorityList items={now} contexts={CONTEXTS} measures={["bpw", "kld"]}
-                                                    onChange={() => {}} />); }} />);
+  // Kept live through every change, as the guide keeps it: an editor open stays open.
+  const list = () => <PriorityList items={now} contexts={CONTEXTS} measures={["bpw", "kld"]}
+                                   quality={quality} onChange={(n) => { now = n; view.rerender(list()); }} />;
+  const view = render(list());
   return { get: () => now };
+}
+
+function member(label: string, vram: number, kld: number, family: string | null = "exl3"): EvalMember {
+  return { label, repo: "org/m", revision: label, engine: "vllm", vram_gib: vram,
+           kld: { chat: kld, agentic: kld }, retention: null, retention_interval: null,
+           confident_errors: null, confident_errors_interval: null,
+           quant: family ? { id: "q", name: "EXL3" } : null, family, stale: false };
 }
 
 describe("priority list", () => {
@@ -58,5 +68,52 @@ describe("priority list", () => {
     mount([{ attribute: "context", target: 65536 }, { attribute: "context", target: 32768 },
            { attribute: "performance", best: true }]);
     expect(screen.getByText(/item 2 .* changes nothing/)).toBeTruthy();
+  });
+
+  it("edits quality in its editor: the family's rungs, the default as it comes out here", () => {
+    const list = mount(DEFAULT_PRIORITIES, { bits: [2, 3, 4, 6], defaultBits: 3 });
+    expect(screen.getByText(/the default \(3 bpw here\)/)).toBeTruthy();
+    fireEvent.click(screen.getByLabelText("edit quality"));
+    const dialog = screen.getByRole("dialog", { name: "Quality" });
+    expect(within(dialog).getByText("3 of the family's 4 bit rates meet it.")).toBeTruthy();
+    fireEvent.click(within(dialog).getByText("4.00"));
+    expect(list.get()[1]).toEqual({ attribute: "quality", target: 4, measure: "bpw" });
+    expect(within(dialog).getByText("2 of the family's 4 bit rates meet it.")).toBeTruthy();
+    fireEvent.click(within(dialog).getByText("Done"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("takes a family point's figure, and a reference as no worse than it", () => {
+    const members = [member("org/m@3.0bpw", 10, 0.05), member("org/m@4.0bpw", 13, 0.02),
+                     member("ref:other/m-gguf@Q4_K_M", 12, 0.03, null)];
+    const list = mount(DEFAULT_PRIORITIES, { bits: [3, 4], defaultBits: 3, members, use: "chat", family: "exl3" });
+    fireEvent.click(screen.getByLabelText("edit quality"));
+    const dialog = screen.getByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "KLD" }));
+    // The family's middle, to start: 0.05 or 0.02 of two.
+    expect(list.get()[1].measure).toBe("kld");
+    const pts = dialog.querySelectorAll("circle");
+    fireEvent.click(pts[1]);
+    expect(list.get()[1].target).toBe(0.02);
+    expect(within(dialog).getByText(/1 of the 2 exl3 quants scored meet it/)).toBeTruthy();
+    fireEvent.click(dialog.querySelector("rect.other")!);
+    expect(list.get()[1].target).toEqual({ no_worse_than: "ref:other/m-gguf@Q4_K_M" });
+    expect(within(dialog).getByText(/1 of the 2 exl3 quants scored meet it/)).toBeTruthy();
+  });
+
+  it("edits concurrency in its editor, requests first, and says what it comes to", () => {
+    const list = mount();
+    fireEvent.click(screen.getByLabelText("edit concurrency"));
+    const dialog = screen.getByRole("dialog", { name: "Concurrency" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "8" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "2×" }));
+    expect(list.get()[3].target).toEqual({ sequences: 8, kv_reserve: 2 });
+    // Fewer at once: the reserve kept to one context a request.
+    fireEvent.click(within(dialog).getByRole("button", { name: "1" }));
+    expect(list.get()[3].target).toEqual({ sequences: 1, kv_reserve: 1 });
+    expect(within(dialog).getByText(/One request at a time/)).toBeTruthy();
+    expect(said(4, 2, 32768)).toBe("4 at once, KV for 64K tokens (2× 32K): 2 may use the whole context "
+      + "at once, all 4 if each keeps to 50% of it -- 16K each.");
+    expect(said(4, 4, 32768)).toMatch(/every one of the 4 may use the whole context at once\.$/);
   });
 });
