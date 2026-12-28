@@ -3667,6 +3667,9 @@ async def test_a_speculator_s_fit_times_plain_decode_and_schedules_it(box):
     timing = [a for a in f["attempts"] if a.get("curve")]
     assert len(timing) == 1 and set(timing[0]["curve"]) == {"1", "2", "4", "8", "16", "32"}
     assert timing[0]["plan"]["by_batch"] and "at once" in timing[0]["detail"]
+    # Plain decode at the probe's depth too, each speedup against plain decode at its own.
+    assert timing[0]["plain_deep"]["tokens_per_s"] and timing[0]["depth"]["speedup_deep"] > 0
+    assert "plain decode" in timing[0]["detail"] and "x there" in timing[0]["detail"]
     plan = timing[0]["plan"]
     # The length asked for kept: here it pays at every batch, so nothing is scheduled.
     assert [s[2] for s in plan["schedule"]] == [3] and plan["by_batch"]["1"]["speedup"] > 1.1

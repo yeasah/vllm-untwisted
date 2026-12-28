@@ -32,3 +32,15 @@ def test_a_probe_says_the_best_length_alone_not_only_the_length_probed():
     k, got = best_alone([0.55, 0.2, 0.1], 32.0, 15.8, "dflash")
     assert got < 1.0                                   # a loss at any length
     assert best_alone([], 60.0, 15.8, "mtp") == (0, 1.0)
+
+
+def test_a_speculator_at_depth_is_set_against_plain_decode_there():
+    """Qwen3.5-2B's DFlash2 on dual: 333 tok/s at none, 230 at 32K -- its steps 24% dearer
+    there, as plain decode's are too on a model this small (2026-12-28). Each speedup
+    against plain decode at its own depth."""
+    from vllm_untwisted.speculation import at_depth
+    probe = {"shallow": {"tokens_per_s": 333.4}, "deep": {"tokens_per_s": 230.1, "fill": 32768}}
+    got = at_depth(probe, {"tokens_per_s": 180.0}, {1: 4.43})
+    assert got == {"fill": 32768, "plain_tokens_per_s": 180.0, "speedup_none": 1.48,
+                   "speedup_deep": 1.28}
+    assert at_depth(probe, None, {1: 4.43}) is None

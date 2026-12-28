@@ -193,6 +193,10 @@ class Attempt:
     #: what it found: for a speculator's draft length by batch (`speculation.plan`).
     measure_curve: bool = False
     curve: dict | None = None
+    #: And plain decode at the speculator's probe's depth, on its text (`plain_at_depth`);
+    #: with it, the speedup there against the speedup at none (`speculation.at_depth`).
+    plain_deep: dict | None = None
+    depth: dict | None = None
     #: The draft length chosen for each batch size, and why (`speculation.plan`).
     plan: dict | None = None
     #: Its speculator's speedup alone, as measured: its probe's rate at no context against
@@ -934,6 +938,8 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                 attempt.spec_method = config.option("speculative_config").get("method")
             if ready and attempt.measure_curve:
                 attempt.curve = await speculation.curve(record.port, engine.id)
+                attempt.plain_deep = await speculation.plain_at_depth(record.port, engine.id,
+                                                                      need.context)
             elif ready and attempt.speculating:
                 attempt.speculation = await speculation.probe(record.port, engine.id,
                                                               need.context)
@@ -1196,6 +1202,14 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                                   if asked else None)
         timing.plan = chosen
         timing.detail = f"{purpose} -- {plan_said(chosen)}"
+        timing.depth = speculation.at_depth(kept.speculation, timing.plain_deep, timing.curve)
+        if timing.depth is not None:
+            d = timing.depth
+            timing.detail += (f"; at {k_tokens(d['fill'])}, plain decode "
+                              f"{d['plain_tokens_per_s']:g} tok/s: the speculator "
+                              f"{d['speedup_deep']:g}x there, {d['speedup_none']:g}x at none")
+            if d["speedup_none"] > 1.0 >= d["speedup_deep"]:
+                timing.detail += " -- its gain lost at depth"
         _publish_attempt(publish, intent, slot, timing, of)
         if chooses and not any(s[2] for s in chosen["schedule"]) \
                 and await _without_speculator(name, config, kept, need):
@@ -1937,6 +1951,11 @@ def scheduled_config(spec: dict, chosen: dict, drafted: int) -> dict:
     if len({s[2] for s in chosen["schedule"]}) > 1 or chosen["k"] == 0:
         out["num_speculative_tokens_per_batch_size"] = chosen["schedule"]
     return out
+
+
+def k_tokens(n: int | None) -> str:
+    """Tokens as said in a log: "32K"."""
+    return f"{(n or 0) // 1024}K" if (n or 0) % 1024 == 0 else f"{n or 0:,}"
 
 
 def performance_said(p: C.Point) -> str:

@@ -226,6 +226,38 @@ async def probe(port: int, model: str, context: int) -> dict | None:
     return out
 
 
+async def plain_at_depth(port: int, model: str, context: int) -> dict | None:
+    """Plain decode at the depth a speculator's probe goes to, on the same text: what its
+    rate there is set against. Its rate falls with depth too -- a step reads the context's
+    KV, a quarter of a 2B model's whole step at 32K -- so the probe alone cannot say how much
+    of a fall at depth is the speculator's (the user, 2026-12-28). None where the probe goes
+    no deeper than none, or it could not be timed."""
+    deep_fill = min(context // 2, DEEP_FILL_MAX)
+    if deep_fill < DEEP_FILL_MIN:
+        return None
+    try:
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}",
+                                     timeout=httpx.Timeout(300.0, connect=5.0)) as direct:
+            got = await measure_point(direct, model, 1, deep_fill, PROBE_TOKENS)
+    except (httpx.HTTPError, ValueError):
+        return None
+    return None if got.get("error") or not got.get("tokens_per_s") else got
+
+
+def at_depth(probe: dict | None, plain_deep: dict | None, timed: dict | None) -> dict | None:
+    """A speculator's speedup at no context and at depth, each against plain decode there:
+    the curve's one stream at none, `plain_deep` at the probe's depth. None without both."""
+    shallow = (probe or {}).get("shallow") or {}
+    deep = (probe or {}).get("deep") or {}
+    if not (shallow.get("tokens_per_s") and deep.get("tokens_per_s") and plain_deep
+            and plain_deep.get("tokens_per_s") and timed):
+        return None
+    plain_none = 1000.0 / step_ms(timed, 1)
+    return {"fill": deep.get("fill"), "plain_tokens_per_s": plain_deep["tokens_per_s"],
+            "speedup_none": round(shallow["tokens_per_s"] / plain_none, 2),
+            "speedup_deep": round(deep["tokens_per_s"] / plain_deep["tokens_per_s"], 2)}
+
+
 # -- Where a speculator pays: the draft length, by batch ----------------------------------
 #
 # speedup(B, k) = E(k) x t(B) / (t(B(k+1)) + t_draft(k)): a step of B streams gains E(k)
