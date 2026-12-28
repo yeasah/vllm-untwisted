@@ -552,8 +552,9 @@ Besides:
   `num_speculative_steps`); the fit falls back to the length that pays alone. DFlash2 takes
   schedules. Open upstream issues and PRs exist; when one lands, MTP schedules start and are
   kept with no change here.
-- Refusals learned within one fit only -- Triton not taking a drafter or a target, a drafter
-  on FlashInfer: each first fit of a model and dtype pays a start to find them again.
+- ~~Refusals learned within one fit only~~ (2026-12-28): Triton refusing a target, and each
+  drafter's backend given unforced and refused, are kept beside the backends' costs -- by
+  software and kind of card, drafter and KV type -- and a refit starts on what they say.
 - A drafter `max_model_len` (speculation skipped past it): unconfirmed here.
 
 ## `recipe-render` -- Recipes generated, not gathered by hand

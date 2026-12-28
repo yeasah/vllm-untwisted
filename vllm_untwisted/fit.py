@@ -526,6 +526,8 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                    learn_backend: Callable[[dict[str, float], dict[str, str]], None] | None = None,
                    use: str | None = None, quality_default: float | None = None,
                    quality_refs: dict | None = None, speedup_before: float | None = None,
+                   speculation_before: dict | None = None,
+                   learn_speculation: Callable[[dict], None] | None = None,
                    ) -> SlotResult:
     """Fit an intent to one slot (`docs/design/intents.md`, "Bounds and priorities").
 
@@ -764,20 +766,30 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         return why
 
     # With a speculator, what each KV type's backend was seen to be here, unforced, and the
-    # types whose start Triton would not take.
+    # types whose start Triton would not take -- as earlier fits found, here, and this one.
     rendered: EngineConfig | None = None   # the trial's configuration as rendered
     seen_backends: dict[str, str] = {}
-    triton_refused: set[str] = set()
-    # And its drafter's, where it has one of its own: seen unforced, and refused Triton.
-    draft_seen: dict[str, str] = {}
-    draft_refused: set[str] = set()
+    known_spec = speculation_before or {}
+    triton_refused: set[str] = set(known_spec.get("triton_refused") or ())
+    # And each drafter's of its own, by drafter and KV type: seen unforced, and refused
+    # Triton. Not learned again each fit at a start each (the user, 2026-12-28).
+    drafters_known = known_spec.get("drafters") or {}
+    draft_seen: dict[tuple[str, str], str] = {
+        (d, t): b for d, m in drafters_known.items() for t, b in (m.get("seen") or {}).items()}
+    draft_refused: set[tuple[str, str]] = {
+        (d, t) for d, m in drafters_known.items() for t in m.get("refused") or ()}
+
+    def drafter_of(config: EngineConfig) -> str:
+        spec = config.option("speculative_config")
+        return (spec.get("model") if isinstance(spec, dict) else None) or OWN_HEAD
 
     def speculating(config: EngineConfig) -> tuple[EngineConfig, str | None]:
         known = {**(backends_before or {}), **backends_of(result.attempts), **seen_backends}
         dtype = config.option("kv_cache_dtype") or "auto"
+        key = (drafter_of(config), dtype)
         return R.speculation_backend(config, known, {R.SPECULATOR_BACKEND}
                                      if dtype in triton_refused else set(),
-                                     draft_seen.get(dtype), dtype in draft_refused)
+                                     draft_seen.get(key), key in draft_refused)
 
     def drafter_forced(config: EngineConfig) -> bool:
         spec = config.option("speculative_config")
@@ -804,6 +816,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         if not isinstance(config.option("speculative_config"), dict):
             return cid
         dtype, said = attempt.kv_cache_dtype, []
+        drafted = (drafter_of(config), dtype)
         # A few times again at most: the target off FA2 onto Triton, off Triton onto
         # FlashInfer; its drafter off FlashInfer onto Triton, and back where Triton refuses.
         for _ in range(4):
@@ -811,8 +824,8 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                 return cid
             refused_here = attempt.outcome == FAILED and any(
                 BACKEND_REFUSED in line for line in attempt.log or ())
-            if refused_here and drafter_forced(config) and dtype not in draft_refused:
-                draft_refused.add(dtype)
+            if refused_here and drafter_forced(config) and drafted not in draft_refused:
+                draft_refused.add(drafted)
                 said.append(f"its drafter's {R.SPECULATOR_BACKEND} would not take it")
                 if config.option("attention_backend") != R.SPECULATOR_BACKEND \
                         or not attempt.backend_forced:
@@ -825,8 +838,8 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                     continue
             if attempt.draft_backend == R.DRAFTER_AVOIDS and not drafter_forced(config) \
                     and (config.option("speculative_config") or {}).get("model") \
-                    and dtype not in draft_refused and dtype not in draft_seen:
-                draft_seen[dtype] = attempt.draft_backend
+                    and drafted not in draft_refused and drafted not in draft_seen:
+                draft_seen[drafted] = attempt.draft_backend
                 said.append(f"its drafter ran on {attempt.draft_backend}")
                 config, why = speculating(rendered)
                 result.attempts.remove(attempt)
@@ -1864,6 +1877,14 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         costs = backend_costs(result.attempts, backend_before, backends_before)
         if learn_backend is not None and (costs or seen):
             learn_backend(costs, seen)
+        # And what a speculator's backends would not take, or were given unforced.
+        if learn_speculation is not None and (triton_refused or draft_seen or draft_refused):
+            drafters: dict[str, dict] = {}
+            for (d, t), b in draft_seen.items():
+                drafters.setdefault(d, {"seen": {}, "refused": []})["seen"][t] = b
+            for d, t in sorted(draft_refused):
+                drafters.setdefault(d, {"seen": {}, "refused": []})["refused"].append(t)
+            learn_speculation({"triton_refused": sorted(triton_refused), "drafters": drafters})
         for cid in trials:
             if cid != result.config_id:
                 with contextlib.suppress(Exception):
@@ -1951,6 +1972,10 @@ def scheduled_config(spec: dict, chosen: dict, drafted: int) -> dict:
     if len({s[2] for s in chosen["schedule"]}) > 1 or chosen["k"] == 0:
         out["num_speculative_tokens_per_batch_size"] = chosen["schedule"]
     return out
+
+
+#: A model's own draft head, where knowledge is kept by drafter: it has no repo of its own.
+OWN_HEAD = "(its own head)"
 
 
 def k_tokens(n: int | None) -> str:

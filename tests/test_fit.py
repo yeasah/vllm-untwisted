@@ -3482,6 +3482,11 @@ async def test_a_speculator_triton_will_not_take_goes_to_flashinfer(box, monkeyp
     assert kept.option("speculative_config")["num_speculative_tokens"] == 10
     model = store.find_entry("model", "Org/M").id
     assert not (store.observation(f"refused:{model}") or {}).get("kv")
+    # Learned of the backend, here: a refit goes to FlashInfer without asking Triton again.
+    await run_fit(c, app, slot="card0")
+    [f] = (await c.get("/api/intents/Coder/fits")).json()
+    assert not any("would not take it" in a["detail"] for a in f["attempts"])
+    assert store.get("Coder @ card0").config.option("attention_backend") == "FLASHINFER"
 
 
 async def test_a_drafter_s_backend_cost_is_learned_apart(box, monkeypatch):
@@ -4138,3 +4143,34 @@ def test_what_changed_is_said_only_where_it_moved():
         "speculator none → mtp (its own head)", "performance 94% → 120%"]
     assert fit.changes(before, dict(before)) == []
     assert fit.changes(None, before) == ["nothing was kept before"]
+
+
+async def test_a_speculator_s_backends_are_learned_across_fits(box, monkeypatch):
+    """A drafter put on FlashInfer, found at a start and started again on Triton: a refit
+    starts it on Triton at once -- not a start more each fit to find again what this
+    software and card do (the user, 2026-12-28). Said where fits' learning is shown."""
+    c, store, app = box
+    [row] = store.db.execute("SELECT id, doc FROM catalogue WHERE name = 'Org/M'").fetchall()
+    import json as j
+    doc = {**j.loads(row[1]), "spec_models": [{"method": "dflash", "model": "org/m-dflash",
+                                               "num_speculative_tokens": 7}]}
+    store.db.execute("UPDATE catalogue SET doc = ? WHERE id = ?", (j.dumps(doc), row[0]))
+    store.db.commit()
+    monkeypatch.setenv("FAKE_DEFAULT_BACKEND", ",".join(
+        f"{d}=FLASHINFER" for d in ("auto", "fp8", "nvfp4", "turboquant_4bit_nc")))
+    monkeypatch.setenv("FAKE_DRAFT_BACKEND", "FLASHINFER")
+    req = store.get_intent("Coder").requirements
+    store.update_intent("Coder", requirements=dataclasses.replace(
+        req, speculator={"method": "dflash", "model": "org/m-dflash"}))
+
+    async def restarted() -> int:
+        await run_fit(c, app, slot="card0")
+        [f] = (await c.get("/api/intents/Coder/fits")).json()
+        return sum("its drafter ran on FLASHINFER" in a["detail"] for a in f["attempts"])
+    assert await restarted() >= 1
+    assert await restarted() == 0
+    assert store.get("Coder @ card0").config.option("speculative_config")["attention_backend"] \
+        == "TRITON_ATTN"
+    known = (await c.get("/api/learned", params={"model": "Org/M"})).json()
+    [scope] = [b for b in known["backend"] if b["speculation"]]
+    assert scope["speculation"]["drafters"]["org/m-dflash"]["seen"]

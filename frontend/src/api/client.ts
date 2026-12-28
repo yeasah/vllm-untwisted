@@ -153,7 +153,11 @@ export interface Learned {
              /** The attention backend each KV type got, as starts' logs said. */
              backends?: Record<string, string>;
              /** With a drafter: its backend's cost besides, kept apart. */
-             draft_costs?: Record<string, number> }[];
+             draft_costs?: Record<string, number>;
+             /** A speculator's backends: Triton refusing the target, by KV type; and each
+              * drafter's backend given unforced, and the types Triton refuses it with. */
+             speculation?: { triton_refused?: string[];
+                             drafters?: Record<string, { seen?: Record<string, string>; refused?: string[] }> } }[];
 }
 
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {

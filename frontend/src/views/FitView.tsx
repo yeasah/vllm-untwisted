@@ -262,6 +262,15 @@ function LearnedFacts({ model }: { model: string }) {
                   without one do not pay it. */}
               {Object.keys(b.draft_costs ?? {}).length > 0 && <>; with a drafter{" "}
                 {Object.entries(b.draft_costs!).map(([d, g]) => `${d} ${g} GiB`).join(", ")}</>}
+              {/* What a speculator's backends would not take, or were given unforced:
+                  chosen before a start, not found again at one. */}
+              {(b.speculation?.triton_refused ?? []).length > 0 &&
+                <>; Triton refuses the target with {b.speculation!.triton_refused!.join(", ")}</>}
+              {Object.entries(b.speculation?.drafters ?? {}).map(([d, m]) => (
+                <span key={d}>; drafter {d}:{" "}
+                  {[...Object.entries(m.seen ?? {}).map(([t, be]) => `${t} on ${be} unforced`),
+                    ...(m.refused ?? []).map((t) => `Triton refuses it with ${t}`)].join(", ")}</span>
+              ))}
               <span className="quiet"> ({where(b)})</span>{" "}
               <Act className="add" run={() => forget({ kind: "backend" })}>forget</Act>
             </li>

@@ -1459,7 +1459,10 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                 backend_before, backends_before, learn_backend = await _backend_costs(
                     intent.model_id, slot, bool(intent.requirements and intent.requirements.speculator))
                 use, quality_default, quality_refs = await _list_context(intent)
+                speculation_before, learn_speculation = await _speculation_known(
+                    intent.model_id, slot)
                 result = await fit.fit_slot(
+                    speculation_before=speculation_before, learn_speculation=learn_speculation,
                     use=use, quality_default=quality_default, quality_refs=quality_refs,
                     speedup_before=_speedup_before(
                         intent.model_id, intent.requirements.speculator if intent.requirements
@@ -1715,6 +1718,39 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                                             "backends": {**kept.get("backends", {}), **seen}}]})
         return before, backends, learn
 
+    async def _speculation_known(model_id: str | None, slot):
+        """What a speculator's backends did on this base model's engines before, on this
+        software and kind of card -- Triton refusing the target, and each drafter's backend
+        given unforced, and refused -- and how to keep what a fit finds: kept beside the
+        backends' costs, and forgotten with them (`fit.fit_slot`)."""
+        if model_id is None:
+            return {}, None
+        tag, hardware = await _scope(slot)
+        key = f"backend:{model_id}"
+
+        def scopes() -> list[dict]:
+            return (app.state.store.observation(key) or {}).get("scopes", [])
+        mine = lambda s: (s.get("software"), s.get("hardware")) == (tag, hardware)  # noqa: E731
+        before = next((s for s in scopes() if mine(s)), {}).get("speculation", {})
+
+        def learn(found: dict) -> None:
+            now = scopes()
+            kept = next((s for s in now if mine(s)), {})
+            was = kept.get("speculation", {})
+            drafters = {d: {"seen": dict(m.get("seen") or {}), "refused": list(m.get("refused") or [])}
+                        for d, m in (was.get("drafters") or {}).items()}
+            for d, m in (found.get("drafters") or {}).items():
+                got = drafters.setdefault(d, {"seen": {}, "refused": []})
+                got["seen"].update(m.get("seen") or {})
+                got["refused"] = sorted({*got["refused"], *(m.get("refused") or ())})
+            merged = {"triton_refused": sorted({*(was.get("triton_refused") or ()),
+                                                *(found.get("triton_refused") or ())}),
+                      "drafters": drafters}
+            app.state.store.observe(key, {"scopes": [s for s in now if not mine(s)][
+                -(REFUSAL_SCOPES - 1):] + [{**kept, "software": tag, "hardware": hardware,
+                                            "speculation": merged}]})
+        return before, learn
+
     async def _refusals(model_id: str | None, slot):
         """What this base model's engines refused before, by KV type -- on the software they
         run now and the slot's kind of card, for a change of vLLM or plugin may take what
@@ -1767,7 +1803,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                                 "hardware": s.get("hardware")})
         backend = [{"software": s.get("software"), "hardware": s.get("hardware"),
                     "costs": s.get("costs") or {}, "backends": s.get("backends") or {},
-                    "draft_costs": s.get("draft_costs") or {}}
+                    "draft_costs": s.get("draft_costs") or {},
+                    "speculation": s.get("speculation") or {}}
                    for s in (store.observation(f"backend:{base.id}") or {}).get("scopes", [])]
         return {"model": base.name, "refused": refused, "backend": backend}
 
@@ -2047,7 +2084,9 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
             refused_before, learn_refusal = await _refusals(stand_in.model_id, slot)
             backend_before, backends_before, learn_backend = await _backend_costs(
                 stand_in.model_id, slot, bool(stand_in.requirements and stand_in.requirements.speculator))
+            speculation_before, learn_speculation = await _speculation_known(stand_in.model_id, slot)
             result = await fit.fit_slot(
+                speculation_before=speculation_before, learn_speculation=learn_speculation,
                 backend_before=backend_before, backends_before=backends_before,
                     learn_backend=learn_backend,
                 refused_before=refused_before, learn_refusal=learn_refusal,
