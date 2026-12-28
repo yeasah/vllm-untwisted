@@ -525,6 +525,14 @@ attribute's to optimize (its step 5):
   35B-A3B on single (2026-12-28): its own MTP head 1.31x measured alone (1.24x predicted,
   drafting 32 ms a step), where DFlash2's drafter came to 0.66x before scheduling (51.7 ms a
   step) and was scheduled off at every batch.
+- **The depth a slot can verify**, before a start (the user, 2026-12-28): on a cached MoE each
+  token verified routes to experts of its own, so a step's cost climbs with its tokens, and
+  past a couple a draft seldom pays -- a block drafter's whole value lost, whatever VRAM it
+  fits in. The timed curve prices this once measured (`speculation.verify_ms`); before one,
+  `decode_cost` extended to a step of n tokens -- distinct experts a layer, about
+  E(1 - (1 - k/E)^n), times the miss rate -- predicts the curve, and from it a likely useful
+  depth: around 2 or less, block drafters rank behind a model's own MTP head. Independent
+  routing overcounts (routing correlates); earlier fits' timed curves calibrate it.
 
 Besides:
 
