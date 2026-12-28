@@ -106,7 +106,7 @@ export function QuantRule({ mode, onMode, families, ladders, lines, onLines, min
             {selected?.choices.length
               ? `allows ${selected.choices.length} ${family} quant${selected.choices.length > 1 ? "s" : ""}, `
                 + `${bits.length ? `${selected.choices.at(-1)!.quality?.toFixed(2)} to ${selected.choices[0].quality?.toFixed(2)} bpw` : ""}`
-                + "; a survey predicts each from one start"
+                + "; a survey predicts each from what it measures"
               : selected?.why ?? ""}
           </span>
         </div>

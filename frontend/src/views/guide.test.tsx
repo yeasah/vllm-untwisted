@@ -91,7 +91,7 @@ describe("guide", () => {
   it("chooses a cell directly, as bounds that choose it, and unpins back", async () => {
     const { asked } = setup();
     await surveyed();
-    fireEvent.click(screen.getAllByText("4%")[0]);            // nvfp4 at 64K
+    fireEvent.click(screen.getAllByText("96%")[0]);           // nvfp4 at 64K, 96% of base
     expect(await screen.findByText(/Chosen by hand: 4-bit nvfp4 at 64K/)).toBeTruthy();
     await waitFor(() => expect(asked.at(-1)!.at_least.context).toBe(65536));
     expect(asked.at(-1)!.exclude.kv_cache_dtype).toEqual(["auto", "fp8", "turboquant_4bit_nc"]);

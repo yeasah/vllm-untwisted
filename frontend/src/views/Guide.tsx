@@ -1,6 +1,6 @@
 // From what someone wants to an intent a slot can serve (docs/design/intents.md, "Bounds and
-// priorities"). One survey -- a single measured start -- predicts everything the slot can do
-// with the model; every change to the bounds after that is arithmetic on the manager, so
+// priorities"). A survey measures what the slot can do with the model, in as few starts as it
+// can, and predicts the rest; every change to the bounds after that is arithmetic on the manager, so
 // the feasible zone and the choice follow the controls as they move. When nothing is
 // feasible, the compromises are offered as buttons that make them; a cell of the grid can
 // be chosen directly, and becomes bounds that choose it.
@@ -16,7 +16,7 @@ import { Act } from "../components/Act";
 import { ModelCard } from "../components/ModelCard";
 import { PointGrid } from "../components/PointGrid";
 import { formatMetric, type Metric } from "../components/QualityChart";
-import { k, KV_DTYPES, kvLabel } from "../names";
+import { k, KV_DTYPES, kvLabel, ofBase } from "../names";
 import { Modes } from "./Modes";
 import { type QuantMode, QuantRule, type Rule } from "./QuantRule";
 import { DEFAULT_PRIORITIES, PriorityList, type PriorityItem } from "../components/PriorityList";
@@ -975,16 +975,16 @@ export function Guide({ edit = false }: { edit?: boolean }) {
               with fewer experts resident, anything else at the context that still fits -- and says so.
             </span>
           </label>
-          <label>Hold steady within (points of slowdown)
+          <label>Hold steady within (points of performance)
             <input type="number" min={0} max={25} step={0.5} value={Math.round((draft.steadySlowdown ?? 0.02) * 1000) / 10}
                    onChange={(e) => {
                      const v = Number(e.target.value);
                      if (Number.isFinite(v) && v >= 0 && v <= 25) update({ steadySlowdown: v / 100 });
                    }} />
             <span className="hint">
-              How near the slowdown allowed a fit holds what it has: a start over by at most this is kept rather
-              than download another quant or leave the last fit's choice, and a prediction must be this far under
-              to move a refit. 0 does exactly what the bounds say; more spares downloads and storage for a little speed.
+              How near its performance target a fit holds what it has: a start short by at most this is kept rather
+              than download another quant or leave the last fit's choice, and a prediction must be this much better
+              to move a refit. 0 does exactly what the list says; more spares downloads and storage for a little speed.
             </span>
           </label>
           <label>Only slots offering at least (GiB)
@@ -1071,7 +1071,7 @@ export function Guide({ edit = false }: { edit?: boolean }) {
             </Act>
           ) : (
             <Act disabled={!selected?.choices.length || running} busy={waiting} run={startSurvey}
-                 title="one start, of a downloaded quant if the rule allows one; every other quant predicted from it">
+                 title="as few starts as it takes, of a downloaded quant if the rule allows one; every other quant predicted from them">
               Survey this slot
             </Act>
           )}
@@ -1141,7 +1141,7 @@ export function Guide({ edit = false }: { edit?: boolean }) {
                   Chosen: {evaluation.choice.quant && <><b>{evaluation.choice.quant}</b> with </>}
                   <b>{kvLabel(evaluation.choice.kv_cache_dtype)}</b> KV at <b>{k(evaluation.choice.context)}</b>
                   {evaluation.choice.slowdown != null &&
-                    `, ~${Math.round(evaluation.choice.slowdown * 100)}% slower than resident`}
+                    `, ~${ofBase(evaluation.choice.slowdown)} of base`}
                   <span className="quiet"> -- or choose another cell</span>
                 </p>
               ) : null}

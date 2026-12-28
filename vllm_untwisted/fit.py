@@ -398,6 +398,12 @@ def pct(x: float, beside: float) -> str:
     return f"{x:.2%}"
 
 
+def of_base(slowdown: float, allowed: float) -> str:
+    """A slowdown as performance is said: a share of base, the model's fully resident decode
+    -- "72%" for 28% slower -- to as many places as tell it from what is allowed (`pct`)."""
+    return pct(1.0 - slowdown, 1.0 - allowed)
+
+
 def need_tokens(req: Requirements) -> int:
     return math.ceil(req.context * req.kv_reserve)
 
@@ -991,8 +997,8 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                 attempt.lenient = why
                 return None
             attempt.outcome = SLOW
-            return (f"decode ~{pct(est.slowdown, req.max_slowdown)} slower than resident, "
-                    f"{req.max_slowdown:.0%} allowed")
+            return (f"decode ~{of_base(est.slowdown, req.max_slowdown)} of base, at least "
+                    f"{1 - req.max_slowdown:.0%} allowed")
         return None
 
     async def _trim(attempt: Attempt, name: str, config: EngineConfig,
@@ -1249,8 +1255,8 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                 continue
             if a.get("outcome") == SLOW and a.get("slowdown") is not None \
                     and a["slowdown"] > req.max_slowdown:
-                why = (f"measured ~{a['slowdown']:.0%} slower by the last fit, "
-                       f"{req.max_slowdown:.0%} allowed")
+                why = (f"measured ~{1 - a['slowdown']:.0%} of base by the last fit, at least "
+                       f"{1 - req.max_slowdown:.0%} allowed")
                 hit = lambda p, ctx=ctx: p.context >= ctx              # noqa: E731
             elif a.get("outcome") == SHORT and (a.get("tokens") or a.get("could_hold")):
                 held = a.get("tokens") or a["could_hold"]
@@ -1313,8 +1319,8 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         missed = within(two, est2, points,
                         (key, dtype, req.context))
         if est2 is not None:
-            two.detail += (f"; decode ~{pct(est2.slowdown, req.max_slowdown)} slower than "
-                           f"resident, estimated" + over(two))
+            two.detail += (f"; decode ~{of_base(est2.slowdown, req.max_slowdown)} of base, "
+                           f"estimated" + over(two))
         _publish_attempt(publish, intent, slot, two, of)
         grid2 = _base(two, est2, moe, link, req, quant=key, ranks=ranks,
                       floor=kv_bytes(dtype) if kv_bytes else None,
@@ -1436,7 +1442,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                 slow = None if c0 is None else predicted_slowdown(c0, nxt.experts_bytes, moe,
                                                                   prior)
                 mine[-1].detail += (f"; {nxt.variant.key} is small enough to try instead"
-                                    + (f", predicted ~{pct(slow, req.max_slowdown)} slower "
+                                    + (f", predicted ~{of_base(slow, req.max_slowdown)} of base "
                                        f"(from {prior.source})"
                                        if slow and prior is not None else ""))
             _publish_attempt(publish, intent, slot, mine[-1], of)
@@ -1518,8 +1524,8 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
             missed = within(attempt, est, points, here.key)
             here = replace(here, feasible=missed is None, why=missed)
         if est is not None:
-            attempt.detail += (f"; decode ~{pct(est.slowdown, req.max_slowdown)} slower than "
-                               f"resident, estimated" + over(attempt))
+            attempt.detail += (f"; decode ~{of_base(est.slowdown, req.max_slowdown)} of base, "
+                               f"estimated" + over(attempt))
         points = _replace(points, C.measured(here, feasible=missed is None, why=missed,
                                              estimate=est))
         started = {here.key: (attempt, cand.config.name, cand.config, cid, req)}
@@ -1534,7 +1540,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                                + (f"{top.quant} with " if top.quant else "")
                                + f"{top.kv_cache_dtype} at "
                                f"{top.context:,} context, predicted"
-                               + (f" ~{pct(top.slowdown, req.max_slowdown)} slower"
+                               + (f" ~{of_base(top.slowdown, req.max_slowdown)} of base"
                                   if top.slowdown is not None
                                   else "") + ("" if survey else " -- trying it"))
         _publish_attempt(publish, intent, slot, attempt, of)
@@ -1615,7 +1621,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                    else chosen.detail)
             if cest is not None:
                 chosen.detail += (f"; decode {cest.token_ms:.1f} ms a token, ~"
-                                  f"{pct(cest.slowdown, req.max_slowdown)} slower than resident"
+                                  f"{of_base(cest.slowdown, req.max_slowdown)} of base"
                                   + over(chosen))
             points = _replace(points, C.measured(top, feasible=why is None, why=why,
                                                  estimate=cest))
@@ -1967,8 +1973,8 @@ def steady(points: list[C.Point], anchor: dict | None, allowed: float,
     if not any((p.quant, p.kv_cache_dtype) == mine and p.feasible for p in points):
         return points
     return [replace(p, feasible=False,
-                    why=f"predicted ~{p.slowdown:.1%} slower, within {band * 100:g} "
-                        f"points of the {allowed:.0%} allowed: not worth leaving the last fit's "
+                    why=f"predicted ~{1 - p.slowdown:.1%} of base, within {band * 100:g} "
+                        f"points of the {1 - allowed:.0%} allowed: not worth leaving the last fit's "
                         f"{anchor.get('quant') or ''} {anchor.get('kv_cache_dtype')}".replace("  ", " "))
             if p.feasible and not p.measured and p.slowdown is not None
             and (p.quant, p.kv_cache_dtype) != mine
@@ -2353,8 +2359,8 @@ def _accepted(store: Store, intent: Intent, slot: Slot, result: SlotResult,
     if context < req.context:
         misses.append(f"{context:,} tokens of context of the {req.context:,} asked")
     if best.slowdown is not None and best.slowdown > req.max_slowdown:
-        misses.append(f"decode ~{pct(best.slowdown, req.max_slowdown)} slower than resident, "
-                      f"{req.max_slowdown:.0%} allowed")
+        misses.append(f"decode ~{of_base(best.slowdown, req.max_slowdown)} of base, at least "
+                      f"{1 - req.max_slowdown:.0%} allowed")
     name = f"{intent.name} @ {slot.name}"
     config = EngineConfig(name=f"{name} (accepted)", options={**entry.config.options,
                                                               "max_model_len": context},
@@ -2648,7 +2654,7 @@ def items_met(items, kept: dict | None, quality_default: float | None = None) ->
                 met = None      # nothing asked, or not known: neither met nor short
             else:
                 met = got <= target if measure in P.LOWER_IS_BETTER else got >= target
-        out.append({"n": n, "item": item.to_doc(), "said": P._said(item), "achieved": got,
+        out.append({"n": n, "item": item.to_doc(), "said": P.said(item), "achieved": got,
                     "achieved_said": said, "met": met, "estimated": estimated})
     return out
 
@@ -2838,8 +2844,8 @@ def assess(fit, intent: Intent, slot: Slot | None, *, lora_rank=UNKNOWN,
     # Let pass a hair over when kept (`SLOWDOWN_SLACK`): over by as much again is not stale.
     slack = req.steady_slowdown if kept.get("lenient") else 0.0
     if slowdown is not None and slowdown > req.max_slowdown + slack:
-        short(f"decode was estimated {pct(slowdown, req.max_slowdown)} slower than resident; "
-                      f"{req.max_slowdown:.0%} is allowed now")
+        short(f"decode was estimated {of_base(slowdown, req.max_slowdown)} of base; at least "
+                      f"{1 - req.max_slowdown:.0%} is allowed now")
     elif req.max_slowdown > then.max_slowdown and slowdown is not None:
         better.append(f"the slowdown allowed rose from {then.max_slowdown:.0%} to "
                       f"{req.max_slowdown:.0%}")

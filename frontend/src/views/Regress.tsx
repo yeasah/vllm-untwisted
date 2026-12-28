@@ -144,6 +144,6 @@ function describe(s: RegressRun["items"][number]["before"]): string {
   if (!s.kept) return "nothing fits";
   const parts = [s.quant, s.kv_cache_dtype && `${s.kv_cache_dtype} KV`].filter(Boolean).join(" ");
   return `${parts || "its configuration"}${s.context ? ` at ${Math.round(s.context / 1024)}K` : ""}`
-    + `${s.slowdown ? `, ~${Math.round(s.slowdown * 100)}% slower` : ""}`
+    + `${s.slowdown ? `, ~${Math.round((1 - s.slowdown) * 100)}% of base` : ""}`
     + ` · ${s.starts} start${s.starts === 1 ? "" : "s"}${s.seconds ? `, ${Math.round(s.seconds / 60)} min` : ""}`;
 }

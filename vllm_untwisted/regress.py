@@ -81,7 +81,7 @@ def choice(s: dict | None) -> str:
         return "nothing fits"
     what = " ".join(filter(None, (s["quant"], s["kv_cache_dtype"] and f"{s['kv_cache_dtype']} KV")))
     ctx = f" at {s['context'] // 1024}K" if s.get("context") else ""
-    slow = f", ~{s['slowdown']:.0%} slower" if s.get("slowdown") else ""
+    slow = f", ~{1 - s['slowdown']:.0%} of base" if s.get("slowdown") else ""
     return f"{what or 'its configuration'}{ctx}{slow}"
 
 
@@ -126,8 +126,8 @@ def compare(before: dict | None, after: dict | None, *, stale: list[str] | None 
                                    f"{after['context']:,}"))
             if before.get("slowdown") is not None and after.get("slowdown") is not None \
                     and after["slowdown"] > before["slowdown"] + SLOWER:
-                out.append(Finding(NOTE, f"slower: ~{after['slowdown']:.0%} against "
-                                         f"~{before['slowdown']:.0%}"))
+                out.append(Finding(NOTE, f"performance fell to ~{1 - after['slowdown']:.0%} "
+                                         f"of base, from ~{1 - before['slowdown']:.0%}"))
         if before.get("anchor") and after.get("anchor") and before["anchor"] != after["anchor"] \
                 and same_bounds:
             out.append(Finding(NOTE, f"anchor moved from {_anchor(before['anchor'])} to "
@@ -142,7 +142,7 @@ def compare(before: dict | None, after: dict | None, *, stale: list[str] | None 
         said, got = p["predicted"].get("slowdown"), p.get("slowdown")
         if said is not None and got is not None and abs(got - said) > SLOWDOWN_OFF:
             out.append(Finding(NOTE, f"start {p['n']} ({p['quant'] or ''} {p['kv_cache_dtype']}): "
-                                     f"predicted ~{said:.0%} slower, measured ~{got:.0%}"))
+                                     f"predicted ~{1 - said:.0%} of base, measured ~{1 - got:.0%}"))
         said, got = p["predicted"].get("kv_tokens"), p.get("kv_tokens")
         if said and got and abs(got - said) > TOKENS_OFF * said:
             out.append(Finding(NOTE, f"start {p['n']} ({p['quant'] or ''} {p['kv_cache_dtype']}): "

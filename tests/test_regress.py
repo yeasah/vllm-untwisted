@@ -44,10 +44,10 @@ def test_what_a_refit_should_not_have_changed_is_said():
     out = dict((w, l) for l, w in levels(fit(), fit("t2", kept=other, attempts=[
         {"n": i, "run_id": f"r{i}"} for i in range(1, 6)], seconds=400.0,
         anchor={"quant": "EXL3@3.0bpw", "kv_cache_dtype": "fp8"})))
-    assert out["chose EXL3@3.0bpw fp8 KV at 97K, ~30% slower, not EXL3@4.0bpw fp8 KV at "
-               "195K, ~20% slower"] == R.BAD
+    assert out["chose EXL3@3.0bpw fp8 KV at 97K, ~70% of base, not EXL3@4.0bpw fp8 KV at "
+               "195K, ~80% of base"] == R.BAD
     assert out["context fell from 200,000 to 100,000"] == R.BAD
-    assert out["slower: ~30% against ~20%"] == R.NOTE
+    assert out["performance fell to ~70% of base, from ~80%"] == R.NOTE
     assert out["5 starts, against 2"] == R.NOTE and out["took 400 s, against 100 s"] == R.NOTE
     assert "anchor moved from EXL3@4.0bpw fp8 KV to EXL3@3.0bpw fp8 KV" in out
 
@@ -55,7 +55,7 @@ def test_what_a_refit_should_not_have_changed_is_said():
 def test_a_slot_not_fitted_again_or_fitting_nothing_now_is_a_regression():
     assert levels(fit(), fit())[0][0] == R.BAD                     # the same fit: not refitted
     assert levels(fit(), fit("t2", config=None))[0] == (
-        R.BAD, "nothing fits now; it was EXL3@4.0bpw fp8 KV at 195K, ~20% slower")
+        R.BAD, "nothing fits now; it was EXL3@4.0bpw fp8 KV at 195K, ~80% of base")
     assert levels(fit(), fit("t2"), stale=["x"]) == [(R.BAD, "stale straight after fitting: x")]
 
 
@@ -64,7 +64,7 @@ def test_a_measurement_far_from_its_prediction_is_said():
                                  "kv_cache_dtype": "fp8", "tokens": 150_000, "slowdown": 0.45,
                                  "predicted": {"kv_tokens": 200_000, "slowdown": 0.30}}])
     out = [w for _, w in levels(fit(), after)]
-    assert "start 2 (EXL3@4.0bpw fp8): predicted ~30% slower, measured ~45%" in out
+    assert "start 2 (EXL3@4.0bpw fp8): predicted ~70% of base, measured ~55%" in out
     assert "start 2 (EXL3@4.0bpw fp8): predicted 200,000 tokens of KV, measured 150,000" in out
 
 

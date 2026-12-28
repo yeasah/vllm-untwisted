@@ -231,15 +231,14 @@ async def cmd_intent(client: httpx.AsyncClient, args) -> int:
                 ) or ("(not fitted)" if i.get("requirements") else "(nothing to run)")
                 print(f"{i['handle']:<24} {i['name']:<36} -> {runs}")
                 if req := i.get("requirements"):
-                    least, f = req["at_least"], req["features"]
+                    from vllm_untwisted import priorities as P
+                    f = req["features"]
                     wants = [o for o in ("tools", "reasoning", "vision") if f[o]]
-                    print(f"  needs {req['quant']}@{req['revision']}, at least "
-                          f"{least['context']:,} context x{least['sequences']} (KV "
-                          f"{least['kv_reserve']:g}x)" + (f", {', '.join(wants)}" if wants
-                                                         else ""))
+                    print(f"  needs {req['quant']}@{req['revision']}"
+                          + (f", {', '.join(wants)}" if wants else ""))
                     excluded = [v for vs in req["exclude"].values() for v in vs]
-                    print(f"  at most {req['at_most']['slowdown']:.0%} slower; prefer "
-                          f"{' > '.join(req['prefer']) or 'nothing'}"
+                    items = P.from_doc(req.get("priorities"))
+                    print(f"  priorities {' > '.join(P.said(p) for p in items) or 'none'}"
                           + (f"; never {', '.join(excluded)}" if excluded else ""))
                 for m in i["modes"]:
                     only = "  (chat completions only)" if m.get("endpoints") else ""
@@ -297,8 +296,8 @@ async def cmd_practical(client: httpx.AsyncClient, args) -> int:
     print(f"text only, {p['context'] // 1024}K context, KV no smaller than {p['min_kv']}; "
           f"{p['bits_small']:g} bpw "
           f"under {p['small_b'] / 1e9:g}B parameters, {p['bits']:g} between, {p['bits_large']:g} "
-          f"from {p['large_b'] / 1e9:g}B; experts offloaded at most {p['max_slowdown']:.0%} "
-          f"slower" + (f"; the link derated {p['derate']:.0%}" if p["derate"] else ""))
+          f"from {p['large_b'] / 1e9:g}B; experts offloaded at least {1 - p['max_slowdown']:.0%} "
+          f"of base" + (f"; the link derated {p['derate']:.0%}" if p["derate"] else ""))
     print(f"{'model':32} {'now':>4} {'card':>4} {'needs':>6}  {'size':12} {'kv':6} {'from':22} basis")
     for m in doc["models"]:
         size = f"{m['size']} {m['params_b']:g}B" if m["size"] else ""
@@ -441,7 +440,7 @@ async def _watch_fit(client: httpx.AsyncClient, args) -> int:
                           + (f", {decode['hit_pct']:.0f}% of routed experts from VRAM"
                              if decode.get("hit_pct") is not None else "")
                           + (f"; resident ~{data['resident_ms']:.1f} ms, so ~"
-                             f"{data['slowdown']:.0%} slower" if data.get("slowdown")
+                             f"{1 - data['slowdown']:.0%} of base" if data.get("slowdown")
                              is not None else ""))
                 experts = data.get("experts")
                 if experts:
@@ -508,7 +507,7 @@ async def _show_fits(client: httpx.AsyncClient, intent: str) -> int:
             print(f"    KV {m['kv_cache_dtype']}: {m['detail']}"
                   + (f"; compile {m['compile_state']}" if m.get("compile_state") else ""))
             if m.get("slowdown") is not None:
-                print(f"    decode ~{m['slowdown']:.0%} slower than resident, estimated "
+                print(f"    decode ~{1 - m['slowdown']:.0%} of base, estimated "
                       f"({m['decode']['warm_ms']:.1f} ms a token measured)")
         for why in f["stale"]:
             print(f"    stale: {why}")

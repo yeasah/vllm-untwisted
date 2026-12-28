@@ -10,7 +10,8 @@ import { CancelFit } from "../components/CancelFit";
 import { RunsAs } from "../components/RunsAs";
 import { Act } from "../components/Act";
 import { PointGrid } from "../components/PointGrid";
-import { k, kvLabel, needed, priorities } from "../names";
+import { k, kvLabel, listSaid } from "../names";
+import type { PriorityItem } from "../components/PriorityList";
 import { FIT_NOW } from "./Guide";
 import { Fits, editInGuide, quantOf } from "./Intents";
 
@@ -111,6 +112,7 @@ export function FitView() {
   if (!intent) return error ? <p className="error">{error}</p> : <p className="quiet">Loading…</p>;
   const req = intent.requirements as Parameters<typeof quantOf>[0] & Bounds & {
     offload?: { gib: number; families: string[] };
+    priorities?: PriorityItem[];
   } | null;
   const mine = running?.intent === id;
   const other = running && !mine ? running.name : null;
@@ -125,10 +127,7 @@ export function FitView() {
           <a className="quietlink" href="#/models">← all models</a>
         </div>
         {req && (
-          <p>{intent.model} · {quantOf(req)} · {needed(req.at_least.context, req.at_least.kv_reserve ?? 1)}
-            {req.offload?.families?.includes("experts") && req.at_most
-              && ` · at most ${Math.round(req.at_most.slowdown * 100)}% slower`}
-            {" "}· priorities {priorities(req.prefer ?? [])}
+          <p>{intent.model} · {quantOf(req)} · {listSaid(req.priorities)}
             {intent.modes?.length ? ` · modes ${intent.modes.map((m) => m.as).join(", ")}` : ""}</p>
         )}
         <div className="row">

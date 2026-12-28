@@ -1,14 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { needed, priorities } from "./names";
+import { listSaid, ofBase } from "./names";
 
 describe("what a fit is fitting to, in words", () => {
-  it("says the KV a reserve makes, and only when there is one", () => {
-    expect(needed(262144, 1)).toBe("at least 256K context");
-    expect(needed(262144, 1.5)).toBe("at least 256K context ×1.5, 384K of KV");
+  it("says performance as a share of base, as the priorities do", () => {
+    expect(ofBase(0.28)).toBe("72%");
+    expect(ofBase(0)).toBe("100%");
   });
-  it("names the priorities as the guide does", () => {
-    expect(priorities(["quality", "context", "performance"])).toBe("quality › more context › speed");
-    expect(priorities([])).toBe("none");
+  it("says the list as the guide does", () => {
+    expect(listSaid([{ attribute: "context", target: 32768 }, { attribute: "performance", target: 0.7 },
+                     { attribute: "quality", best: true, measure: "bpw" }]))
+      .toBe("context 32K › performance 70% › best quality");
+    expect(listSaid(undefined)).toBe("none");
   });
 });
 

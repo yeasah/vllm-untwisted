@@ -195,10 +195,10 @@ def lint(items) -> list[str]:
         key = (p.attribute, p.measure if p.attribute == "quality" else None)
         before = reached.get(key, ...)
         if before is None:
-            out.append(f"item {n} ({_said(p)}) changes nothing: an earlier item already asks "
+            out.append(f"item {n} ({said(p)}) changes nothing: an earlier item already asks "
                        f"for the best {p.attribute} possible")
         elif before is not ... and not p.best and not _beyond(p, before):
-            out.append(f"item {n} ({_said(p)}) changes nothing: an earlier item already asks "
+            out.append(f"item {n} ({said(p)}) changes nothing: an earlier item already asks "
                        f"for as much")
         if before is not None:
             reached[key] = p.target if before is ... or p.best or _beyond(p, before) else before
@@ -224,9 +224,20 @@ def _beyond(p: Priority, before) -> bool:
         return True
 
 
-def _said(p: Priority) -> str:
+def said(p: Priority) -> str:
+    """An item as the guide says it: "context 32K", "performance 70%", "KV fp8"."""
+    name = "KV precision" if p.attribute == "kv_precision" else p.attribute
     if p.best:
-        return f"best {p.attribute}"
+        return f"best {name}"
+    t = p.target
     if p.attribute == "concurrency":
-        return f"concurrency {p.target['sequences']} at {p.target.get('kv_reserve', 1.0):g}x"
-    return f"{p.attribute} {p.target}" + (f" {p.measure}" if p.measure else "")
+        return f"concurrency {t['sequences']} at {t.get('kv_reserve', 1.0):g}x"
+    if p.attribute == "context":
+        return f"context {t // 1024}K" if t % 1024 == 0 else f"context {t:,}"
+    if p.attribute == "performance":
+        return f"performance {t:.0%}"
+    if p.attribute == "kv_precision":
+        return f"KV {t}"
+    if isinstance(t, dict):
+        return f"quality no worse than {t.get('no_worse_than')} ({p.measure or 'bpw'})"
+    return f"quality {t} {p.measure or 'bpw'}"

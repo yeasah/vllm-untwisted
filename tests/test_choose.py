@@ -46,7 +46,7 @@ def test_without_an_expert_cache_capacity_scales_with_the_dtype():
                       max_slowdown=0.1, dtypes=DTYPES, prefer_context=False)
     # turboquant's room, but its decode ~20% slower than fp8's: past the 10% allowed.
     assert [p.feasible for p in tight] == [False, True, True, False]
-    assert "slower with turboquant_4bit_nc KV" in tight[3].why
+    assert "of base with turboquant_4bit_nc KV" in tight[3].why
 
 
 def test_preferring_context_offers_the_longest_each_dtype_holds_up_to_the_models_limit():

@@ -185,7 +185,7 @@ def work_out(name: str, current: int | None, quants: list[tuple[str, dict]],
             mid = (lo + hi) / 2
             (hi := mid) if slowdown(mid) <= p.max_slowdown else (lo := mid)
         return (min(hi, resident), resident,
-                f"experts offloaded, {p.max_slowdown:.0%} slower at most; resident "
+                f"experts offloaded, at least {1 - p.max_slowdown:.0%} of base; resident "
                 + (f"{t0:.0f} ms, measured" if measured else f"{t0:.0f} ms, assumed"))
     # Of the KV types allowed, the one needing least: the smallest, unless its decode cost
     # takes more VRAM back than its size saves -- turboquant against nvfp4, offloading.

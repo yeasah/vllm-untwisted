@@ -601,7 +601,7 @@ async def test_a_ceiling_nothing_meets_is_nothing_fitting(trading, kv_free):
     assert f["config"] is None
     predicted = {p["kv_cache_dtype"]: p for p in f["points"] if not p["measured"]}
     assert not any(p["feasible"] for p in predicted.values())
-    assert predicted["turboquant_4bit_nc"]["why"].startswith("decode ~14% slower")
+    assert predicted["turboquant_4bit_nc"]["why"].startswith("decode ~86% of base")
     offered = {x["bound"]: x for x in f["compromises"]}
     assert offered["slowdown"]["with"] == "turboquant_4bit_nc"
     assert offered["slowdown"]["to"] > 0.10
@@ -682,8 +682,8 @@ async def test_a_fit_with_an_expert_cache_is_judged_on_slowdown_and_offload(trad
     [f] = (await c.get("/api/intents/Coder/fits")).json()
     kept_slowdown = f["measured"]["slowdown"]          # ~18%
     stale, _ = await judged(c, store, max_slowdown=0.10)
-    assert stale == [f"decode was estimated {kept_slowdown:.0%} slower than resident; 10% "
-                     f"is allowed now"]
+    assert stale == [f"decode was estimated {fit.of_base(kept_slowdown, 0.10)} of base; at least "
+                     f"90% is allowed now"]
     stale, better = await judged(c, store, max_slowdown=0.30)
     assert stale == [] and better == ["the slowdown allowed rose from 20% to 30%"]
     stale, _ = await judged(c, store, offload_gib=2.0)
@@ -2325,7 +2325,7 @@ async def test_a_refit_does_not_start_again_what_the_last_fit_measured_too_slow(
                and e.data["outcome"] == "starting"}
     assert "turboquant_4bit_nc" not in started
     points = [e.data["points"] for e in events if e.type == "fit.points"][-1]
-    assert any("measured ~30% slower by the last fit" in (p["why"] or "") for p in points)
+    assert any("measured ~70% of base by the last fit" in (p["why"] or "") for p in points)
     # Another vLLM: what was measured on the last says nothing of this one.
     store.put_fit(intent.id, card0.id, None, fit.TIER, {
         "requirements": intent.requirements.to_doc(), "software": {"pkg.vllm": "0.34"},

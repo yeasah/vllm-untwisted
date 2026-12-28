@@ -352,7 +352,7 @@ def point(base: Base, dtype: str, context: int, *, max_slowdown: float,
         lost = F.kv_slowdown(dtype) or None
         if ok and lost is not None and lost > max_slowdown:
             return Point(dtype, context, False,
-                         f"decode ~{lost:.0%} slower with {dtype} KV, {max_slowdown:.0%} allowed",
+                         f"decode ~{1 - lost:.0%} of base with {dtype} KV, at least {1 - max_slowdown:.0%} allowed",
                          kv_tokens=capacity, slowdown=lost, slow=True)
         return Point(dtype, context, ok,
                      None if ok else f"{capacity:,} tokens of KV, {need:,} needed{windows}",
@@ -374,7 +374,7 @@ def point(base: Base, dtype: str, context: int, *, max_slowdown: float,
     slowdown = (token - est.resident_ms) / token if token else 0.0
     ok = slowdown <= max_slowdown
     return Point(dtype, context, ok, None if ok else
-                 f"decode ~{slowdown:.0%} slower than resident, {max_slowdown:.0%} allowed",
+                 f"decode ~{1 - slowdown:.0%} of base, at least {1 - max_slowdown:.0%} allowed",
                  token_ms=token, slowdown=slowdown, vram_share=placement.share, slow=not ok)
 
 

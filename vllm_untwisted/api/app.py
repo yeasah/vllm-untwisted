@@ -3149,9 +3149,9 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
             if prior is not None and likely and likely[0] is not first:
                 was = slowdown(first)
                 first = likely[0]
-                say(f"measuring {first[0].key} first: predicted ~{slowdown(first):.0%} slower "
-                    f"than resident, from {prior.source}"
-                    + (f" (the best downloaded, ~{was:.0%})" if was else ""))
+                say(f"measuring {first[0].key} first: predicted ~{1 - slowdown(first):.0%} of "
+                    f"base, from {prior.source}"
+                    + (f" (the best downloaded, ~{1 - was:.0%})" if was else ""))
             # Fitted before: what that fit rests on, measured, beats any prediction -- and
             # is downloaded, where the person kept what Storage lists as used.
             before = store.get_fit(intent.id, slot.id)

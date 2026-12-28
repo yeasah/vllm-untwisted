@@ -42,7 +42,7 @@ describe("an engine that dies", () => {
 });
 
 describe("intents", () => {
-  it("states the bounds, and a fit's grid and compromises when opened", async () => {
+  it("states the list, and a fit's grid and compromises when opened", async () => {
     serve("/api/intents", [{
       id: "int_1", name: "Coder", handle: "coder", configuration_id: null,
       configuration: null, description: null, idle_release_minutes: null, origin: "authored",
@@ -52,6 +52,8 @@ describe("intents", () => {
         at_least: { context: 262144, sequences: 1, kv_reserve: 1 },
         at_most: { slowdown: 0.03 }, exclude: { kv_cache_dtype: ["nvfp4"] },
         prefer: ["kv_precision"], features: {}, offload: { gib: 16, families: ["experts"] },
+        priorities: [{ attribute: "context", target: 262144 }, { attribute: "performance", target: 0.97 },
+                     { attribute: "kv_precision", best: true }],
       },
     }]);
     serve("/api/intents/int_1/fits", [{
@@ -68,7 +70,7 @@ describe("intents", () => {
                       detail: "at most 5% slower, with turboquant_4bit_nc KV" }],
     }]);
     render(<Intents />);
-    expect(await screen.findByText(/at most 3% slower/)).toBeTruthy();
+    expect(await screen.findByText(/context 256K › performance 97% › best KV precision/)).toBeTruthy();
     expect(screen.getByText(/never 4-bit nvfp4/)).toBeTruthy();
     act(() => screen.getByText("coder").click());
     // Opened, a line a slot -- the detail is the fit page's.
@@ -81,7 +83,7 @@ describe("intents", () => {
     serve("/api/fit", null);
     render(<FitView />);
     expect(await screen.findByText(/would fit with at most 5% slower/)).toBeTruthy();
-    expect(screen.getByText("11%").className).toContain("measured");
+    expect(screen.getByText("89%").className).toContain("measured");
     expect(screen.getByText("256K")).toBeTruthy();
     window.location.hash = "";
   });

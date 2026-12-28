@@ -1,10 +1,11 @@
-// Each KV dtype's contexts, as a fit or survey predicted or measured them: green within the
+// Each KV dtype's contexts, as a fit or survey predicted or measured them -- each its share of
+// base performance, where known: green within the
 // bounds, struck through outside them (the reason on hover), bold where measured, ringed
 // where chosen. With `onPick`, a cell is a choice a person can make directly.
 import type { Point } from "../api/client";
 import { k, KV_DTYPES, kvLabel } from "../names";
 
-const pct = (x: number) => `${Math.round(x * 100)}%`;
+import { ofBase } from "../names";
 
 export function PointGrid({ points, choice, onPick }: {
   points: Point[];
@@ -27,7 +28,7 @@ export function PointGrid({ points, choice, onPick }: {
             {contexts.map((c) => {
               const p = points.find((x) => x.kv_cache_dtype === d && x.context === c);
               if (!p) return <td key={c} />;
-              const label = p.slowdown != null ? pct(p.slowdown)
+              const label = p.slowdown != null ? ofBase(p.slowdown)
                 : p.kv_tokens ? `${Math.round(p.kv_tokens / 1024)}K tok` : p.feasible ? "ok" : "–";
               const chosen = choice && choice.kv_cache_dtype === d && choice.context === c;
               return (

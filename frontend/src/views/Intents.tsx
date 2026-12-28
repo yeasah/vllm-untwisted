@@ -9,7 +9,8 @@ import { PointGrid } from "../components/PointGrid";
 import { handleIssue } from "./Guide";
 import { ItemsMet } from "../components/ItemsMet";
 import { bucket } from "./Modes";
-import { kvLabel, needed, priorities } from "../names";
+import { kvLabel, listSaid } from "../names";
+import type { PriorityItem } from "../components/PriorityList";
 
 interface Requirements {
   quant: string;
@@ -18,11 +19,12 @@ interface Requirements {
   at_most: { slowdown: number };
   exclude: Record<string, string[]>;
   prefer: string[];
+  /** Its list: its own, or as its bounds say it. */
+  priorities?: PriorityItem[];
   offload?: { gib: number; families: string[] };
   select?: Record<string, unknown> | null;
 }
 
-const pct = (x: number) => `${Math.round(x * 100)}%`;
 // Why a fit is wanted: never made, stale, or kept while something kept starts from being
 // measured -- a failed download, cards held by something else.
 const needLabel = (n: FitNeed) => n.why === "never fitted" ? "never fitted"
@@ -123,10 +125,7 @@ export function Intents() {
             </div>
             {req && (
               <p>
-                {quantOf(req)} · {needed(req.at_least.context, req.at_least.kv_reserve)}
-                {/* A decode ceiling means something only with experts offloaded. */}
-                {req.offload?.families?.includes("experts") && ` · at most ${pct(req.at_most.slowdown)} slower`}
-                {" "}· priorities {priorities(req.prefer)}
+                {quantOf(req)} · {listSaid(req.priorities)}
                 {Object.values(req.exclude).flat().length > 0 &&
                   ` · never ${Object.values(req.exclude).flat().map(kvLabel).join(", ")}`}
               </p>
