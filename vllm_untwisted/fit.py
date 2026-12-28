@@ -813,6 +813,16 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         attempt.backend_forced = attempt.backend_forced or (
             config.option("attention_backend") is not None and why is not None)
         cid = await start_trial(attempt, name, config, need)
+        if cid and attempt.outcome == HINDERED and attempt.detail.startswith(PROFILE_MOVED_SAID):
+            # Once more, the cards settled: LFM3-1.7B's first start on dual (2026-12-28).
+            await asyncio.sleep(OCCUPIED_POLL_S)
+            result.attempts.remove(attempt)
+            attempt.decode, attempt.memory, attempt.experts = None, None, None
+            cid = await start_trial(attempt, name, config, need)
+            if attempt.outcome == HINDERED and attempt.detail.startswith(PROFILE_MOVED_SAID):
+                hinder(PROFILE_MOVED_SAID)
+            else:
+                attempt.detail += " -- started again: the cards' free memory moved while vLLM profiled"
         if not isinstance(config.option("speculative_config"), dict):
             return cid
         dtype, said = attempt.kv_cache_dtype, []
@@ -1003,8 +1013,13 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
             # Short of memory something else took: nothing learned about the configuration.
             why = await held_by_others()
             if why is None and failure is not None and failure.kind == FailureKind.OCCUPIED:
-                why = "vLLM found too little of the cards free: something else held them"
-                hinder(why)     # and has let go since: the next start may get them
+                if PROFILING_MOVED in (failure.summary or ""):
+                    # Memory let go while vLLM profiled -- an engine just stopped: started
+                    # again by `trial`, once, before it is a hindrance.
+                    why = PROFILE_MOVED_SAID
+                else:
+                    why = "vLLM found too little of the cards free: something else held them"
+                    hinder(why)     # and has let go since: the next start may get them
             if why is None and failure is not None and failure.kind == FailureKind.DISK_FULL:
                 # The box's state, not the configuration's: nothing learned of it.
                 why = "a disk it writes to is full"
@@ -1322,6 +1337,11 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                 again.detail = f"{again.detail}; kept, scheduled"
             else:
                 again.outcome = UNCHOSEN if again.outcome == FITS else again.outcome
+                if again.outcome == FAILED and "num_speculative_tokens_per_batch_size" in scheduled:
+                    # Its draft as it was, every batch: LFM3-1.7B's mamba layers will not take
+                    # a length that varies by batch (`mamba_attn`'s decode-only assert,
+                    # 2026-12-28), as this vLLM's MTP drafter will not.
+                    worse = "this vLLM would not start it scheduled by batch; its draft kept as it was"
                 again.detail = f"{again.detail}; not kept: {worse or 'it did not hold'}"
             _publish_attempt(publish, intent, slot, again, of)
             # Again, from both steps, only for a block drafter whose prediction missed.
@@ -1548,6 +1568,16 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
             if base is not None or blocked is not None:
                 break
             mine = [a for a in result.attempts if a.quant == rep_key]
+            if not mine:
+                # Nothing of it started, nor said why: every KV type it renders ruled out
+                # before a start -- refused before, or by this fit on another quant. Said, and
+                # what follows is said of it (LFM3-1.7B on single: "list index out of range",
+                # 2026-12-28).
+                note = Attempt(-400 - len(result.attempts), "", 0.0, outcome=FAILED,
+                               quant=rep_key, detail="not started: every KV type it renders "
+                                                     "here is ruled out")
+                result.attempts.append(note)
+                mine = [note]
             if options and rep_key in unloadable:
                 # Its weights will not load, whatever the KV: the best of the rest instead.
                 tried_keys = {a.quant for a in result.attempts}
@@ -1974,6 +2004,11 @@ def scheduled_config(spec: dict, chosen: dict, drafted: int) -> dict:
     return out
 
 
+#: vLLM's profiling finding free memory moved under it, and how a fit says so.
+PROFILING_MOVED = "Error in memory profiling"
+PROFILE_MOVED_SAID = "the cards' free memory moved while vLLM profiled -- memory let go"
+
+
 #: A model's own draft head, where knowledge is kept by drafter: it has no repo of its own.
 OWN_HEAD = "(its own head)"
 
@@ -2098,7 +2133,12 @@ def refusals(attempts: list[Attempt]) -> dict[str, str]:
             # vLLM's own word that the type is the trouble: whatever loaded or not.
             out.setdefault(a.kv_cache_dtype, f"{a.kv_cache_dtype} KV: {a.detail[:200]}")
             continue
-        if a.n > 0 and a.outcome == FAILED and a.quant in loaded and not a.detail.startswith(
+        # A failure vLLM did not put on the type, learned against it only of a plain start
+        # made to measure: one with a speculator failed as the speculator, one made for a
+        # schedule or a trim as that -- LFM3-1.7B's batch schedule, on its mamba layers,
+        # was learned as fp8 and nvfp4 refused (the user, 2026-12-28).
+        if a.n > 0 and a.outcome == FAILED and a.quant in loaded and not a.speculating \
+                and not a.purpose and not a.detail.startswith(
                 ("downloading", "the slot is in use", "not started")):
             out.setdefault(a.kv_cache_dtype, f"{a.kv_cache_dtype} KV did not start on "
                                               f"{a.quant or 'this model'}: {a.detail[:200]}")

@@ -4174,3 +4174,29 @@ async def test_a_speculator_s_backends_are_learned_across_fits(box, monkeypatch)
     known = (await c.get("/api/learned", params={"model": "Org/M"})).json()
     [scope] = [b for b in known["backend"] if b["speculation"]]
     assert scope["speculation"]["drafters"]["org/m-dflash"]["seen"]
+
+
+def test_a_type_is_learned_refused_only_from_a_plain_start_made_to_measure():
+    """LFM3-1.7B: its batch schedule failed on its mamba layers, at fp8 on one slot and nvfp4
+    on another -- and each was learned as that type refused, until no type was left
+    (2026-12-28). vLLM's own word against a type still counts, whatever started."""
+    held = fit.Attempt(1, "fp8", 0.0, outcome=fit.FITS, tokens=100_000, quant="q")
+    scheduled = fit.Attempt(2, "nvfp4", 0.0, outcome=fit.FAILED, quant="q", speculating=True,
+                            purpose="scheduling its speculator", detail="exited with code 1")
+    plain = fit.Attempt(3, "auto", 0.0, outcome=fit.FAILED, quant="q", detail="exited with code 1")
+    said = fit.Attempt(4, "turboquant_4bit_nc", 0.0, outcome=fit.FAILED, quant="q",
+                       speculating=True, refused_kv=True, detail="no attention backend")
+    assert set(fit.refusals([held, scheduled, plain, said])) == {"auto", "turboquant_4bit_nc"}
+
+
+async def test_a_rule_whose_every_type_is_refused_says_so_and_does_not_fail(choosing, monkeypatch):
+    """Every KV type refused on the first quant: the next quant has nothing it may start,
+    and a fit said "list index out of range" (LFM3-1.7B on single, 2026-12-28)."""
+    c, store, app = choosing
+    monkeypatch.setenv("FAKE_REFUSE_DTYPE", "auto,fp8,turboquant_4bit_nc,nvfp4")
+    by_bits(store, context=32768, prefer=("quality",), min_bits=3.0)
+    events = await run_fit(c, app, slot="card0")
+    [done] = [e for e in events if e.type == "fit.done"]
+    assert not done.data.get("error"), done.data["error"]
+    [f] = (await c.get("/api/intents/Coder/fits")).json()
+    assert f["config"] is None

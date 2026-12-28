@@ -235,6 +235,11 @@ FAILURES: tuple[tuple[Pattern, FailureKind], ...] = (
     # (`v1/worker/utils.py`): not the configuration's fault. Read from its source.
     (_p("occupied", r"reduce GPU memory used by other processes", LIKELY),
      FailureKind.OCCUPIED),
+    # And its profiling, finding the cards' free memory moved under it: "Error in memory
+    # profiling. Initial free memory 13.95 GiB, current free memory 14.3 GiB" -- memory let
+    # go mid-profile, a stopped engine's as often as not; LFM3-1.7B on dual, learned as its
+    # 16-bit KV refused (the user, 2026-12-28). The cards' state then, not the configuration.
+    (_p("profiling_moved", r"Error in memory profiling", LIKELY), FailureKind.OCCUPIED),
     # vLLM's weight loader, finding a tensor it has no place for or missing one it needs:
     # a download stopped part way read as whole said only "exited with code 1" (2026-12-12).
     # Its messages, not the traceback's frames: an out-of-memory error raised while loading

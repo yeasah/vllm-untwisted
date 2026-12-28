@@ -321,3 +321,12 @@ def test_a_start_s_attention_backend_is_its_language_model_s():
         assert s.facts.get("attention_backend") == want, lines
         if any("DFlash" in line for line in lines):
             assert s.facts.get("draft_attention_backend") == "FLASHINFER"
+
+
+def test_free_memory_moving_while_vllm_profiles_is_the_cards_not_the_configuration():
+    """LFM3-1.7B on dual, its first start: memory let go mid-profile, learned as its 16-bit
+    KV refused (the user, 2026-12-28)."""
+    line = ("RuntimeError: Worker failed with error 'Error in memory profiling. Initial free "
+            "memory 13.95 GiB, current free memory 14.3 GiB. This happens when other processes "
+            "sharing the same container release GPU memory while vLLM is profiling'")
+    assert scan(line).failure_kind is FailureKind.OCCUPIED
