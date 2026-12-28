@@ -4070,3 +4070,29 @@ async def test_a_speculator_slower_than_none_is_declined_for_plain_decode(box, m
     # And no longer chosen by the fit: nothing it chose is running, so nothing to go stale.
     stale, _ = await judged(c, store, choose_speculator=False)
     assert stale == []
+
+
+async def test_a_chosen_speculator_that_pays_at_no_batch_is_left_out_of_what_is_kept(box, monkeypatch):
+    """Probed a little over none at its best length, chosen -- and timed at every batch,
+    scheduled at none: kept,
+    its drafter would take VRAM for nothing. Started again without it, and that kept
+    (the user, 2026-12-28)."""
+    from vllm_untwisted.priorities import Priority
+
+    async def with_head(store, repo, revision, launcher, degrees=(), plugin=None, refresh=False):
+        return facts(weights=6.0, layers=4, max_pos=262144, mtp=0.3)
+    monkeypatch.setattr(F, "gather", with_head)
+    # Three drafted a loss, one a gain of about 6%: chosen, and short of what a draft must
+    # pay to be scheduled (`speculation.PAYS_BY`).
+    monkeypatch.setenv("FAKE_SPEC_GAIN", "0.9")
+    c, store, app = box
+    req = store.get_intent("Coder").requirements
+    store.update_intent("Coder", requirements=dataclasses.replace(
+        req, choose_speculator=True, priorities=(Priority("performance", 1.15), Priority("context"))))
+    await run_fit(c, app, slot="card0")
+    [f] = (await c.get("/api/intents/Coder/fits")).json()
+    timing = [a for a in f["attempts"] if a.get("plan")]
+    assert timing and not any(s[2] for s in timing[0]["plan"]["schedule"])
+    assert store.get("Coder @ card0").config.option("speculative_config") is None
+    assert f["attempts"][-1]["detail"].endswith("kept, without its speculator")
+    assert "speculator" not in f["kept"] and "speculator" not in (f["kept"]["quant"] or {})

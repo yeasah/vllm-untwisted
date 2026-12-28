@@ -1115,6 +1115,39 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
             trimmed.detail = f"{detail}; kept {allowed} GiB allowed: with {less}, {worse}"
         _publish_attempt(publish, intent, slot, trimmed, of)
 
+    async def _without_speculator(name: str, config: EngineConfig, kept: Attempt,
+                                  need: Requirements) -> bool:
+        """A speculator the fit chose, scheduled at no batch: kept, it would load its
+        drafter to draft nothing -- its VRAM the expert cache's, or the KV's, for nothing.
+        The kept configuration started again without it, and kept if it holds as well;
+        whether that was done."""
+        dtype = kept.kv_cache_dtype
+        plain = config.with_options(speculative_config=None)
+        if "EXL3_KV_RESERVE" in plain.env:
+            # The reserve without the drafter's layers: the plain option's (`shape_for`).
+            planned = F.shaped_reserve(shape_for(C.quant_key(kept.quant or ""), dtype),
+                                       need.context, need.kv_reserve, need.concurrency)
+            plain = replace(plain, env={**plain.env, "EXL3_KV_RESERVE": f"{round(planned, 3):g}"})
+        purpose = "without its speculator: it pays at no batch, and its drafter would take VRAM for nothing"
+        alone = Attempt(len(result.attempts) + 1, dtype, kept.offload_gib, context=kept.context,
+                        detail=purpose, purpose=purpose, backend_forced=kept.backend_forced,
+                        quant=C.quant_key(kept.quant) if kept.quant else None)
+        cid = await trial(alone, name, plain, need)
+        if cid and alone.outcome == FITS:
+            await estimate(alone)
+            result.config_id = cid
+            kept.outcome = UNCHOSEN
+            if result.quant:
+                result.quant = {k: v for k, v in result.quant.items()
+                                if k not in ("speculator", "speculator_why")}
+            alone.detail = f"{alone.detail}; kept, without its speculator"
+            _publish_attempt(publish, intent, slot, alone, of)
+            return True
+        alone.outcome = UNCHOSEN if alone.outcome == FITS else alone.outcome
+        alone.detail = f"{alone.detail}; not kept: it did not hold"
+        _publish_attempt(publish, intent, slot, alone, of)
+        return False
+
     async def _schedule(name: str, need: Requirements) -> None:
         """A speculator's draft length at each batch size, 0 where it does not pay: plain
         decode timed at each number of streams, on the kept configuration without its
@@ -1164,6 +1197,9 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         timing.plan = chosen
         timing.detail = f"{purpose} -- {plan_said(chosen)}"
         _publish_attempt(publish, intent, slot, timing, of)
+        if chooses and not any(s[2] for s in chosen["schedule"]) \
+                and await _without_speculator(name, config, kept, need):
+            return
         drafted = int(spec.get("num_speculative_tokens") or 1)
         # Planned, started so scheduled, and for a block drafter planned again from both its
         # steps -- its probe's and the scheduled start's -- and started again if that plan
