@@ -515,7 +515,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                    passed_over: Sequence[tuple[str, str]] = (),
                    learn_backend: Callable[[dict[str, float], dict[str, str]], None] | None = None,
                    use: str | None = None, quality_default: float | None = None,
-                   quality_refs: dict | None = None,
+                   quality_refs: dict | None = None, speedup_before: float | None = None,
                    ) -> SlotResult:
     """Fit an intent to one slot (`docs/design/intents.md`, "Bounds and priorities").
 
@@ -584,9 +584,16 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         """A point measured at the intent's own concurrency, keyed as a ladder's is."""
         return replace(p, sequences=req.concurrency, reserve=req.kv_reserve) if ladder else p
 
+    # Its speculator's speedup at one stream: this fit's base start's, measured against its
+    # plain decode as predicted, once there is one; before, what earlier fits of the model
+    # with it measured; none without either -- a gain not known is not counted.
+    gain = speedup_before if req.speculator else None
+
     def pick(points):
         """The point the intent's list or its order chooses."""
         if items:
+            if gain:
+                points = [replace(p, speedup=gain) for p in points]
             return C.best_by(points, items, floor=req.context,
                              defaults={"quality": quality_default, "refs": quality_refs})
         return C.best(points, prefer)
@@ -1111,6 +1118,9 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
             current = (store.get(result.config_id).config.option("speculative_config")
                        if result.config_id else spec)
             if scheduled == current:
+                # Already as planned: the plan is the kept start's, its speedup with it.
+                if kept.plan is None:
+                    kept.plan = chosen
                 return
             purpose = f"scheduling its speculator: {plan_said(chosen)}"
             again = Attempt(len(result.attempts) + 1, kept.kv_cache_dtype, kept.offload_gib,
@@ -1405,6 +1415,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                     return result
                 if attempt.outcome == FITS:
                     base = (attempt, cand, cid, await estimate(attempt))
+                    gain = probed_gain(attempt, base[3]) or gain
                     break
                 if attempt.outcome == SHORT:
                     short.append((F.KV_DTYPE_BYTES[dtype], offloaded))
@@ -1565,7 +1576,8 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                                   if top.slowdown is not None
                                   else "") + ("" if survey else " -- trying it"))
         _publish_attempt(publish, intent, slot, attempt, of)
-        result.points = [p.to_doc() for p in points]
+        result.points = [replace(p, speedup=gain).to_doc() if gain and items else p.to_doc()
+                         for p in points]
         publish("fit.points", intent=intent.id, name=intent.name, slot=slot.name,
                 points=result.points)
         if survey:
@@ -1693,7 +1705,8 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                 refunded.add(pair)
                 spent -= 1
             _publish_attempt(publish, intent, slot, chosen, of)
-        result.points = [p.to_doc() for p in points]
+        result.points = [replace(p, speedup=gain).to_doc() if gain and items else p.to_doc()
+                         for p in points]
 
         # What is kept: the best measured point.
         final = pick([p for p in points if p.measured])
@@ -2520,6 +2533,26 @@ def keep(store: Store, intent: Intent, result: SlotResult, *,
 UNKNOWN = object()
 
 
+def probed_gain(attempt: Attempt, est: D.Estimate | None) -> float | None:
+    """A speculating start's speedup at one stream, as far as it can be told before plain
+    decode is timed: its probe's rate at no context against its placement's plain decode as
+    predicted (`_predicted`). None without either."""
+    rate = ((attempt.speculation or {}).get("shallow") or {}).get("tokens_per_s")
+    if not attempt.speculating or not rate or est is None or not est.token_ms:
+        return None
+    return round(rate * est.token_ms / 1000.0, 2)
+
+
+def kept_speedup(winning: Attempt) -> float | None:
+    """What a kept start's speculator gains at one stream: measured, where its scheduled
+    start's probe was set against plain decode timed; else as its plan predicted."""
+    if winning.speedup:
+        return winning.speedup
+    by_batch = (winning.plan or {}).get("by_batch") or {}
+    alone = by_batch.get(1) or by_batch.get("1") or {}
+    return alone.get("speedup") if alone.get("k") else None
+
+
 def _provides(store: Store, config_id: str | None, winning: Attempt | None,
               quant: dict | None = None) -> dict | None:
     entry = store.get(config_id) if config_id else None
@@ -2532,6 +2565,7 @@ def _provides(store: Store, config_id: str | None, winning: Attempt | None,
             "offload_gib": c.option("cpu_offload_gb") or 0,
             "offload_params": list(c.option("cpu_offload_params") or []),
             "tokens": winning.tokens, "slowdown": winning.slowdown,
+            **({"speedup": gain} if (gain := kept_speedup(winning)) is not None else {}),
             **({"kv_reserve": winning.reserve} if winning.reserve is not None else {}),
             **({"lenient": winning.lenient} if winning.lenient else {})}
 
@@ -2652,11 +2686,15 @@ def items_met(items, kept: dict | None, quality_default: float | None = None,
             met = None if t is None or got is None else got >= t
         elif a == "performance":
             slow = kept.get("slowdown")
-            got = None if slow is None else round(1.0 - slow, 3)
+            got = None if slow is None else 1.0 - slow
             if got is None:
-                got = round(1.0 - (F.kv_slowdown(kept.get("kv_cache_dtype", "auto")) or 0), 3)
+                got = 1.0 - (F.kv_slowdown(kept.get("kv_cache_dtype", "auto")) or 0)
+            # With a speculator, its gain at one stream on top (`choose.performance`).
+            sped = kept.get("speedup")
+            got = round(got * (sped or 1.0), 3)
             estimated = slow is not None
-            said = f"{got:.0%} of base" + (", estimated" if estimated else "")
+            said = f"{got:.0%} of base" + (f", its speculator {sped:g}x" if sped else "") \
+                + (", estimated" if estimated else "")
             met = None if t is None else got >= t - 1e-9
         elif a == "kv_precision":
             got = kept.get("kv_cache_dtype", "auto")

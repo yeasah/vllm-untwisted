@@ -21,6 +21,11 @@ export const k = (n: number) =>
  * resident decode -- "72%" for 28% slower. */
 export const ofBase = (slowdown: number) => `${Math.round((1 - slowdown) * 100)}%`;
 
+/** A point's performance as a share of base: its placement's, times its speculator's
+ * speedup where it has one -- "117%" for 22% slower at 1.5x. */
+export const performanceOf = (p: { slowdown?: number | null; speedup?: number | null }) =>
+  `${Math.round((1 - (p.slowdown ?? 0)) * (p.speedup ?? 1) * 100)}%`;
+
 /** An intent's priorities, in order, as the list says them. */
 export const listSaid = (items: PriorityItem[] | undefined) =>
   (items ?? []).map(itemSaid).join(" › ") || "none";

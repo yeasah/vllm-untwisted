@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { listSaid, ofBase } from "./names";
+import { listSaid, ofBase, performanceOf } from "./names";
 
 describe("what a fit is fitting to, in words", () => {
   it("says performance as a share of base, as the priorities do", () => {
     expect(ofBase(0.28)).toBe("72%");
     expect(ofBase(0)).toBe("100%");
+    expect(performanceOf({ slowdown: 0.22, speedup: 1.5 })).toBe("117%");
+    expect(performanceOf({ slowdown: 0.28 })).toBe("72%");
   });
   it("says the list as the guide does", () => {
     expect(listSaid([{ attribute: "context", target: 32768 }, { attribute: "performance", target: 0.7 },

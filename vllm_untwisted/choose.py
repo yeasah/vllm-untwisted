@@ -86,6 +86,9 @@ class Point:
     #: once and the KV reserve, each a context's worth. None: the intent's own.
     sequences: int | None = None
     reserve: float | None = None
+    #: Its speculator's speedup at one stream, where it speculates: performance is its plain
+    #: decode's share of base times this (`performance`).
+    speedup: float | None = None
 
     @property
     def holds(self) -> bool:
@@ -106,7 +109,8 @@ class Point:
                 "vram_share": None if self.vram_share is None else round(self.vram_share, 3),
                 "kv_tokens": self.kv_tokens, "measured": self.measured,
                 **({"sequences": self.sequences, "kv_reserve": self.reserve}
-                   if self.sequences is not None else {})}
+                   if self.sequences is not None else {}),
+                **({"speedup": self.speedup} if self.speedup is not None else {})}
 
 
 @dataclass(frozen=True, slots=True)
@@ -664,13 +668,20 @@ def best(points: Iterable[Point], prefer: Sequence[str]) -> Point | None:
 PRIORITY_BANDS = {"performance": PERFORMANCE_BAND, "context": CONTEXT_BAND}
 
 
+def performance(p: Point) -> float:
+    """Decode at one stream as a share of base -- the model fully resident, no speculator:
+    its placement's share, times its speculator's speedup where it has one
+    (docs/design/priorities.md, "The attributes")."""
+    return (1.0 - (p.slowdown or 0.0)) * (p.speedup or 1.0)
+
+
 def priority_value(p: Point, item, defaults: dict | None = None) -> float | None:
     """A point's value of an item's attribute, higher better -- None where not known."""
     a = item.attribute
     if a == "context":
         return float(p.context)
     if a == "performance":
-        return 1.0 - (p.slowdown or 0.0)
+        return performance(p)
     if a == "kv_precision":
         return float(PRECISION[p.kv_cache_dtype])
     if a == "concurrency":

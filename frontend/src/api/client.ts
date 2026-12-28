@@ -20,6 +20,9 @@ export interface Point {
   /** With a quant chosen by a rule: which (`Quant@revision`), and its quality. */
   quant?: string | null;
   quality?: number | null;
+  /** With a speculator: its speedup at one stream, performance's factor beside the
+   * placement's share (`choose.performance`). */
+  speedup?: number | null;
 }
 
 export interface Compromise {

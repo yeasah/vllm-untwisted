@@ -3985,3 +3985,22 @@ def test_a_start_that_held_the_expert_cache_s_plan_says_nothing_of_memory():
     squeezed = dataclasses.replace(planned, kv_gib=0.40)
     assert not fit.held_its_plan(squeezed)
     assert not fit.held_its_plan(dataclasses.replace(planned, experts=None))
+
+
+def test_a_kept_speculator_s_speedup_is_the_report_s_and_the_next_fit_s():
+    """Measured where its scheduled start was probed, else as planned; a base start's own
+    probe against its plain decode as predicted, before either -- and performance in the
+    report its plain share times it."""
+    planned = fit.Attempt(1, "fp8", 0.0, plan={"by_batch": {1: {"k": 3, "speedup": 1.42}}})
+    assert fit.kept_speedup(planned) == 1.42
+    assert fit.kept_speedup(dataclasses.replace(planned, speedup=1.51)) == 1.51
+    off = fit.Attempt(1, "fp8", 0.0, plan={"by_batch": {"1": {"k": 0, "speedup": 1.0}}})
+    assert fit.kept_speedup(off) is None                 # scheduled off alone: no gain
+    probed = fit.Attempt(1, "fp8", 0.0, speculating=True,
+                         speculation={"shallow": {"tokens_per_s": 75.0}})
+    assert fit.probed_gain(probed, D.Estimate(20.0, 4.0, 16.0)) == 1.5
+    assert fit.probed_gain(probed, None) is None
+    from vllm_untwisted.priorities import Priority
+    [m] = fit.items_met((Priority("performance", 0.9),),
+                        {"slowdown": 0.30, "speedup": 1.5, "kv_cache_dtype": "fp8"})
+    assert m["achieved"] == 1.05 and m["met"] and "speculator 1.5x" in m["achieved_said"]

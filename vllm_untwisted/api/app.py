@@ -1459,6 +1459,9 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                 use, quality_default, quality_refs = await _list_context(intent)
                 result = await fit.fit_slot(
                     use=use, quality_default=quality_default, quality_refs=quality_refs,
+                    speedup_before=_speedup_before(
+                        intent.model_id, intent.requirements.speculator if intent.requirements
+                        else None, slot.id),
                     measured_before=measured_before,
                     backend_before=backend_before, backends_before=backends_before,
                     learn_backend=learn_backend,
@@ -1868,6 +1871,28 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         use = (req.select or {}).get("use") or (model.doc.get("use") if model else None) or "chat"
         return (use, await _default_quality(model, items),
                 await _quality_refs(model, items, use))
+
+    def _speedup_before(model_id: str | None, speculator: dict | None,
+                        slot_id: str | None = None) -> float | None:
+        """What earlier fits measured of a speculator's speedup at one stream on this model
+        -- the slot's own fit first, its placement the same, else the latest of any slot --
+        for points to count before this fit's own start says: None where none did."""
+        if not model_id or not speculator:
+            return None
+        from vllm_untwisted.requirements import speculator_name
+        said = speculator_name(speculator)
+        store = app.state.store
+        found = []
+        for i in store.intents():
+            req = i.requirements
+            if i.model_id != model_id or req is None or not req.speculator \
+                    or speculator_name(req.speculator) != said:
+                continue
+            for f in store.fits(i.id):
+                sped = (f.doc.get("kept") or {}).get("speedup")
+                if sped:
+                    found.append((f.slot_id == slot_id, f.fitted_at or "", float(sped)))
+        return max(found)[2] if found else None
 
     async def _default_quality(model, items) -> float | None:
         """The default quality as it comes out for the model, where the list asks for it."""
@@ -2294,11 +2319,18 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
             max([float(t.get("kv_reserve", 1.0)) for t in asked] or [1.0]))
         model = app.state.store.get_entry(survey["model_id"]) if survey.get("model_id") else None
         default = await _default_quality(model, items)
+        # Its speculator's gain, as earlier fits of the model measured it.
+        gain = _speedup_before(survey.get("model_id"),
+                               (survey.get("requirements") or {}).get("speculator"),
+                               next((s.id for s in app.state.manager.slots()
+                                     if s.name == survey["slot"]), None))
         refs = await _quality_refs(model, items, use or "chat")
         points = choose.predict(
             survey["base"], floor=floor, max_context=survey["max_context"], max_slowdown=1.0,
             dtypes=[d for d in survey["dtypes"] if d not in excluded], prefer_context=True,
             variants=variants, ladder=ladder)
+        if gain:
+            points = [dataclasses.replace(p, speedup=gain) for p in points]
         choice = choose.best_by(points, items, floor=floor,
                                 defaults={"quality": default, "refs": refs})
         shown = [p for p in points if choice is None
@@ -2309,6 +2341,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
             kept = {"context": choice.context, "sequences": choice.sequences,
                     "kv_reserve": choice.reserve, "kv_cache_dtype": choice.kv_cache_dtype,
                     "slowdown": choice.slowdown,
+                    **({"speedup": choice.speedup} if choice.speedup else {}),
                     "quant": {"revision": (choice.quant or "").partition("@")[2] or None,
                               "scores": {**(choice.scores or {}),
                                          **({"bits": choice.bits} if choice.bits else {})}}}

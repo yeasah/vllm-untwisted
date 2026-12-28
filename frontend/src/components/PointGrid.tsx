@@ -5,7 +5,7 @@
 import type { Point } from "../api/client";
 import { k, KV_DTYPES, kvLabel } from "../names";
 
-import { ofBase } from "../names";
+import { performanceOf } from "../names";
 
 export function PointGrid({ points, choice, onPick }: {
   points: Point[];
@@ -28,7 +28,7 @@ export function PointGrid({ points, choice, onPick }: {
             {contexts.map((c) => {
               const p = points.find((x) => x.kv_cache_dtype === d && x.context === c);
               if (!p) return <td key={c} />;
-              const label = p.slowdown != null ? ofBase(p.slowdown)
+              const label = p.slowdown != null || p.speedup ? performanceOf(p)
                 : p.kv_tokens ? `${Math.round(p.kv_tokens / 1024)}K tok` : p.feasible ? "ok" : "–";
               const chosen = choice && choice.kv_cache_dtype === d && choice.context === c;
               return (

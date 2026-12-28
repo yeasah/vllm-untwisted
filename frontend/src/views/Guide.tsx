@@ -16,7 +16,7 @@ import { Act } from "../components/Act";
 import { ModelCard } from "../components/ModelCard";
 import { PointGrid } from "../components/PointGrid";
 import { formatMetric, type Metric } from "../components/QualityChart";
-import { k, KV_DTYPES, kvLabel, ofBase } from "../names";
+import { k, KV_DTYPES, kvLabel, performanceOf } from "../names";
 import { Modes } from "./Modes";
 import { type QuantMode, QuantRule, type Rule } from "./QuantRule";
 import { DEFAULT_PRIORITIES, PriorityList, type PriorityItem } from "../components/PriorityList";
@@ -1144,8 +1144,9 @@ export function Guide({ edit = false }: { edit?: boolean }) {
                 <p className="choice">
                   Chosen: {evaluation.choice.quant && <><b>{evaluation.choice.quant}</b> with </>}
                   <b>{kvLabel(evaluation.choice.kv_cache_dtype)}</b> KV at <b>{k(evaluation.choice.context)}</b>
-                  {evaluation.choice.slowdown != null &&
-                    `, ~${ofBase(evaluation.choice.slowdown)} of base`}
+                  {(evaluation.choice.slowdown != null || evaluation.choice.speedup) &&
+                    `, ~${performanceOf(evaluation.choice)} of base`}
+                  {evaluation.choice.speedup ? ` with its speculator's ${evaluation.choice.speedup}x` : ""}
                   <span className="quiet"> -- or choose another cell</span>
                 </p>
               ) : null}

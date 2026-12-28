@@ -182,3 +182,18 @@ def test_a_reference_is_reached_for_as_far_as_its_own_figure():
     assert best_by([best, near], items, defaults={"refs": refs}) is near
     # Not resolved: the best possible, as before.
     assert best_by([best, near], items) is best
+
+
+def test_a_speculator_s_gain_is_performance_and_buys_what_comes_after():
+    """Performance is plain decode's share of base times the speculator's speedup: 70%
+    asked of a placement that keeps 60% is met with a 1.3x speculator -- and the context
+    that costs the plain share is then the next item's to take."""
+    from dataclasses import replace
+    from vllm_untwisted.choose import best_by, performance
+    near = pt("fp8", 32768, slowdown=0.25)            # 75% plain
+    far = pt("fp8", 131072, slowdown=0.40)            # 60% plain: more misses, more context
+    items = (Priority("performance", 0.70), Priority("context"))
+    assert best_by([near, far], items) is near
+    sped = [replace(p, speedup=1.3) for p in (near, far)]
+    assert performance(sped[1]) == pytest.approx(0.78)
+    assert best_by(sped, items).context == 131072

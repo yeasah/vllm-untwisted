@@ -508,7 +508,21 @@ A speculator chosen by hand is fitted (2026-12-23 to 26):
 What remains is absorbed by [docs/design/priorities.md](docs/design/priorities.md):
 performance there is decode at one stream against the model fully resident without a
 speculator, so the holistic slowdown (4b) and the choice of speculator (4c) are one
-attribute's to optimize, after the priorities' migration. Besides:
+attribute's to optimize (its step 5):
+
+- **5a, done (2026-12-28):** a hand-chosen speculator's speedup at one stream is part of
+  performance (`choose.performance`): the base start's probe against its plain decode as
+  predicted, else what earlier fits of the model with it kept (the slot's own first), else
+  none. Kept with the fit (`kept.speedup`), measured where the scheduled start was probed.
+- **5b:** the fit chooses the speculator, none among the options. An unknown one is probed
+  only where the list could gain from it; acceptance kept across fits so a refit probes
+  nothing new; a drafter downloaded only as the quant rule allows. **Which first**, where
+  there are several, from what is known before a start (the user, 2026-12-28): VRAM tight,
+  the cheap built-in quantized MTP head where there is one; VRAM plentiful, the finest
+  speculator it can buy -- the drafter's weights and KV against the room the list's earlier
+  items leave, not the fanciest first and down.
+
+Besides:
 
 - **A prompt set** for acceptance: one prose prompt flatters it; code and tool calls differ.
 - Turboquant with a speculator stays banned until its wrong output is understood.
