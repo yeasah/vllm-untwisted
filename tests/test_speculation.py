@@ -20,3 +20,15 @@ def test_which_speculator_first_by_what_is_known_before_a_start():
                SpecOption({"method": "dflash", "model": "o/d"}, 1.6, block=True, learned=0.66),
                eagle]
     assert names(trial_order(learned, expert_cache=True)) == ["mtp", "eagle3", "dflash"]
+
+
+def test_a_probe_says_the_best_length_alone_not_only_the_length_probed():
+    """Ornith-1.5-35B-A3B's MTP head, three drafted: 60.4 tok/s keeping 1.85 a step against
+    15.8 ms of plain decode, 0.95x -- at one drafted, 1.18x, where its schedule then kept
+    1.28x (2026-12-28). A block drafter drafts its whole block whatever is verified."""
+    from vllm_untwisted.speculation import best_alone
+    k, got = best_alone([0.55, 0.2, 0.1], 60.4, 15.8, "mtp")
+    assert k == 1 and 1.1 < got < 1.25
+    k, got = best_alone([0.55, 0.2, 0.1], 32.0, 15.8, "dflash")
+    assert got < 1.0                                   # a loss at any length
+    assert best_alone([], 60.0, 15.8, "mtp") == (0, 1.0)

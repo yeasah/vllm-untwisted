@@ -309,6 +309,30 @@ def step_ms(timed: dict, n: float) -> float:
     return y1 + max(y1 - y0, 0.0) * (n - x1) / (x1 - x0)
 
 
+def best_alone(per_position: Sequence[float], rate: float, plain_ms: float,
+               method: str | None) -> tuple[int, float]:
+    """A speculator's best draft length at one stream, and its speedup there, from one probe
+    and plain decode alone -- before plain decode is timed at every batch (`plan`). The
+    probe's step past plain decode is what drafting and verifying its whole draft cost: a
+    head drafting token by token pays it in proportion to the tokens drafted; a block
+    drafter drafts its whole block whatever is verified, only its verify's share shorter
+    (`BLOCK_VERIFY_SCALE`). Ornith-1.5-35B-A3B's MTP head probed at three drafted came to
+    0.95x, and the fit tried DFlash2 for it -- at one, as scheduled after, it kept 1.28x
+    (2026-12-28)."""
+    probed = len(per_position)
+    if not probed or not rate or not plain_ms:
+        return 0, 1.0
+    gained = lambda k: 1.0 + sum(per_position[:k])  # noqa: E731
+    measured = 1000.0 * gained(probed) / rate
+    excess = max(measured - plain_ms, 0.0)
+    share = BLOCK_VERIFY_SCALE if block_verified(method) else 1.0
+
+    def step(k: int) -> float:
+        return plain_ms + excess * (1 - share) + excess * share * k / probed
+    speedup, k = max((gained(k) * plain_ms / step(k), k) for k in range(1, probed + 1))
+    return k, round(speedup, 2)
+
+
 def plan(timed: dict, per_position: Sequence[float], rate: float, method: str | None,
          max_batch: int, max_k: int | None = None, fixed_k: int | None = None,
          second: tuple[int, float] | None = None) -> dict:

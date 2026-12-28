@@ -184,6 +184,9 @@ class Attempt:
     #: the expert cache's (`measure_decode`) -- its slowdown is predicted from its placement
     #: -- and teaches nothing of the model's resident time.
     speculating: bool = False
+    #: Its speculator's method, where it speculates: a block drafter's probe is read apart
+    #: (`speculation.best_alone`).
+    spec_method: str | None = None
     #: Its speculator's rate and acceptance at no context and at depth (`speculation.probe`).
     speculation: dict | None = None
     #: Started to time plain decode at each number of streams (`speculation.curve`), and
@@ -589,10 +592,12 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         if got is None:
             return points
         chosen.speedup = got
-        chosen.detail += f"; its speculator {got:g}x alone, by its probe"
+        chosen.detail += f"; its speculator {got:g}x alone at its best length, by its probe"
         out = [replace(p, speedup=got) if speculator_of(p.quant) == name else p
                for p in points]
-        if got < speculation.PROVISIONAL_SPEEDUP:
+        # Only one that loses to none makes way: a gain short of the provisional figure is
+        # still a gain, and the next a start more (Ornith's MTP head, 2026-12-28).
+        if got < 1.0:
             seen = []
             for key in options:
                 n = speculator_of(key)
@@ -925,6 +930,8 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
             facts = dict(record.facts) if record is not None else {}
             failure = record.failure if record is not None else None
             attempt.speculating = isinstance(config.option("speculative_config"), dict)
+            if attempt.speculating:
+                attempt.spec_method = config.option("speculative_config").get("method")
             if ready and attempt.measure_curve:
                 attempt.curve = await speculation.curve(record.port, engine.id)
             elif ready and attempt.speculating:
@@ -2601,10 +2608,15 @@ def probed_gain(attempt: Attempt, est: D.Estimate | None,
     decode is timed at every batch: its probe's rate at no context against its placement's
     plain decode as predicted (`_predicted`), or a plain start's as timed (`plain_ms`, a
     model without an expert cache). None without either."""
-    rate = ((attempt.speculation or {}).get("shallow") or {}).get("tokens_per_s")
+    shallow = (attempt.speculation or {}).get("shallow") or {}
+    rate = shallow.get("tokens_per_s")
     token_ms = est.token_ms if est is not None and est.token_ms else plain_ms
     if not attempt.speculating or not rate or not token_ms:
         return None
+    if shallow.get("per_position"):
+        # At its best length, not only the length probed: what a schedule then drafts.
+        return speculation.best_alone(shallow["per_position"], rate, token_ms,
+                                      attempt.spec_method)[1]
     return round(rate * token_ms / 1000.0, 2)
 
 
