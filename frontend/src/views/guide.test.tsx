@@ -66,7 +66,7 @@ function setup({ toolParser = false, specModels = undefined as unknown[] | undef
 async function surveyed() {
   render(<Guide />);
   const select = async (label: RegExp, value: string) => {
-    const el = (await screen.findByText(label)).closest("label")!.querySelector("select")!;
+    const el = (await screen.findByText(label, { selector: "label" })).querySelector("select")!;
     await waitFor(() => expect([...el.options].some((o) => o.value === value)).toBe(true));
     fireEvent.change(el, { target: { value } });
   };
@@ -238,27 +238,19 @@ function setupEvals() {
 }
 
 describe("guide, choosing the quant by evals", () => {
-  it("draws the eval set, makes a clicked point a limit, and surveys the broadest rule", async () => {
+  it("rules by the eval set where there is one, every quant of the family, and names a cell chosen by hand", async () => {
     const { selects, evaluated, surveyed_, created } = setupEvals();
     render(<Guide />);
     await chooseModel();
-    const evalsMode = await screen.findByText("by quality evals");
-    await waitFor(() => expect(evalsMode.querySelector("input")!.disabled).toBe(false));
-    fireEvent.click(evalsMode.querySelector("input")!);
-    expect(await screen.findByText(/2 EXL3 quants evaluated; they keep 89.0% to 95.0% of facts/)).toBeTruthy();
-    // The GGUF reference, clicked: KLD no worse than it.
-    const svg = document.querySelector("svg.qchart")!;
-    fireEvent.click(svg.querySelector("rect.other")!);
-    await waitFor(() => expect(selects.at(-1)!.select.limits).toEqual(
-      [{ metric: "kld", no_worse_than: "ref:other/M-GGUF@Q4_K_M" }]));
-    expect(await screen.findByText(/allow 1 of the EXL3 quants evaluated/)).toBeTruthy();
-    // A survey resolves the rule without its limits; each evaluation applies them.
+    // No floor and no limit: how good a quant to reach for is the priorities'.
+    await waitFor(() => expect(selects.at(-1)!.select).toMatchObject({ by: "evals", family: "exl3", limits: [] }));
+    expect(screen.queryByText("by quality evals")).toBeNull();
+    expect(document.querySelector("svg.qchart")).toBeNull();
     fireEvent.click(screen.getByText("Survey this slot"));
     await waitFor(() => expect(surveyed_.length).toBe(1));
     expect(surveyed_[0].requirements.select.limits).toEqual([]);
     act(() => FakeSource.last!.emit("survey.done", { id: "int_s", state: "done" }));
     expect(await screen.findByText(/^Chosen:/)).toBeTruthy();
-    expect(evaluated.at(-1)!.select).toMatchObject({ by: "evals", limits: [{ no_worse_than: "ref:other/M-GGUF@Q4_K_M" }] });
     // The quant table shows each quant; a cell of one chosen by hand names it exactly.
     fireEvent.click(screen.getByText("EXL3@3.0bpw"));
     fireEvent.click(await screen.findByText("58K tok"));
@@ -276,7 +268,7 @@ describe("guide, a rule across the family", () => {
     await chooseModel();
   }
 
-  it("chooses by bit rate among every quant of the family, unless narrowed", async () => {
+  it("takes every quant of the family, unless narrowed to some of its lines", async () => {
     const { selects } = setupEvals();
     serve("/api/quants?model=Org%2FM", [
       { id: "cat_q", name: "EXL3", repo: "org/m", family: "exl3",
@@ -285,15 +277,9 @@ describe("guide, a rule across the family", () => {
         revisions: [{ revision: "SC_3.0bpw_H4", bits: 3, cached: false }] },
     ]);
     await opened();
-    fireEvent.click((await screen.findByText("by bit rate")).querySelector("input")!);
-    // Any rate to start with: the lowest rung would mean the same, and look alarming.
-    await waitFor(() => expect(selects.at(-1)!.select).toEqual({ by: "bits", family: "exl3", min_bits: 0 }));
-    const bits = screen.getByText(/^At least$/).closest("label")!.querySelector("select")!;
-    expect([...bits.options].map((o) => o.value)).toEqual(["0", "3", "4"]);
-    fireEvent.change(bits, { target: { value: "4" } });
-    await waitFor(() => expect(selects.at(-1)!.select).toMatchObject({ min_bits: 4 }));
-    // Advanced: one quant line only.
-    fireEvent.click(screen.getByText(/^EXL3-SC/).closest("label")!.querySelector("input")!);
+    await waitFor(() => expect(selects.at(-1)!.select).not.toHaveProperty("quants"));
+    expect(screen.queryByText(/^At least$/)).toBeNull();
+    fireEvent.click((await screen.findByText(/^EXL3-SC/)).closest("label")!.querySelector("input")!);
     await waitFor(() => expect(selects.at(-1)!.select).toMatchObject({ quants: ["cat_q"] }));
   });
 
@@ -554,9 +540,9 @@ describe("guide, a draft from before", () => {
     const { selects } = setupEvals();
     render(<Guide />);
     await waitFor(() => expect(selects.length).toBeGreaterThan(0));
+    // Limits and floors are the priorities' now: none sent, whatever a draft carried.
     await waitFor(() => expect(selects.at(-1)!.select).toEqual(
-      { by: "evals", family: "exl3", use: "agentic", rank_by: "kld",
-        limits: [{ metric: "retention", at_least: 0.9 }] }));
+      { by: "evals", family: "exl3", use: "agentic", rank_by: "kld", limits: [] }));
     const saved = JSON.parse(sessionStorage.getItem("untwisted.guide")!);
     expect([saved.minBits, saved.lines]).toEqual([0, null]);
   });
@@ -668,7 +654,7 @@ describe("guide, keeping and editing", () => {
     fireEvent.click(screen.getByText("Save changes"));            // no survey needed to save an edit
     await waitFor(() => expect(patched.length).toBe(1));
     expect(patched[0]).toMatchObject({ handle: "coder", modes: [{ mode: "mode_x" }],
-      requirements: { select: { by: "bits", min_bits: 4 }, at_least: { context: 65536 } } });
+      requirements: { select: { by: "bits", min_bits: 0 }, at_least: { context: 65536 } } });
     expect(await screen.findByText(/Saved coder/)).toBeTruthy();
     expect(screen.queryByText(/Editing Coder/)).toBeNull();
   });
@@ -742,7 +728,7 @@ describe("guide, waiting rather than guessing", () => {
     render(<Guide />);
     await chooseModel();
     fireEvent.click(await screen.findByText("choose one quant exactly instead"));
-    const quant = (await screen.findByText(/^Quant/)).closest("label")!.querySelector("select")!;
+    const quant = (await screen.findByText(/^Quant/, { selector: "label" })).querySelector("select")!;
     await waitFor(() => expect([...quant.options].some((o) => o.value === "EXL3")).toBe(true));
     fireEvent.change(quant, { target: { value: "EXL3" } });
     expect(await screen.findByText(/18.7 GiB of weights/)).toBeTruthy();

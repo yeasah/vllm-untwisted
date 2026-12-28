@@ -163,7 +163,7 @@ export function Guide({ edit = false }: { edit?: boolean }) {
     }
   }, [draft]);
   const { model, quant, revision, features, offloadGib, slot, bounds, handle, name, pinned,
-          quantMode, minBits, rule, lines } = draft;
+          quantMode, rule, lines } = draft;
   const [error, setError] = useState<string | null>(null);
 
   // -- what ---------------------------------------------------------------------------
@@ -318,8 +318,10 @@ export function Guide({ edit = false }: { edit?: boolean }) {
     .sort((a, b) => a - b), [familyLadders, lines]);
   const narrowed = lines ? { quants: lines } : {};
   const select: Select | null = !rule.family ? null
-    : quantMode === "bits" ? { by: "bits", family: rule.family, min_bits: minBits, ...narrowed }
-    : quantMode === "evals" ? { by: "evals", ...rule, ...narrowed } : null;
+    // Every quant of the lines named: how good is the list's quality items' to reach for,
+    // no floor or limit here (docs/design/priorities.md).
+    : quantMode === "bits" ? { by: "bits", family: rule.family, min_bits: 0, ...narrowed }
+    : quantMode === "evals" ? { by: "evals", ...rule, limits: [], ...narrowed } : null;
   const selectKey = JSON.stringify(select);
   useEffect(() => {
     setSelected(null);
@@ -880,16 +882,14 @@ export function Guide({ edit = false }: { edit?: boolean }) {
       </>)}
 
       {pane("quality", <>
-        <h2>Quality</h2>
+        <h2>Quant</h2>
         <p className="quiet">
-          How it is quantized: smaller weights leave more room, and lose some of what the full model knows.
+          The quants it may use: the one hard choice. How good a quant to reach for is the priorities'.
         </p>
         {model && (
           <QuantRule mode={quantMode} onMode={changeMode} families={quantFamilies} ladders={familyLadders}
-                     lines={lines} onLines={(l) => update({ lines: l })} minBits={minBits}
-                     onMinBits={(b) => update({ minBits: b })} bits={bitsOffered}
-                     rule={rule} onRule={(r) => update({ rule: r })} chart={draft.chart}
-                     onChart={(c) => update({ chart: c })} evals={evals} selected={selected}
+                     lines={lines} onLines={(l) => update({ lines: l })}
+                     rule={rule} onRule={(r) => update({ rule: r })} evals={evals} selected={selected}
                      exact={<div className="row">
           <label>Quant
             <select value={quant} onChange={(e) => update({ quant: e.target.value, revision: "" })} disabled={!model}>
