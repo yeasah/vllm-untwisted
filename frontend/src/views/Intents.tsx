@@ -1,7 +1,7 @@
 // What clients can ask for, what each needs, and what fitting found -- fits fetched when an
 // intent is opened, and again whenever a fit of it finishes.
 import { useCallback, useEffect, useState } from "react";
-import { api, type CatalogueEntry, type Fit, type Intent, type Loras, type FitNeed, type QueuedFit } from "../api/client";
+import { api, type CatalogueEntry, type Fit, type Intent, type Loras, type FitNeed, type PreviousFit, type QueuedFit } from "../api/client";
 import { useEvents } from "../api/events";
 import { Act } from "../components/Act";
 import { RunsAs } from "../components/RunsAs";
@@ -434,12 +434,38 @@ export function Fits({ intent }: { intent: string }) {
           {f.improvable.map((s) => <p key={s} className="note">a refit might do better: {s}</p>)}
           {f.unrenderable && <p className="note">out of its reach: {f.unrenderable}</p>}
           {f.config && (f.items ?? []).length > 0 && <ItemsMet items={f.items!} />}
+          {f.previous && <SinceLast previous={f.previous} changes={f.changes ?? []} />}
           {f.compromises.map((c) => <p key={c.detail} className="note">would fit with {c.detail}</p>)}
           {f.points.length > 0 && <PointGrid points={f.points} />}
           {f.config && f.slot_id && <Preview intent={intent} slot={f.slot_id} />}
         </div>
       ))}
     </>
+  );
+}
+
+/** What a refit changed, in a line -- and the fit it replaced, folded away: each priority as
+ * it met the list now, and its starts. Out of the way of a page that says much already. */
+function SinceLast({ previous, changes }: { previous: PreviousFit; changes: string[] }) {
+  const when = new Date(previous.fitted_at).toLocaleString(undefined,
+    { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  return (
+    <details className="sincelast">
+      <summary className="quiet">
+        since the last fit ({when}): {changes.length ? changes.join(" · ") : "the same"}
+      </summary>
+      {previous.config ? <p className="quiet">it kept {previous.config}</p>
+        : <p className="quiet">it kept nothing</p>}
+      {previous.items.length > 0 && <ItemsMet items={previous.items} />}
+      <ol className="attempts">
+        {previous.attempts.map((a) => (
+          <li key={String(a.n)} className="quiet">
+            {[a.quant, a.kv_cache_dtype, a.context ? `at ${Math.round(Number(a.context) / 1024)}K` : null]
+              .filter(Boolean).join(" · ")}: {String(a.outcome)} -- {String(a.detail ?? "")}
+          </li>
+        ))}
+      </ol>
+    </details>
   );
 }
 

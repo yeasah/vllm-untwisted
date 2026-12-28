@@ -368,3 +368,6 @@ pre.diff .difffold { color: var(--muted); font-style: italic; }
 /* A field said in one line: "at most [0.02] KLD". */
 label.field { flex-direction: row; align-items: center; gap: 6px; color: var(--fg); font-size: 13px; }
 label.field input[type="number"] { width: 6em; }
+/* What a refit changed: one line, the fit it replaced folded under it. */
+.sincelast > summary { cursor: pointer; }
+.sincelast[open] { border-left: 2px solid var(--line); padding-left: 8px; margin: 4px 0; }

@@ -1067,3 +1067,26 @@ describe("a fit's priorities", () => {
     expect(screen.getAllByText("131,072 tokens")[1].closest("li")!.className).toBe("even");
   });
 });
+
+describe("a refit", () => {
+  it("says what changed in a line, the fit it replaced folded under it", async () => {
+    const { Fits } = await import("./Intents");
+    serve("/api/intents/int_1/fits", [{
+      slot: "single", slot_id: "slot_a", tier: 2, config: "Coder @ single", config_id: "cfg_2",
+      fitted_at: "2026-12-28T06:00:00Z", stale: [], improvable: [], degraded: [], need_tokens: null,
+      measured: null, attempts: [], points: [], compromises: [], items: [],
+      changes: ["speculator dflash o/d → dspark o/s", "performance 116% → 151%"],
+      previous: { fitted_at: "2026-12-28T04:40:00Z", config: "Coder @ single", kept: {},
+                  attempts: [{ n: 1, quant: "EXL3@6.00bpw", kv_cache_dtype: "auto", context: 262144,
+                               outcome: "fits", detail: "1.12x measured alone" }],
+                  items: [{ n: 1, item: { attribute: "performance", target: 1.2 }, said: "performance 1.2",
+                            achieved: 1.16, achieved_said: "116% of base", met: false, estimated: false }] },
+    }]);
+    render(<Fits intent="int_1" />);
+    const line = await screen.findByText(/since the last fit .*speculator dflash o\/d → dspark o\/s · performance 116% → 151%/);
+    const folded = line.closest("details")!;
+    expect(folded.open).toBe(false);
+    expect(folded.textContent).toContain("1.12x measured alone");
+    expect(folded.textContent).toContain("116% of base");
+  });
+});

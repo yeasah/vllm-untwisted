@@ -4099,3 +4099,42 @@ async def test_a_chosen_speculator_that_pays_at_no_batch_is_left_out_of_what_is_
     assert store.get("Coder @ card0").config.option("speculative_config") is None
     assert f["attempts"][-1]["detail"].endswith("kept, without its speculator")
     assert "speculator" not in f["kept"] and "speculator" not in (f["kept"]["quant"] or {})
+
+
+async def test_a_refit_keeps_the_fit_it_replaces_and_says_what_changed(box):
+    """One generation back, without its engine lines or its own previous: what a refit
+    changed, said in a line, and the fit it replaced to see beside it (the user,
+    2026-12-28: an anomaly went with the record its refit overwrote)."""
+    from vllm_untwisted.priorities import Priority
+    c, store, app = box
+    req = store.get_intent("Coder").requirements
+    store.update_intent("Coder", requirements=dataclasses.replace(
+        req, priorities=(Priority("context", 32768), Priority("kv_precision", "auto"), Priority("context"))))
+    await run_fit(c, app, slot="card0")
+    [f] = (await c.get("/api/intents/Coder/fits")).json()
+    assert f["previous"] is None or f["previous"]["kept"] is None or f["changes"]
+    store.update_intent("Coder", requirements=dataclasses.replace(
+        req, priorities=(Priority("context", 262144), Priority("kv_precision"))))
+    await run_fit(c, app, slot="card0")
+    [f] = (await c.get("/api/intents/Coder/fits")).json()
+    prev = f["previous"]
+    assert prev["kept"]["kv_cache_dtype"] == "auto" and prev["config"] == "Coder @ card0"
+    assert prev["attempts"] and all("log" not in a for a in prev["attempts"])
+    assert any(ch.startswith("KV auto → fp8") for ch in f["changes"])
+    assert any(ch.startswith("context ") for ch in f["changes"])
+    assert [i["item"]["attribute"] for i in prev["items"]] == ["context", "kv_precision"]
+    # One generation: the record it replaced keeps none of its own.
+    row = store.get_fit(store.get_intent("Coder").id, f["slot_id"])
+    assert "previous" not in row.doc["previous"]
+
+
+def test_what_changed_is_said_only_where_it_moved():
+    before = {"quant": {"quant": "EXL3", "revision": "6.00bpw"}, "kv_cache_dtype": "fp8",
+              "context": 129024, "sequences": 4, "slowdown": 0.06}
+    after = {**before, "quant": {"quant": "EXL3", "revision": "5.00bpw"}, "context": 193536,
+             "speculator": {"method": "mtp"}, "speedup": 1.28}
+    assert fit.changes(before, after) == [
+        "EXL3@6.00bpw → EXL3@5.00bpw", "context 126K → 189K",
+        "speculator none → mtp (its own head)", "performance 94% → 120%"]
+    assert fit.changes(before, dict(before)) == []
+    assert fit.changes(None, before) == ["nothing was kept before"]

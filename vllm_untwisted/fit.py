@@ -2581,6 +2581,8 @@ def keep(store: Store, intent: Intent, result: SlotResult, *,
     old_cid = old.config_id if old else None
     if old_cid is not None and store.get(old_cid) is None:
         old_cid = None
+    # Kept beside the new, before its configuration goes: how a refit changed things.
+    previous = previous_of(old, store.get(old_cid) if old_cid else None)
     own = {f.config_id for f in store.fits(intent.id) if f.config_id}
     if store.get_intent(intent.id).configuration_id in own:
         store.update_intent(intent.id, clear_configuration=True)
@@ -2622,6 +2624,7 @@ def keep(store: Store, intent: Intent, result: SlotResult, *,
     else:
         anchor = anchor_of(old.doc if old is not None else None)
     store.put_fit(intent.id, slot.id, result.config_id, TIER, {
+        **({"previous": previous} if previous is not None else {}),
         "requirements": intent.requirements.to_doc(),
         "need_tokens": need_tokens(intent.requirements),
         "slot": {"name": slot.name, "gpus": list(slot.gpus), "vram_gib": slot.vram_gib,
@@ -2683,6 +2686,66 @@ def kept_speedup(winning: Attempt) -> float | None:
     by_batch = (winning.plan or {}).get("by_batch") or {}
     alone = by_batch.get(1) or by_batch.get("1") or {}
     return alone.get("speedup") if alone.get("k") else None
+
+
+def previous_of(old, entry) -> dict | None:
+    """What the fit a refit replaces kept, to show beside what the refit keeps: its record --
+    without its own previous, so one generation is kept, and without its starts' engine
+    lines, which are long -- and what its configuration was (the user, 2026-12-28: an
+    anomaly on single went with the fit its refit overwrote)."""
+    if old is None:
+        return None
+    doc = {k: v for k, v in old.doc.items() if k != "previous"}
+    doc["attempts"] = [{k: v for k, v in a.items() if k != "log"}
+                       for a in doc.get("attempts") or ()]
+    doc["fitted_at"] = old.fitted_at
+    if entry is not None:
+        doc["config"] = {"name": entry.name, "options": entry.config.options,
+                         "env": entry.config.env}
+    return doc
+
+
+def kept_performance(kept: dict | None) -> float | None:
+    """What a kept configuration's decode comes to at one stream, as a share of base: its
+    placement's, times its speculator's speedup (`choose.performance`)."""
+    if not kept or kept.get("slowdown") is None and not kept.get("speedup"):
+        return None
+    return (1.0 - (kept.get("slowdown") or 0.0)) * (kept.get("speedup") or 1.0)
+
+
+def changes(before: dict | None, after: dict | None) -> list[str]:
+    """What a refit changed of what was kept, each as said: "EXL3@6.00bpw → EXL3@5.00bpw",
+    "context 126K → 189K". Empty where nothing that is said moved."""
+    if not before and not after:
+        return []
+    if not before:
+        return ["nothing was kept before"]
+    if not after:
+        return ["nothing is kept now"]
+    out = []
+
+    def quant(k: dict) -> str | None:
+        q = k.get("quant") or {}
+        return q.get("revision") and f"{q.get('quant')}@{q['revision']}"
+
+    def said(a, b, label: str = "", fmt=str) -> None:
+        if a != b:
+            out.append(f"{label}{'none' if a is None else fmt(a)} → "
+                       f"{'none' if b is None else fmt(b)}")
+    said(quant(before), quant(after))
+    said(before.get("kv_cache_dtype"), after.get("kv_cache_dtype"), "KV ")
+    said(before.get("context"), after.get("context"), "context ", k_tokens)
+    said(before.get("sequences"), after.get("sequences"), "at once ")
+    said(before.get("kv_reserve"), after.get("kv_reserve"), "KV reserve ", lambda x: f"{x:g}x")
+
+    def spec(k: dict) -> str:
+        s = k.get("speculator")
+        return R.speculator_name(s) if s else "none"
+    said(spec(before), spec(after), "speculator ")
+    p0, p1 = kept_performance(before), kept_performance(after)
+    if p0 is not None and p1 is not None and round(p0, 2) != round(p1, 2):
+        out.append(f"performance {p0:.0%} → {p1:.0%}")
+    return out
 
 
 def _provides(store: Store, config_id: str | None, winning: Attempt | None,

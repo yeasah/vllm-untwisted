@@ -2462,6 +2462,13 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                         "items": fit.items_met(listed, f.doc.get("kept"), quality_default,
                                                quality_refs)
                         if listed and f.doc.get("kept") else [],
+                        # The fit this one replaced, and what changed since: judged by the
+                        # list as it is now, so the two say the same things.
+                        "previous": _previous_out(f.doc.get("previous"), listed,
+                                                  quality_default, quality_refs),
+                        "changes": fit.changes((f.doc.get("previous") or {}).get("kept"),
+                                               f.doc.get("kept"))
+                        if f.doc.get("previous") else [],
                         # What a change of modes is judged against (`fit.lora_outgrown`).
                         "lora_rank": f.doc.get("lora_rank"),
                         "max_loras": f.doc.get("max_loras"),
@@ -4316,6 +4323,18 @@ def _candidate_out(c) -> dict:
                 ("weights", e.weights), ("kv", e.kv), ("overhead", e.overhead),
                 ("offloaded", e.offloaded), ("on_disk", e.on_disk), ("needed", e.needed), ("budget", e.budget),
                 ("headroom", e.headroom))}}
+
+
+def _previous_out(prev: dict | None, listed, quality_default, quality_refs) -> dict | None:
+    """A fit's previous, as the fits view shows it: when, what it ran, what it kept, each
+    priority met or short by the list now, and its starts."""
+    if not prev:
+        return None
+    kept = prev.get("kept")
+    return {"fitted_at": prev.get("fitted_at"), "config": (prev.get("config") or {}).get("name"),
+            "kept": kept, "attempts": prev.get("attempts") or [],
+            "items": fit.items_met(listed, kept, quality_default, quality_refs)
+            if listed and kept else []}
 
 
 def _requirements_out(store, req) -> dict | None:

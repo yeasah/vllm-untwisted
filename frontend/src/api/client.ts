@@ -56,6 +56,17 @@ export interface Fit {
   max_loras?: number | null;
   /** Each of the intent's priorities against what it kept (`fit.items_met`). */
   items?: ItemMet[];
+  /** The fit this one replaced, judged by the list as it is now; and what changed since. */
+  previous?: PreviousFit | null;
+  changes?: string[];
+}
+
+export interface PreviousFit {
+  fitted_at: string;
+  config: string | null;
+  kept: Record<string, unknown> | null;
+  attempts: Record<string, unknown>[];
+  items: ItemMet[];
 }
 
 /** A priority against what a fit kept: met, short, or nothing to meet (null) -- a best
