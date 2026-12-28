@@ -813,16 +813,6 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         attempt.backend_forced = attempt.backend_forced or (
             config.option("attention_backend") is not None and why is not None)
         cid = await start_trial(attempt, name, config, need)
-        if cid and attempt.outcome == HINDERED and attempt.detail.startswith(PROFILE_MOVED_SAID):
-            # Once more, the cards settled: LFM3-1.7B's first start on dual (2026-12-28).
-            await asyncio.sleep(OCCUPIED_POLL_S)
-            result.attempts.remove(attempt)
-            attempt.decode, attempt.memory, attempt.experts = None, None, None
-            cid = await start_trial(attempt, name, config, need)
-            if attempt.outcome == HINDERED and attempt.detail.startswith(PROFILE_MOVED_SAID):
-                hinder(PROFILE_MOVED_SAID)
-            else:
-                attempt.detail += " -- started again: the cards' free memory moved while vLLM profiled"
         if not isinstance(config.option("speculative_config"), dict):
             return cid
         dtype, said = attempt.kv_cache_dtype, []
@@ -1014,9 +1004,11 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
             why = await held_by_others()
             if why is None and failure is not None and failure.kind == FailureKind.OCCUPIED:
                 if PROFILING_MOVED in (failure.summary or ""):
-                    # Memory let go while vLLM profiled -- an engine just stopped: started
-                    # again by `trial`, once, before it is a hindrance.
+                    # Memory let go while vLLM profiled, twice: the manager starts it once
+                    # more before it says so (`Manager.launch`). Nothing of ours did it --
+                    # starts and stops take a card in turn -- so something else on the card.
                     why = PROFILE_MOVED_SAID
+                    hinder(why)
                 else:
                     why = "vLLM found too little of the cards free: something else held them"
                     hinder(why)     # and has let go since: the next start may get them
@@ -2006,7 +1998,8 @@ def scheduled_config(spec: dict, chosen: dict, drafted: int) -> dict:
 
 #: vLLM's profiling finding free memory moved under it, and how a fit says so.
 PROFILING_MOVED = "Error in memory profiling"
-PROFILE_MOVED_SAID = "the cards' free memory moved while vLLM profiled -- memory let go"
+PROFILE_MOVED_SAID = ("the cards' free memory moved while vLLM profiled, twice -- memory let "
+                      "go by something else on them")
 
 
 #: A model's own draft head, where knowledge is kept by drafter: it has no repo of its own.

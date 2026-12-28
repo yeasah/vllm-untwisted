@@ -35,7 +35,7 @@ from vllm_untwisted import adapters, efforts, ngram_share, pins, placement, prob
 from vllm_untwisted import fingerprint as fp
 from vllm_untwisted.engine import EngineConfig, EngineState, Supervisor, orphans
 from vllm_untwisted.engine.session import Recorded
-from vllm_untwisted.engine.state import EngineRecord
+from vllm_untwisted.engine.state import EngineRecord, FailureKind
 from vllm_untwisted.placement import Gpu
 from vllm_untwisted.store import ConfigEntry, Intent, Slot, Store
 from vllm_untwisted.store import ids
@@ -136,6 +136,10 @@ SETTLE_SECONDS = 10.0
 #: often it asks (`Manager._released`).
 RELEASE_WAIT_S = 30.0
 RELEASE_POLL_S = 0.25
+#: vLLM's profiling finding a card's free memory grew under it -- something let go -- and
+#: how long a start waits before it is tried once more.
+PROFILING_MOVED = "Error in memory profiling"
+PROFILE_RETRY_S = 2.0
 
 
 class NoRoom(Exception):
@@ -298,6 +302,11 @@ class Manager:
         #: engine stops, until its processes hold nothing there (`_released`). None where
         #: the driver cannot be asked, or does not list processes (WSL).
         self.processes_on: Callable[[], dict[str, dict[int, float]]] | None = None
+        #: One engine starting or stopping at a time on each card, by index, and which:
+        #: vLLM's profiling measures a card's free memory, and an engine of ours loading or
+        #: letting go beside it moves that (`_holding`).
+        self._card_locks: dict[int, asyncio.Lock] = {}
+        self._card_holder: dict[int, str] = {}
 
         self.engines: dict[str, Engine] = {}
         #: When an engine last left each card, by UUID: its memory is still being given
@@ -798,7 +807,17 @@ class Manager:
                 fingerprint = self.box | await fp.software(config.launcher)
             self.hard_budget = fingerprint.get("capability.hard_budget") == "yes"
             engine.launched = config
-            record = await engine.supervisor.start(config, engine_id=engine.id)
+            async with self._holding(engine):
+                record = await engine.supervisor.start(config, engine_id=engine.id)
+                if record.failure is not None and record.failure.kind is FailureKind.OCCUPIED \
+                        and PROFILING_MOVED in (record.failure.summary or ""):
+                    # Memory let go on its cards while it profiled -- by nothing of ours,
+                    # which waits its turn: once more, the cards settled (2026-12-28).
+                    log.info("%s: free memory moved while vLLM profiled; starting again",
+                             engine.id)
+                    await engine.supervisor.stop()
+                    await asyncio.sleep(PROFILE_RETRY_S)
+                    record = await engine.supervisor.start(config, engine_id=engine.id)
         except BaseException:
             # Cancelled mid-start -- someone stopped it, or the manager is going -- or the
             # spawn itself failed. Whatever was spawned is reaped before the engine is let
@@ -983,8 +1002,9 @@ class Manager:
         # Its processes, named before they go: what must hold nothing on its cards before
         # they are the next engine's (`_released`).
         pids = set(engine.session.survivors()) if engine.session is not None else set()
-        await engine.supervisor.stop(grace)
-        await self._released(engine, pids)
+        async with self._holding(engine):
+            await engine.supervisor.stop(grace)
+            await self._released(engine, pids)
         if state_before is EngineState.READY:
             self.store.close_run(engine.id, outcome=STOPPED)
         elif state_before is EngineState.FAILED and failure is not None and served:
@@ -994,6 +1014,27 @@ class Manager:
                                  failure_summary=failure.summary)
         self.engines.pop(engine.id, None)
         self._forget(engine)
+
+    @contextlib.asynccontextmanager
+    async def _holding(self, engine: Engine):
+        """Its cards, while it starts -- until ready or failed -- or stops, until its
+        processes hold nothing there: one engine at a time a card. Not while it serves: a
+        running engine's memory is torch's to cache, and moves no free memory a profile
+        would see (the user, 2026-12-28). Cards it holds itself are not waited on: stopping
+        an engine part way through starting is how its start is cut short."""
+        cards = sorted({i for i in engine.slot.gpus if self._card_holder.get(i) != engine.id})
+        taken = []
+        try:
+            for i in cards:        # in order, as every engine takes them: no two wait on each other
+                lock = self._card_locks.setdefault(i, asyncio.Lock())
+                await lock.acquire()
+                taken.append(i)
+                self._card_holder[i] = engine.id
+            yield
+        finally:
+            for i in reversed(taken):
+                self._card_holder.pop(i, None)
+                self._card_locks[i].release()
 
     async def _released(self, engine: Engine, pids: set[int]) -> None:
         """Until the stopped engine's processes hold nothing on its cards, `RELEASE_WAIT_S`

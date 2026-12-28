@@ -134,3 +134,43 @@ async def test_a_stop_waits_until_its_processes_hold_nothing_on_its_cards(manage
     # Nothing to ask after, or no way to ask: at once.
     manager.processes_on = None
     await manager._released(engine, {101})
+
+
+async def test_a_start_whose_profiling_found_memory_let_go_is_tried_once_more(manager, tmp_path, monkeypatch):
+    """Something on the card let go while vLLM profiled: a moment's state of the card, not
+    the configuration's -- started again once, and recorded as the one start it is."""
+    from vllm_untwisted import manager as M
+    monkeypatch.setattr(M, "PROFILE_RETRY_S", 0.01)
+    cid = manager.store.add(cfg("c", "--profiling-moved-once", str(tmp_path / "moved")))
+    started = await manager.start(cid)
+    assert started.ok and (tmp_path / "moved").exists()
+    assert len(manager.store.runs(cid)) == 1
+    await manager.stop()
+
+
+async def test_engines_sharing_a_card_start_and_stop_in_turn(manager):
+    """vLLM's profiling measures a card's free memory: another engine of ours loading or
+    letting go on it meanwhile moves that. One at a time a card -- not across cards, and
+    never a stop waiting on its own engine's start, which it is there to cut short."""
+    import asyncio
+    from types import SimpleNamespace
+    a = SimpleNamespace(id="a", slot=SimpleNamespace(gpus=[0]))
+    b = SimpleNamespace(id="b", slot=SimpleNamespace(gpus=[0, 1]))
+    c = SimpleNamespace(id="c", slot=SimpleNamespace(gpus=[2]))
+    order = []
+
+    async def hold(engine, steps):
+        async with manager._holding(engine):
+            order.append(f"{engine.id}+")
+            await asyncio.sleep(steps)
+            order.append(f"{engine.id}-")
+    async with manager._holding(a):
+        waiting = asyncio.create_task(hold(b, 0.01))
+        apart = asyncio.create_task(hold(c, 0.01))
+        await asyncio.sleep(0.05)
+        assert order == ["c+", "c-"]                 # its own card: not waited on
+        async with manager._holding(a):              # a's stop, inside a's start
+            order.append("a stops")
+    await waiting
+    await apart
+    assert order == ["c+", "c-", "a stops", "b+", "b-"]

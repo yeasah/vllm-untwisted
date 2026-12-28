@@ -818,19 +818,26 @@ probe and trim included. What remains: pinning the base by digest, once one is p
 ## `profiling-shared-cards` -- vLLM's memory profiling assumes a card of its own
 
 vLLM profiles an engine's memory by the card's free memory before and after a dummy pass,
-assuming nothing else on the card changes meanwhile (`gpu_worker.py`, "other processes
-using the same GPU did not change their memory usage"). On a shared card -- partial-card
-slots, a desktop -- that cannot be arranged: a running engine's transients never stop
-(the user, 2026-12-28). Memory let go mid-profile fails the start ("Error in memory
-profiling"; retried once by a fit, 2026-12-28); memory taken mid-profile passes silently,
-counted as the engine's own overhead, its KV the smaller -- and a fit measuring then
-records the smaller. A stopped engine's own memory is waited out before the next starts
-(`Manager._released`). What would remove the dependence, agreed (the user, 2026-12-28):
-fits profile, serialized; served starts of a kept configuration pin `kv_cache_memory_bytes`
-to its fit's final KV (`Attempt.kv_gib`, rounded up) and turn the extensible cache off --
-which otherwise grows after warmup from the card's free memory then, a second measure a
-neighbour moves. Not for the expert cache until the plugin takes it: its
-`determine_available_memory` wrapper carves its slots from what profiling reports, and
-would carve them from the pinned KV. vLLM's own `VLLM_ENABLE_STARTUP_PLAN` does not suit:
-it saves the low "requested" suggestion, and applies only where the card is as free as
-when it was recorded -- not so on a shared card with its neighbour running.
+asserting nothing else let go meanwhile (`gpu_worker.py`). What moves a card's free memory
+is starts and stops, not serving: a running engine's transients stay in torch's caching
+allocator, and the expert cache places everything by the end of startup (the user,
+2026-12-28). So the manager takes a card for one start or stop at a time -- a start until
+ready or failed, a stop until its processes hold nothing there (`Manager._holding`,
+`_released`) -- and a start whose profiling found memory let go anyway, by something else on
+the card, is tried once more (`Manager.launch`). The extensible cache sizes itself after
+warmup within the budget, a hard cap below the card: something else holding more then
+shrinks its KV, never past its bounds.
+
+Considered and set aside: pinning `kv_cache_memory_bytes` for served starts. It turns the
+extensible cache off and ignores `gpu_memory_utilization`, and the expert cache carves its
+slots from what profiling reports. vLLM's `VLLM_ENABLE_STARTUP_PLAN` saves the low
+"requested" suggestion, and applies only where a card is as free as when recorded. Back to it
+only if starts beside something busy outside untwisted fail past a retry.
+
+Parked, in the plugin (the user, 2026-12-28): at the end of startup, one allocation up to
+torch's cap, freed at once, so the caching allocator holds all it ever may and no later
+torch peak is seen outside. Not worth it while such peaks are rare -- and they exhaust
+themselves, the reservation keeping what it grew to. It would not take post-startup JIT,
+whose kernels the driver loads outside torch, and would leave every non-torch allocation
+outside the cap's margin; one segment of the whole remainder is also the shape the split
+limit around profiling exists to avoid.

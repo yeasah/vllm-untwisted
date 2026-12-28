@@ -336,6 +336,9 @@ def main() -> int:
                     default=float(os.environ.get("FAKE_READY_DELAY", 0.0)))
     ap.add_argument("--exit-before-ready", type=int, default=None)
     ap.add_argument("--emit-oom", action="store_true")
+    # A start whose profiling finds free memory moved under it, the first time only: the
+    # file says it has been.
+    ap.add_argument("--profiling-moved-once")
     ap.add_argument("--hang", action="store_true", help="never serve health")
     ap.add_argument("--die-after-ready", type=float, default=None)
     ap.add_argument("--spawn-child", action="store_true",
@@ -500,6 +503,11 @@ def main() -> int:
                                   "import os, time; os.setpgrp(); time.sleep(300)"])
         print(f"INFO spawned own-group child pid {child.pid}", flush=True)
 
+    if args.profiling_moved_once and not os.path.exists(args.profiling_moved_once):
+        open(args.profiling_moved_once, "w").close()
+        print("RuntimeError: Worker failed with error 'Error in memory profiling. Initial free "
+              "memory 13.95 GiB, current free memory 14.3 GiB.'", flush=True)
+        return 1
     if args.emit_oom:
         print("ERROR torch.cuda.OutOfMemoryError: CUDA out of memory. Tried to "
               "allocate 2.00 GiB", flush=True)
