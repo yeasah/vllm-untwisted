@@ -1,0 +1,56 @@
+{
+ "schema": 1,
+ "request": {
+  "model": "Qwen/Qwen3-4B",
+  "revision": "main",
+  "kv": "nvfp4",
+  "instrument": "capacity",
+  "eager": false,
+  "util": 0.95,
+  "max_model_len": 16384,
+  "engine": {
+   "max_num_seqs": 8
+  }
+ },
+ "identity": {
+  "python": "3.12.16",
+  "pkg.vllm": "0.35.1.dev26+g05344f95f.precompiled",
+  "pkg.vllm.commit": "71cfb93dadbb87582fa1d6d0ea176754954c4aee",
+  "pkg.vllm-exl3-plugin": "0.0.1",
+  "pkg.vllm-exl3-plugin.commit": "7b79c822b6bc81eb69ebcd4c2a7576e8529ee95a",
+  "pkg.vllm-exl3-plugin.dirty": "0096ae8ac9fc",
+  "pkg.torch": "2.14.0",
+  "pkg.flashinfer-python": "0.7.6.post1",
+  "gpu": "NVIDIA GeForce RTX 5060 Ti",
+  "gpu.capability": "12.0",
+  "gpu.total_gib": 15.537
+ },
+ "resolved": {
+  "kv_cache_dtype": "nvfp4",
+  "native_layers": [],
+  "block_size": 64,
+  "num_gpu_blocks": 1991,
+  "max_model_len": 16384,
+  "max_num_batched_tokens": 8192,
+  "max_num_seqs": 8,
+  "eager": false,
+  "weights_gib": 7.5,
+  "kv_gib_estimate": 6.58,
+  "consumed_gib": 7.59,
+  "activation_gib": 0.58,
+  "cudagraph_gib": 0.07,
+  "kv_tokens": 127424,
+  "kv_gib": 4.92,
+  "backend": "FLASHINFER",
+  "backend_layers": {
+   "FLASHINFER": 36
+  }
+ },
+ "result": {
+  "prefill_tokens": 16320,
+  "seconds": 5.082798696006648,
+  "device_used_gib": 14.52642822265625,
+  "torch_peak_reserved_gib": 9.306640625
+ },
+ "seconds": 46.26568293571472
+}

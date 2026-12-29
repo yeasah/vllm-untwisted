@@ -863,3 +863,19 @@ with its MTP head (an expert cache: how its misses show in a cost model profiled
 captured graphs is the question), Gemma's MoE with its assistant drafter -- at 1 to 8
 streams and at depth. Its cost profile reads an 8K synthetic context unless
 `VLLM_ADAPTIVE_VERIFICATION_PROFILE_CONTEXT_LEN` says; a fit would set it to the context kept.
+
+## `kv-bench` -- The KV ladder measured here, and checked on every bump
+
+Every KV format's quality, capacity and speed measured by this appliance's instruments
+(`vllm_untwisted.kvbench`), so the ladder (`requirements.KV_DTYPES`, `PRECISION`) and its
+prices (`facts.KV_DTYPE_BYTES`, `facts.kv_decode_time`) are measurements rather than the
+plugin's older quality-only grid, and a bump that breaks one says which.
+
+It unblocks the ladder's next rungs: int8 (the only quantized cache found to run on sm_75
+besides ManifoldKV) and ManifoldKV's 4b4b once the fork carries it -- every format kept that
+is not worse on every axis, since what a card or a model refuses is learned per format.
+
+Approach: `gate` as the bump check, asserting each rung's measured ratios against the
+constants within a tolerance -- the candidate because the constants are what the ladder
+actually assumes; a `turing` plan for sm_75, whose kernels differ from those measured; then
+int8 and 4b4b into `KV_DTYPES`, `PRECISION` and the facts. Evidence: [docs/kv-formats.md](docs/kv-formats.md).

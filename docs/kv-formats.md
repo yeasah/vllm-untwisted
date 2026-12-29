@@ -1,0 +1,312 @@
+# KV cache formats: quality, capacity and speed, measured here
+
+*What each KV format costs, so the ladder a fit climbs (`requirements.KV_DTYPES`) and the
+constants it is priced by (`facts.KV_DTYPE_BYTES`, `facts.kv_decode_time`) rest on
+measurements of this appliance's questions. The instruments are `vllm_untwisted.kvbench`;
+the history before them -- quality only, Qwen3-4B, 2026-12-16/17 -- is the plugin's
+docs/kv-formats.md, and its conclusions stand unless something here says otherwise. Open
+work: `kv-bench` in [TODO.md](../TODO.md).*
+
+## Instruments
+
+One cell is one engine start under the interpreter of the stack being measured
+(`kvbench/runner.py`), so a release, the fork and a PR's branch are measured the same way.
+
+- **Quality**: many-shot GSM8K (5/42/175 shots, ~0.7K/8K/33K) and 16 same-key needles at 8K
+  and 32K, the plugin's two instruments, item for item. Greedy and eager, paired by exact
+  McNemar against `auto` on the same stack. **The schedule is pinned**: `max_num_seqs` per
+  instrument is what a 16-bit cache holds, so every format runs the same batches. Left to the
+  scheduler, a format of a different size runs different batches, and batch shape alone flips
+  greedy outputs -- a confound in every cell of the plugin's grid.
+- **Capacity**: KV tokens at a fixed budget, split into tokens per GiB of cache (the format's
+  bytes) and GiB of cache (what the backend leaves it), with 8 sequences configured, as the
+  appliance configures; then one sequence prefilled to the context limit, and what the device
+  held against the budget.
+- **Speed**: prefill throughput and decode time a step at depth, one sequence and four, CUDA
+  graphs on.
+
+**vLLM's own formats are measured on 0.35 (the fork) as well as on the manifold branch's
+0.30** (the `reference` plan). Capacity, speed and quality agree between the two for every one
+of them but turboquant, which the fork changed (its slabbed prefill, the grouped decode
+kernel): read tq4 from 0.35, and everything else from either.
+
+**Stacks pair with themselves only.** `auto` on the manifold branch (0.30) against `auto` on
+0.35 disagrees on 3, 0 and 13 of 500 GSM8K items at the three contexts.
+
+## Capacity
+
+Qwen3-4B bf16, one RTX 5060 Ti (16 GiB), vLLM 0.30 (vllm#72859's branch), budget 0.95,
+context 16K, 8 sequences:
+
+| | backend | tokens, x auto | per GiB of cache | cache GiB | `facts` assumes |
+|---|---|---|---|---|---|
+| fp8 | FlashInfer | 1.69 | 2.00 | 4.64 | 2.00 |
+| int8 per token-head | Triton | 1.94 | 1.94 | 5.48 | -- |
+| turboquant_4bit_nc | TurboQuant (+FA on 4 layers) | 2.89 | 2.91 | 5.45 | 3.33 |
+| nvfp4 | FlashInfer | 3.01 | 3.55 | 4.64 | 2.50 |
+| manifold_4b4b | ManifoldKV | 3.61 | 3.66 | 5.41 | -- |
+| manifold_s4d_2b2b | ManifoldKV | 6.65 | 6.74 | 5.41 | -- |
+
+(`auto`: 39,936 tokens in 5.48 GiB.)
+
+- **FlashInfer keeps 0.84 GiB out of the cache** on this card, for fp8 and nvfp4 alike, so at
+  this budget fp8 holds 1.69x where its bytes say 2.00 -- and int8, on Triton, holds 15% more
+  than fp8 in the same bytes a token. The fit prices FlashInfer's workspaces apart
+  (`fit.backend_costs`), so `facts` carries the per-token figures only (2026-12-29).
+- **turboquant's boundary layers are a fixed cost per model, not a ratio.** Four of Qwen3-4B's
+  36 layers native make 2.91x of a nominal 3.82x; on Ornith-1.5-9B, a hybrid, the fork keeps
+  none native and it holds 3.34x. `facts` now prices the layers apart (`protected_layers`),
+  and with Q/K rebalancing there are none ("Boundary layers").
+- **nvfp4 is its nominal size** (3.55x a GiB, 0.5625 bytes an element), where `facts` had 0.8
+  -- from tokens at a budget, FlashInfer's workspace in it. It carries 0.5625 now. The start
+  that held less than fp8 (`system-knowledge` in TODO) is not explained by this: on these two
+  models it holds more.
+- **ManifoldKV costs little outside its blocks here**: its cache gets 0.07 GiB less than
+  `auto`'s at 8 sequences, 0.14 at 256 (its per-sequence sinks and tails). Its bf16 dequantization scratch is sized to the
+  context (`_get_scratch_kv`), which a full-length prefill did not push past the budget at 16K.
+
+**On 0.35 (the fork)** the same budget gives `auto` more room (5.84 GiB, 42,496 tokens), and
+tq4 holds **2.72x** `auto`'s -- its cache 0.39 GiB smaller than `auto`'s, presumably its slabbed
+prefill's workspace. Every other ratio is 0.30's within 0.01. On Ornith-1.5-9B tq4 holds 3.41x.
+
+**nvfp4 overran its budget on Ornith-1.5-9B at 128K on 0.30**: 15.00 GiB held after a
+full-length prefill against 13.98 allowed, where every other format stayed 0.2-0.4 under. **Not
+on 0.35** (13.20 held, 0.78 under), whose budget is a hard cap on the process (the fork's
+`capability.hard_budget`).
+
+## Speed
+
+Qwen3-4B bf16, vLLM 0.30, one RTX 5060 Ti, CUDA graphs on; decode time a step against fp8's,
+one sequence after a cached prefix, and prefill against `auto`'s:
+
+| | decode 4K | 16K | 32K | prefill 32K |
+|---|---|---|---|---|
+| auto | 1.05 | 1.13 | 1.23 | 1.00 |
+| fp8 | 21.2 ms | 23.5 ms | 26.4 ms | 1.05 |
+| nvfp4 | 1.00 | 0.97 | 0.94 | 1.02 |
+| int8 per token-head | 1.01 | 1.03 | 1.05 | **0.58** |
+| manifold_4b4b | 1.04 | 1.06 | 1.09 | 1.03 |
+| manifold_s4d_2b2b | 1.05 | 1.07 | 1.10 | 1.02 |
+| turboquant_4bit_nc | 1.21 | 1.67 | **2.17** | 1.02 |
+
+- **ManifoldKV decodes within 10% of fp8 to 32K**, at 4 bits and 2 alike, where tq4 on 0.30
+  is twice fp8's time. **On 0.35 tq4 is 1.06 / 1.11 / 1.17** (the fork's grouped decode kernel,
+  vllm#68834), and 0.95x `auto` with 4 sequences at 4K against 0.30's 0.73: about the 1.25
+  `facts.kv_decode_time` assumes. Every other format's 0.35 figures are its 0.30 ones within
+  noise.
+- **int8's cost is prefill**: Triton prefills at 0.58x `auto` at 32K (0.84x at 4K), where every
+  other format is within 5%. Decode is fp8's.
+- nvfp4 is the fastest at depth, as before.
+
+Ornith-1.5-9B 4.00bpw (8 of 32 layers attention, head_dim 256), same card and stack, decode
+against fp8 at 4K / 32K / 128K: manifold_4b4b 0.96 / 1.17 / 1.07, **manifold_s4d_2b2b 0.99 /
+1.48 / 1.55**, tq4 1.17 / 1.51 / 2.02, nvfp4 0.94 / 0.97 / 0.91, int8 1.00 / 1.01 / 1.06.
+Prefill is within 1% of `auto` for every format but int8 (0.76 at 128K) and the FlashInfer pair
+(0.91-0.93).
+
+- **tq4 on 0.35: 1.14 / 1.28 / 1.32**, against 0.30's 2.02 at 128K, and 0.77x `auto` with 4
+  sequences at 32K. manifold_4b4b (0.30) is still quicker at depth, 1.07 at 128K.
+- **At head_dim 256 the 2-bit kernel is the slower one**: 4b4b holds fp8's pace to 128K,
+  s4d_2b2b does not, and with 4 sequences it falls to tq4's rate (0.58x `auto` at 32K). Its
+  capacity is bought with decode here, which it was not on Qwen3-4B.
+- **Not the S4D codebook: 2-bit itself.** Plain `manifold_2b2b` (scalar Lloyd-Max codes, same
+  2.00 bits, same capacity) is 0.98 / 1.45 / 1.45 on Ornith and 0.61x `auto` with 4 sequences
+  at 32K, against s4d's 1.55 and 0.58 -- within noise of it. On Qwen3-4B it is fp8's pace
+  (1.01 at 32K, s4d 1.10). Its GSM8K cost at 0.7K is s4d's (-6.6 against -6.2).
+- **Single cells are noisy by about a millisecond a step** (fp8 15.2 ms at 4K, 14.5 at 16K;
+  `auto` faster than fp8 with 4 sequences at 4K): read differences under ~10% as unresolved.
+
+## Quality
+
+Qwen3-4B bf16, change against `auto` on the same stack (lost/gained), pinned schedule, eager
+unless marked. GSM8K is 500 items, needles 1600 paired outcomes. vLLM's formats on 0.30
+(the manifold branch) and on 0.35 (the fork) agree **item for item** for `auto`, fp8 and
+nvfp4 on every instrument both ran -- a pinned schedule makes a stack's unchanged kernels
+reproduce exactly -- so their 0.30 quality figures stand; turboquant's differ (the fork
+changed it), and its 0.35 figures are the ones to read.
+
+| | GSM8K 0.7K | 8K | 33K | needles 8K | needles 32K | 32K, CUDA graphs |
+|---|---|---|---|---|---|---|
+| `auto` | 88.2% | 90.4% | 87.6% | 97.5% | 87.4% | 87.5% |
+| fp8 | +0.2 | **-3.4** | -0.6 | -0.3 | **+2.2** | |
+| int8 per token-head | -1.2 | -0.6 | +1.0 | +0.1 | +0.2 | |
+| tq4 (0.35) | **-3.0** | | | | +0.1 | |
+| nvfp4 | **-3.6** | **-4.4** | **-4.2** | **-2.6** | **-6.9** (205/95) | |
+| manifold_4b4b | 0.0 | -0.4 | -0.2 | +0.3 | +0.7 | **+1.5** (42/66) |
+| manifold_s4d_2b2b | **-6.2** | **-5.0** | **-4.4** | -0.3 | -1.4 | **-4.1** (167/101) |
+| manifold_2b2b | **-6.6** | | | **-2.3** | **-2.2** | **-5.7** (193/102) |
+
+- **manifold_4b4b is bf16's equal everywhere**, eager and served, at 3.6x the tokens.
+- **2-bit as served loses retrieval.** Eager, s4d_2b2b held 32K needles within 1.4; with CUDA
+  graphs, how it would serve, it loses 4.1 -- graphs against eager on the same items: s4d
+  -2.6 (125/84, p=0.006), plain 2b2b -3.4 (p=3e-4), `auto` +0.1 (20/22), 4b4b +0.9. Its graph
+  path is less exact than its eager one, and only at 2 bits. At 6.65x the tokens it is
+  nvfp4's retrieval cost at twice nvfp4's capacity, with -4 to -6 on GSM8K at every context.
+- **nvfp4 is the format that loses retrieval**, more with depth, as in the plugin's grid.
+- **int8 is never distinguishable from `auto`**; fp8 once is (GSM8K 8K, -3.4).
+- **Ornith-1.5-9B (4.00bpw, 8 of 32 layers attention) does not separate at 32K**: `auto`
+  97.3%, every format within 1 point of it (nvfp4 -0.3, s4d_2b2b -0.9, 4b4b +0.3; none
+  distinguishable). Asked through its chat template with thinking off -- completing "Answer:"
+  it opened a think block the completion form's stop ended at once, scoring 0 in every format.
+  Either a hybrid's few attention layers make it robust to KV quantization or the instrument
+  saturates on it; 128K, or more needles, would tell.
+- Plain 2b2b is s4d's quality or a little worse; its only gain is a few percent of decode at
+  head_dim 256 (Speed).
+
+## Boundary layers: one layer's K channel, visible in the weights
+
+The plugin found that turboquant's boundary protection is layer 0 or nothing on Qwen3-4B
+({0} recovers 79% of the effect at 4 bits, 96% at k3v4; the last two layers buy nothing; its
+docs/turboquant-kv.md). Why layer 0, measured here on CPU (`k_norm` outputs, two prompts):
+
+- **Not the sink tokens.** Layer 0's largest |K| is 258-284 at an ordinary position, and the
+  median token's largest is ~200-234: every token carries it. Token 0 is each layer's largest
+  in some middle layers (7, 9, 13, 16), but only 1.5-2.5x above the rest.
+- **A channel, set by the weights.** Layer 0's `k_norm` gain peaks at 44 on channel 51 against
+  a median of 1.95 -- max/median 22.6, where no other layer exceeds 7.5. RMS-normalized K times
+  that gain is the ~200 on every token.
+
+So for a QK-norm model the sensitive layer can be read from the checkpoint. Models without
+QK-norm would need the channel found from activations (one calibration pass).
+
+**And it can be removed there.** ManifoldKV needs no boundary layers because it rebalances each
+RoPE pair between Q and K by `sqrt(k_gain / q_gain)`, clamped to [0.25, 4]
+(`compute_postrope_cs_precond`): q.k unchanged, K's channels flattened before they are
+quantized. Scaling a pair uniformly commutes with RoPE, so the same rebalancing folds into the
+`q_norm`/`k_norm` weights at load, for any KV format, at no runtime cost (`runner.qk_balance`,
+a cell's `qk_balance`). In fp32 transformers it leaves Qwen3-4B's logits as they were (largest
+difference 0.00076 of 42.5, every argmax the same) and takes layer 0's largest K from 283 to
+71; in vLLM, `auto` with it moves 13 GSM8K items and 27 needle outcomes, as little as eager
+against graphs.
+
+Qwen3-4B bf16, vLLM 0.35, change against `auto`. First draw: GSM8K 500 items and 32K needles
+eager; replicate: GSM8K's whole test set (1319) and 32K needles on a fresh trial draw with CUDA
+graphs on, as served:
+
+| | GSM8K 500 | | GSM8K 1319 | | needles | | needles, replicate | |
+|---|---|---|---|---|---|---|---|---|
+| | served | rebal. | served | rebal. | served | rebal. | served | rebal. |
+| fp8 | +0.2 | **-4.8** | +0.1 | **-2.7** | **+2.2** | **+1.8** | -0.4 | +1.0 |
+| tq4, stock (0,1,34,35 native) | **-3.0** | **-5.0** | **-2.1** | | +0.1 | +1.5 | **-1.9** | |
+| tq4, nothing native | **-10.4** | -2.2 | **-9.0** | **-1.0** | -0.3 | +1.2 | **-2.6** | **+0.4** |
+| nvfp4 | **-3.6** | **-7.4** | **-2.4** | **-5.8** | **-6.9** | **-2.4** | **-5.2** | **-3.9** |
+
+(`auto` rebalanced: 0.0 and +0.3, 40 and 41 outcomes moved -- the weights reach the engine
+intact, eager and under graphs. Clamp 16 instead of 4 is no better anywhere.)
+
+- **For turboquant it replaces the boundary layers, on every instrument.** Unprotected and
+  rebalanced, tq4 beats stock protection: GSM8K 1319 -1.0 against -2.1, replicate needles +0.4
+  against -1.9 (+2.3 paired, p=0.008), and **3.59x a 16-bit cache's tokens against 2.72x** at
+  the same budget on 0.35 -- 32% more. Without the rebalancing, giving up protection costs 9
+  points on GSM8K.
+- **Not for nvfp4.** The first needle draw's +4.4 shrank to +1.3 (p=0.24) on a fresh draw with
+  graphs on, and the whole GSM8K set has it cost 3.3 (p~1e-8). **Nor fp8**: -2.8 on GSM8K, needles
+  unmoved. Both are FlashInfer's; what it does with rewritten weights is open ("Open questions").
+
+**Adopted for turboquant** (2026-12-29): the fork rebalances at load when protection is given
+up -- `--kv-cache-dtype-skip-layers boundary:0` with no layer index listed
+(`turboquant/qk_balance.py`, `CacheConfig.kv_qk_balance`) -- and the appliance renders exactly
+that for a model with QK-norm on a stack that has it (`probe.QK_BALANCE`,
+`facts.qk_balanceable`, `render.UNPROTECTED`). A model with sliding layers has them listed
+native besides (`sliding_window`, `render.NATIVE_SLIDING`), which turboquant needs whether or
+not it rebalances -- it cannot serve a sliding window; verified on Laguna and Muse-Glimmer --
+and which render had never asked for, so turboquant had no working start on either. With it,
+Laguna (QK-norm) gets `sliding_window boundary:0`, Muse-Glimmer (none) `sliding_window` and
+its stock protection.
+
+**On a sliding-window model: neutral in quality, and the difference between losing capacity
+and gaining it.** Laguna-XS-2.1 3.00bpw (40 layers, three sliding to a full one, window 512;
+QK-norm), split across both cards, vLLM 0.35 with the fork's rebalancing at load, change
+against `auto` (lost/gained):
+
+| | GSM8K 1319 (auto 91.6%) | needles 32K (auto 90.4%) | tokens at 0.95, 32K |
+|---|---|---|---|
+| tq4, sliding native, stock protection | +1.2 | +0.9 | **0.94x** |
+| tq4, sliding native, `boundary:0` (rebalanced) | +0.8 | +1.0 | **1.28x** |
+| rebalanced against stock, paired | -0.4 (26/21, p=0.56) | +0.1 (53/54) | |
+
+- **turboquant costs Laguna nothing in quality either way, and the rebalancing changes nothing
+  there.** Its widest `k_norm` gain spread is 2.8 (layer 0), against Qwen3-4B's 22.6: no
+  outlier channel, so protection had nothing to buy and the rebalancing little to move (2.8 to
+  2.4). Across the two models **the gain spread says whether protection matters**: large, the
+  rebalancing replaces it; small, it is harmless and the boundary layers' bytes come free.
+- **Stock turboquant holds fewer tokens than 16-bit here, rebalanced 28% more**, where the
+  facts predict 1.86x and 2.06x: one 16-bit full layer of ten does not account for a third of
+  the capacity, nor the sliding layers at 16-bit for the rest. Page geometry, likely: vLLM
+  unifies page sizes across a model's layer groups, and 16-bit sliding layers, a 16-bit full
+  layer and turboquant layers together pad (the plugin's turboquant-kv.md, part 1). For the
+  fork to explain. Until then a fit's first prediction of turboquant on a sliding model is
+  about twice what it holds -- one start corrects it (`choose.recalibrated`); `practical` is
+  not corrected.
+
+**Sliding layers native or quantized, with fp8.** vLLM's advice is to keep a hybrid's sliding
+layers native even with fp8 (`--kv-cache-dtype-skip-layers sliding_window`): fp8's per-layer
+overhead "may not amortize" over a small window. On Laguna-XS, same card pair and stack:
+
+| | tokens at 0.95, 32K | decode 4K / 16K / 32K, against fp8 | 4 sequences at 16K |
+|---|---|---|---|
+| `auto` | 1.00x | 1.08 / 1.11 / 1.15 | 1.00x |
+| fp8, sliding quantized | **1.74x** | 8.1 / 8.4 / 8.9 ms | **1.24x** |
+| fp8, sliding native | 1.08x | 1.05 / 1.05 / 1.05 | 1.09x |
+| tq4, sliding native, rebalanced | 1.28x | 1.09 / 1.12 / 1.14 | 1.00x |
+
+- **Not here: quantizing the sliding layers wins on both axes** -- 61% more tokens, and decode a
+  step 5% faster at every depth (14% with four sequences), where the overhead was to cost
+  speed. The native group's pages pad the quantized ones' (above): the counterweight to the
+  advice is larger than what it saves.
+- render keeps sliding layers native only for turboquant, which cannot serve them -- never for
+  fp8 -- and the measurements agree.
+- **On Laguna fp8 holds more than turboquant and decodes faster**: turboquant is dominated on
+  capacity and speed while it must keep the sliding layers 16-bit. fp8's quality on Laguna is
+  unmeasured; the fit, measuring, chooses among them. Checked end to end: the
+fork's rebalancing at load and the runner's after it give the same 1319 GSM8K items, every
+one. The facts price it: turboquant 0.525 bytes an element with no layer native, its four
+16-bit layers counted where they stay (`facts.protected_layers`); nvfp4 0.5625, its real
+size, FlashInfer's workspace priced apart as it already was.
+
+**ManifoldKV's own rebalancing is off target on Qwen3.5-family models.** Their QK norms are
+Gemma-style, the gain held as `1 + weight`, and `attach_manifold_qk_norm_weights` reads
+`weight` as the gain: on Ornith-1.5-9B it attaches to all 8 attention layers with factors from
+zero-centred values. Still exact (Q and K take reciprocal factors), but not the flattening it
+means; Ornith's ManifoldKV figures carry it, and the PR's author should hear of it.
+
+## Open questions
+
+- **Why 2-bit ManifoldKV loses 2.6-3.4 more on 32K needles under CUDA graphs**, when `auto`
+  and 4b4b lose nothing. A lead, not a finding: its store path branches on graph capture --
+  eager it may store whole contiguous sub-blocks together (`find_contiguous_full_subblocks`),
+  captured it always takes the per-token fallback -- and its recent-token tail table is
+  zeroed at capture and filled at replay. If generated tokens are quantized differently under
+  graphs, it would show most at the fewest bits, and on tasks that attend to their own recent
+  output, as listing sixteen values does. For the PR's author, with the eager-against-graphs
+  pairs here.
+- **Why the rebalancing costs FlashInfer's formats GSM8K** -- fp8 -2.8 and nvfp4 -3.3 against
+  each as served (1319 items, p~1e-3 and 1e-8) -- when it helps turboquant and leaves `auto`
+  exactly where it was. fp8 is a float format, whose relative error does not depend on scale,
+  and emulated on real K (e4m3, scale 1.0) the rebalancing leaves fp8's error in q.k where it
+  was (0.028 of the scores' spread before and after) and K's subnormal share unchanged. The
+  two have FlashInfer in common, not a format: something in its path takes Q or K other than
+  as the cache holds them. Avoided -- the fork rebalances for packed caches only -- so a
+  curiosity, but one that may say what FlashInfer does to them as served.
+
+## Data and reproducing
+
+Every cell is in [data/kv-formats/](data/kv-formats/), one JSON a cell, named as its plan names
+it -- `<stack>__<model>__<kv>__<instrument>[+variant]` -- with the request, the stack's
+identity, what the engine resolved, the per-item results and a few sample outputs. `m030` is
+vllm#72859's branch (0.30), `v035` the fork. `plugin-tool/` holds the three `auto` GSM8K runs on
+0.30 made with the plugin's `gsm8k_kv.py`, which pair with the user's archive of that tool's runs
+(the plugin's `tools/results/`) for the cross-stack drift figures.
+
+    python -m vllm_untwisted.kvbench report docs/data/kv-formats \
+        --ignore pkg.vllm-exl3-plugin --ignore pkg.vllm.dirty --ignore pkg.vllm.commit
+
+The report pairs only cells of one stack identity; these runs span the plugin's working tree
+changing under them, and the fork's Q/K rebalancing landing (it changes nothing but
+turboquant with `boundary:0`), hence the `--ignore`s -- without them the same cells report
+in separate groups. To run more:
+
+    python -m vllm_untwisted.kvbench run manifold --stack m030=~/git/vllm-manifold-kv/.venv/bin/python \
+        --out DIR --gpus 0,1
+    python -m vllm_untwisted.kvbench run qkrep --stack v035=~/.venv/bin/python --out DIR --gpus 0,1
+    python -m vllm_untwisted.kvbench run laguna --stack v035=~/.venv/bin/python --out DIR --gpus 0+1
