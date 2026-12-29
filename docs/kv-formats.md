@@ -231,13 +231,18 @@ against `auto` (lost/gained):
   2.4). Across the two models **the gain spread says whether protection matters**: large, the
   rebalancing replaces it; small, it is harmless and the boundary layers' bytes come free.
 - **Stock turboquant holds fewer tokens than 16-bit here, rebalanced 28% more**, where the
-  facts predict 1.86x and 2.06x: one 16-bit full layer of ten does not account for a third of
-  the capacity, nor the sliding layers at 16-bit for the rest. Page geometry, likely: vLLM
-  unifies page sizes across a model's layer groups, and 16-bit sliding layers, a 16-bit full
-  layer and turboquant layers together pad (the plugin's turboquant-kv.md, part 1). For the
-  fork to explain. Until then a fit's first prediction of turboquant on a sliding model is
-  about twice what it holds -- one start corrects it (`choose.recalibrated`); `practical` is
-  not corrected.
+  facts predict 1.86x and 2.06x. Not wasted bytes: vLLM keeps one page size for every layer
+  group, and the logs show it met by block size -- 16-bit sliding groups get 32-token blocks
+  where the quantized ones keep 64 (`kv cache group sizes (64, 32, 32, 32)`), the same bytes a
+  page. The cost is that 16-bit sliding layers take twice the blocks for what they hold, and
+  they hold far more than their 512-token window: the window and the tokens in flight, ~4.7K
+  a layer here, thirty layers of it. The facts price sliding layers at 16-bit under turboquant
+  and still say twice what is measured, so the accounting is open -- for the fork to explain.
+  Unchanged between 0.30 and 0.35 (fp8 with sliding native, Laguna-XS: 0.63x and 0.62x of fp8
+  without, block sizes the same); the plugin's sliding-window turboquant work was on 0.28,
+  whose page reconciliation raised block sizes instead (its turboquant-kv.md, part 1). Until
+  then a fit's first prediction of turboquant on a sliding model is about twice what it holds
+  -- one start corrects it (`choose.recalibrated`); `practical` is not corrected.
 
 **Sliding layers native or quantized, with fp8.** vLLM's advice is to keep a hybrid's sliding
 layers native even with fp8 (`--kv-cache-dtype-skip-layers sliding_window`): fp8's per-layer
@@ -252,8 +257,8 @@ overhead "may not amortize" over a small window. On Laguna-XS, same card pair an
 
 - **Not here: quantizing the sliding layers wins on both axes** -- 61% more tokens, and decode a
   step 5% faster at every depth (14% with four sequences), where the overhead was to cost
-  speed. The native group's pages pad the quantized ones' (above): the counterweight to the
-  advice is larger than what it saves.
+  speed. 16-bit sliding layers cost twice the blocks for the window and tokens in flight they
+  hold (above): the counterweight to the advice is larger than what it saves.
 - render keeps sliding layers native only for turboquant, which cannot serve them -- never for
   fp8 -- and the measurements agree.
 - **On Laguna fp8 holds more than turboquant and decodes faster**: turboquant is dominated on
