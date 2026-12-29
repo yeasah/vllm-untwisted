@@ -28,7 +28,8 @@ from importlib import metadata
 #: 4: an engram table's bytes, and parameter counts.
 #: 5: parts as the plugin classifies them (`parts`), and the head's bytes.
 #: 6: its processor -- the image processor's type and settings, video and audio (`inputs`).
-SCHEMA = 6
+#: 7: whether its text model's attention has QK-norm gains (`facts.qk_norm`).
+SCHEMA = 7
 
 #: What each tensor is -- experts, vision tower, drafter, engram table -- is the plugin's to
 #: say (`vllm_exl3_plugin.parts`): publishers' names drift (Hy4-flash's `vit.`, `dfly_layers.`,
@@ -177,6 +178,9 @@ def gather(repo: str, revision: str, degrees: list[int]) -> dict:
                    "vision": weights(Part.VISION, Part.AUDIO),
                    "drafter": weights(Part.DRAFTER),
                    "experts": weights(Part.EXPERTS), "engram": weights(Part.ENGRAM)},
+        # Q/K norm gains in the text model: what Q/K rebalancing rescales (`facts.qk_norm`).
+        "qk_norm": any(k.endswith("k_norm.weight") and parts.part_of(k, config) not in never
+                       for k in tensors),
         "clean": survey["clean"],
         "unrecognized": survey["unrecognized_families"],
         # Empty when nothing is EXL3: the splitting rules judged here are EXL3's.

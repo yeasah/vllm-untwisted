@@ -530,3 +530,67 @@ def test_the_expert_cache_is_told_the_reserve_a_drafter_s_windows_take():
     want = F.shaped_reserve(shape, 8192, 1.0, 4)
     assert want > 1.5
     assert drafting.config.env["EXL3_KV_RESERVE"] == f"{round(want, 3):g}"
+
+
+def _by_kv(cands):
+    return {(c.config.option("kv_cache_dtype") or "auto"): c for c in cands}
+
+
+def test_turboquant_goes_unprotected_where_the_engine_rebalances_and_the_model_can_take_it():
+    """`boundary:0` engages the fork's Q/K rebalancing (`probe.QK_BALANCE`): turboquant then
+    keeps no layer at 16-bit -- better on Qwen3-4B than the stock four, at 32% more tokens --
+    priced so. Without the capability, or without QK-norm gains to rebalance, protection
+    stays: `boundary:0` alone would drop it for nothing (docs/kv-formats.md)."""
+    qk = {**facts(), "qk_norm": True}
+    def tq(f, qk_balance):
+        c = _by_kv(R.render("n", req(), MODEL, QUANT, f, CARD, TWO, qk_balance=qk_balance))
+        return c["turboquant_4bit_nc"], c["nvfp4"]
+    tq_on, nv_on = tq(qk, True)
+    tq_off, _ = tq(qk, False)
+    assert tq_on.config.option("kv_cache_dtype_skip_layers") == ["boundary:0"]
+    assert tq_off.config.option("kv_cache_dtype_skip_layers") is None
+    assert tq_on.estimate.kv < nv_on.estimate.kv < tq_off.estimate.kv   # 16 layers, 4 of them 16-bit
+    assert nv_on.config.option("kv_cache_dtype_skip_layers") is None
+    plain, _ = tq(facts(), True)
+    assert plain.config.option("kv_cache_dtype_skip_layers") is None
+
+
+def _sliding(qk: bool) -> dict:
+    """Laguna's shape: three sliding layers to a full one; QK-norm as Laguna has it, or not,
+    as Muse-Glimmer has not."""
+    f = {**facts(), "qk_norm": qk}
+    f["config"] = {**f["config"], "sliding_window": 512,
+                   "layer_types": ["sliding_attention"] * 3 + ["full_attention"]
+                   + ["sliding_attention", "sliding_attention", "full_attention", "full_attention"]
+                   + ["sliding_attention"] * 3 + ["full_attention"] * 5}
+    return f
+
+
+def test_turboquant_holds_a_sliding_model_s_sliding_layers_native():
+    """turboquant cannot serve a sliding window: its sliding layers are listed native
+    (verified on Laguna and Muse-Glimmer), and with QK-norm and the capability the rest goes
+    unprotected beside them -- `sliding_window` is an attention type, not protection."""
+    def skip(f, qk_balance):
+        c = _by_kv(R.render("n", req(), MODEL, QUANT, f, CARD, TWO, qk_balance=qk_balance))
+        return {d: c[d].config.option("kv_cache_dtype_skip_layers")
+                for d in ("turboquant_4bit_nc", "nvfp4")}
+    assert skip(_sliding(True), True) == {"turboquant_4bit_nc": ["sliding_window", "boundary:0"],
+                                          "nvfp4": None}
+    assert skip(_sliding(True), False)["turboquant_4bit_nc"] == ["sliding_window"]
+    assert skip(_sliding(False), True)["turboquant_4bit_nc"] == ["sliding_window"]   # Muse-Glimmer
+
+
+def test_turboquant_s_sliding_layers_and_boundary_are_priced_at_16_bit():
+    """Its sliding layers 16-bit over their window, and of its first and last two layers only
+    the full ones extra: here layers 14 and 15 (0 and 1 are sliding)."""
+    from vllm_untwisted import facts as F
+    f = _sliding(False)
+    assert F.protected_layers(f, "turboquant_4bit_nc") == 2
+    assert F.protected_layers(f, "turboquant_4bit_nc", balanced=True) == 0
+    assert F.protected_layers(f, "nvfp4") == 0
+    full, sliding = F.layer_bytes(f, "turboquant_4bit_nc")
+    auto_full, auto_sliding = F.layer_bytes(f)
+    ctx = 2048
+    reach = min(ctx, 512 - 1 + F.SLIDING_IN_FLIGHT)
+    want = (8 * full + 2 * (auto_full - full)) * ctx + 8 * auto_sliding * reach
+    assert F.kv_bytes(f, ctx, "turboquant_4bit_nc") == pytest.approx(want)

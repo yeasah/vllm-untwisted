@@ -22,13 +22,22 @@ from collections.abc import Sequence
 from vllm_untwisted import engine_env, facts_probe
 from vllm_untwisted.adapters import hub_cache
 
-#: Bytes per element of a KV cache dtype, for the estimate. The 4-bit ones are what vLLM
-#: actually got per element, scales and layout included, not their nominal half byte:
-#: measured by one fit on Qwen3.8-27B (2026-12-02), each dtype's capacity in one slot --
-#: 80,704 tokens as auto, 161,600 as fp8, 202,752 as nvfp4, 270,422 as turboquant. One
-#: model's figures, and a backend's layout can move them.
+#: Bytes per element of a KV cache dtype, for the estimate: what a token costs in the cache
+#: and nothing else. What a backend keeps out of the cache is priced apart, by backend
+#: (`fit.backend_costs`, `fit.COSTLY_BACKENDS`), and turboquant's 16-bit boundary layers by
+#: `protected_layers`. Measured as tokens a GiB of cache against 16-bit's (docs/kv-formats.md,
+#: "Capacity"; Qwen3-4B, vLLM 0.30 and 0.35 alike): nvfp4 3.56x, its nominal 4 bits and an
+#: fp8 scale a block of 16; turboquant 3.83x with no layer native, 4 bits and 6 bytes a head
+#: (0.52 at head_dim 128, 0.51 at 256). The 0.8 and 0.6 these were came from tokens at a
+#: budget (Qwen3.8-27B, 2026-12-02), FlashInfer's workspace and the boundary layers in them,
+#: which counted both twice once they were priced.
 KV_DTYPE_BYTES = {"auto": 2.0, "bfloat16": 2.0, "fp8": 1.0, "fp8_e4m3": 1.0,
-                  "fp8_e5m2": 1.0, "turboquant_4bit_nc": 0.6, "nvfp4": 0.8}
+                  "fp8_e5m2": 1.0, "turboquant_4bit_nc": 0.525, "nvfp4": 0.5625}
+
+#: Layers turboquant keeps 16-bit at each end of a dense model -- none on a hybrid, the fork's
+#: rule (`TurboQuantConfig.get_boundary_skip_layers`) -- unless protection is given up for
+#: Q/K rebalancing (`boundary:0`, `qk_balanceable`).
+TQ_BOUNDARY = 2
 
 #: A token's decode time with each KV type, against fp8's: turboquant ~0.8x fp8's speed at
 #: any depth with the grouped decode kernel (vllm#68834), nvfp4 and bf16 about fp8's
@@ -156,7 +165,42 @@ def layer_bytes(facts: dict, dtype: str = "auto") -> tuple[float, float]:
     return 2 * full_kv * full_head * per, 2 * kv_heads * head * per
 
 
-def kv_bytes(facts: dict, context: int, dtype: str = "auto") -> float:
+def qk_norm(facts: dict) -> bool:
+    """Whether its attention normalizes Q and K with gains of their own (`facts_probe`)."""
+    return facts.get("qk_norm") is True
+
+
+def qk_balanceable(facts: dict) -> bool:
+    """Whether a turboquant cache can give up its boundary layers for Q/K rebalancing
+    (the fork's `boundary:0`): it needs QK-norm gains to rebalance. Not MLA: no per-head K.
+    Sliding layers do not matter: they stay 16-bit either way (`turboquant_native_sliding`)."""
+    return qk_norm(facts) and not mla(facts)
+
+
+def turboquant_native_sliding(facts: dict, dtype: str) -> bool:
+    """Whether a turboquant cache leaves the model's sliding layers 16-bit: turboquant cannot
+    serve a sliding window, so they are listed native (`sliding_window` among the skip
+    layers, render's) -- verified on Laguna and Muse-Glimmer (the user, 2026-12-29)."""
+    return dtype.startswith("turboquant_") and layer_kinds(facts)["sliding"] > 0
+
+
+def protected_layers(facts: dict, dtype: str, balanced: bool = False) -> int:
+    """Full-attention layers a turboquant cache keeps at 16-bit for protection: those among
+    the first and last `TQ_BOUNDARY` layer indices of a non-hybrid model -- a boundary
+    layer that is sliding is 16-bit anyway -- none of a hybrid's, none once rebalanced."""
+    kinds = layer_kinds(facts)
+    if not dtype.startswith("turboquant_") or balanced or kinds["linear"]:
+        return 0
+    n = int(text_config(facts).get("num_hidden_layers") or 0)
+    k = min(TQ_BOUNDARY, n // 2)
+    ends = set(range(k)) | set(range(n - k, n))
+    types = text_config(facts).get("layer_types")
+    if types:
+        return sum(1 for i in ends if i < len(types) and "sliding" not in types[i])
+    return min(len(ends), kinds["full"])
+
+
+def kv_bytes(facts: dict, context: int, dtype: str = "auto", balanced: bool = False) -> float:
     """Estimated KV bytes for one sequence of `context` tokens.
 
     Full-attention layers cost per token at their own head width (Gemma 4 gives them their
@@ -170,8 +214,12 @@ def kv_bytes(facts: dict, context: int, dtype: str = "auto") -> float:
     kinds = layer_kinds(facts)
     full_layer, sliding_layer = layer_bytes(facts, dtype)
     full = kinds["full"] * full_layer * context
+    # turboquant's boundary layers, at 16-bit (`protected_layers`).
+    full += protected_layers(facts, dtype, balanced) * (layer_bytes(facts)[0] - full_layer) * context
     window = int(c.get("sliding_window") or context)
     reach = window - 1 + SLIDING_IN_FLIGHT if c.get("sliding_window") else context
+    if turboquant_native_sliding(facts, dtype):
+        sliding_layer = layer_bytes(facts)[1]          # listed native: 16-bit, over its window
     sliding = kinds["sliding"] * sliding_layer * min(context, reach)
     return full + sliding
 

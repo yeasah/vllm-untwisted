@@ -142,6 +142,14 @@ def out_of_reach(candidates: Sequence[Candidate], what: str = "") -> str | None:
 #: output, a correctness fault, banned until it is understood (the user, 2026-12-23).
 SPECULATOR_BANNED_KV = ("turboquant_4bit_nc",)
 
+#: turboquant's skip layers with protection given up: the fork rebalances Q/K norms instead
+#: (`probe.QK_BALANCE`).
+UNPROTECTED = ("boundary:0",)
+#: turboquant's skip layers for a model with sliding layers, which it cannot serve: they stay
+#: 16-bit (`facts.turboquant_native_sliding`). An attention type, not protection: with
+#: `boundary:0` beside it the fork still rebalances.
+NATIVE_SLIDING = ("sliding_window",)
+
 
 #: Attention backends whose multi-token verify collapses at depth: FA2's paged path splits
 #: the KV across thread blocks only for one-token queries, so a verify of 1 + K tokens runs a
@@ -236,14 +244,18 @@ def render(name: str, req: Requirements, model: CatalogueEntry, quant: Catalogue
            facts: dict, slot: Slot, gpus: Sequence[Gpu],
            ngram_revision: str | None = None,
            processor: dict | None = None, parts: bool = False,
-           drafter: dict | None = None) -> list[Candidate]:
+           drafter: dict | None = None, qk_balance: bool = False) -> list[Candidate]:
     """The candidates for one slot, ranked: those the estimate says fit first, the most
     precise KV first, then the least offload. `ngram_revision`: another revision of the
     quant's repo whose n-gram tables it loads instead of its own (`ngram_share`).
     `processor`: the model's, where the quant's facts have none (`inputs.py`). `parts`:
     the plugin's offload selectors take parts (`probe.PART_SELECTORS`). `drafter`: the facts
     of the intent's speculator's own checkpoint, where it has one -- its weights and KV
-    counted beside the target's; a head of the model's own is in the target's."""
+    counted beside the target's; a head of the model's own is in the target's. `qk_balance`:
+    the engine rebalances Q/K norms when turboquant gives up its boundary layers
+    (`probe.QK_BALANCE`), so a model that can take it (`facts.qk_balanceable`) is rendered
+    with none (`UNPROTECTED`) -- better retrieval and GSM8K than the stock four on Qwen3-4B,
+    at 32% more tokens (docs/kv-formats.md, "Boundary layers")."""
     cards = _cards(slot, gpus)
     degree = len(cards)
     vision = req.vision and F.multimodal(facts)
@@ -286,7 +298,8 @@ def render(name: str, req: Requirements, model: CatalogueEntry, quant: Catalogue
         # The reserve as the promise takes it: with sliding layers, a window a request on
         # top of the tokens (`facts.effective_reserve`).
         reserve = F.sliding_reserve(facts, dtype, req.context, req.kv_reserve, req.concurrency)
-        kv = F.kv_bytes(facts, req.context, dtype) * reserve
+        balanced = qk_balance and dtype.startswith("turboquant_") and F.qk_balanceable(facts)
+        kv = F.kv_bytes(facts, req.context, dtype, balanced=balanced) * reserve
         if entry is not None and (own_head or drafter is not None):
             kv += F.draft_kv_bytes(facts, drafter if not own_head else None, req.context,
                                    dtype) * reserve
@@ -322,7 +335,8 @@ def render(name: str, req: Requirements, model: CatalogueEntry, quant: Catalogue
         est = Estimate(weights, kv, overhead, offloaded, budget, on_disk)
         config, notes = _config(name, req, model, quant, facts, slot, degree, vision,
                                 dtype, offloaded, ngram_revision,
-                                processor or facts.get("processor"), parts, drafter)
+                                processor or facts.get("processor"), parts, drafter,
+                                unprotected=balanced)
         if on_disk:
             notes.append(f"leaves {on_disk / GiB:.1f} GiB of experts on disk, read as they "
                          f"are routed to: the decode estimate says how much slower")
@@ -386,7 +400,8 @@ def _config(name: str, req: Requirements, model: CatalogueEntry, quant: Catalogu
             facts: dict, slot: Slot, degree: int, vision: bool, dtype: str,
             offloaded: float, ngram_revision: str | None = None,
             processor: dict | None = None, parts: bool = False,
-            drafter: dict | None = None) -> tuple[EngineConfig, list[str]]:
+            drafter: dict | None = None,
+            unprotected: bool = False) -> tuple[EngineConfig, list[str]]:
     notes: list[str] = []
     options: dict = {"model": quant.doc["repo"]}
     if req.revision != "main":
@@ -397,6 +412,13 @@ def _config(name: str, req: Requirements, model: CatalogueEntry, quant: Catalogu
         options["tensor_parallel_size"] = degree
     if dtype != "auto":
         options["kv_cache_dtype"] = dtype
+    skip = [*(NATIVE_SLIDING if F.turboquant_native_sliding(facts, dtype) else ()),
+            *(UNPROTECTED if unprotected else ())]
+    if skip:
+        options["kv_cache_dtype_skip_layers"] = skip
+    if unprotected:
+        notes.append("turboquant with no layer protected at 16-bit, its Q/K norms rebalanced "
+                     "instead")
     if req.tools and model.doc.get("tool_parser"):
         options["enable_auto_tool_choice"] = True
         options["tool_call_parser"] = model.doc["tool_parser"]

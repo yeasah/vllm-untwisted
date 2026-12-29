@@ -983,7 +983,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
             raise HTTPException(422, f"min_kv is one of {', '.join(practical.KV_ORDER)}")
         params = practical.Params(bits_small=bits_small, bits=bits, bits_large=bits_large,
                                   max_slowdown=max_slowdown, context=context, derate=derate,
-                                  min_kv=min_kv)
+                                  min_kv=min_kv, qk_balance=_qk_balance())
         return {"params": dataclasses.asdict(params),
                 "models": [r.to_doc() for r in practical.table(app.state.store, params)]}
 
@@ -1020,7 +1020,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                                       manager.as_vllm_sees(),
                                       _ngram_source(quant.doc["repo"], req.revision),
                                       _processor_of(model, found), _parts_offload(),
-                                      drafter=await _drafter_facts(req, model))
+                                      drafter=await _drafter_facts(req, model),
+                                      qk_balance=_qk_balance())
             except render.Unrenderable as exc:
                 out.append((slot, [], str(exc)))
                 continue
@@ -2705,6 +2706,11 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         """Whether the engines' plugin takes offload selectors that name a part."""
         return app.state.manager.software.get(probe.PART_SELECTORS) == "yes"
 
+    def _qk_balance() -> bool:
+        """Whether the engines' vLLM rebalances Q/K norms for an unprotected turboquant
+        cache (`probe.QK_BALANCE`)."""
+        return app.state.manager.software.get(probe.QK_BALANCE) == "yes"
+
     def _processor_of(model, quant_facts: dict) -> dict | None:
         """What a model's processor takes (`inputs.py`): the quant's, as its own configs say,
         else its base model's facts, where they were read -- a quant need not carry the
@@ -3217,7 +3223,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                                           manager.as_vllm_sees(),
                                           _ngram_source(entry.doc["repo"], c.revision),
                                           _processor_of(model, found[c.key]), _parts_offload(),
-                                          drafter=await _drafter_facts(req, model))
+                                          drafter=await _drafter_facts(req, model),
+                                          qk_balance=_qk_balance())
                 except render.Unrenderable as exc:
                     passed.append((c.key, f"it renders nothing here: {exc}"))
                     continue
@@ -3367,7 +3374,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                                           _ngram_source(app.state.store.get_entry(c.quant_id).doc["repo"],
                                                         c.revision),
                                           _processor_of(model, found[c.key]), _parts_offload(),
-                                          drafter=drafter)
+                                          drafter=drafter, qk_balance=_qk_balance())
                 except render.Unrenderable:
                     continue
                 if not cands:

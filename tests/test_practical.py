@@ -91,11 +91,11 @@ def test_a_model_s_size_is_its_shapes_count_where_the_headers_give_one():
 def test_kv_no_smaller_than_asked_and_none_its_engines_refused():
     """Qwen4-35B-A3B and Qwen3.8-Flash-Next take bf16 or fp8 KV only, in vLLM as it is:
     priced at turboquant they look smaller than they are."""
-    f = facts(weights=12.0)
+    f = {**facts(weights=12.0), "qk_norm": True}
     quants = [("4.0bpw", f)]
-    smallest = P.work_out("m", 16, quants, None, None, LINK, P.Params())
+    smallest = P.work_out("m", 16, quants, None, None, LINK, P.Params(qk_balance=True))
     fp8 = P.work_out("m", 16, quants, None, None, LINK, P.Params(min_kv="fp8"))
-    refused = P.work_out("m", 16, quants, None, None, LINK, P.Params(),
+    refused = P.work_out("m", 16, quants, None, None, LINK, P.Params(qk_balance=True),
                          refused={"turboquant_4bit_nc", "nvfp4"})
     assert (smallest.kv, fp8.kv, refused.kv) == ("turboquant_4bit_nc", "fp8", "fp8")
     assert smallest.needs_gib < fp8.needs_gib == refused.needs_gib
@@ -126,5 +126,18 @@ def test_an_moe_is_priced_at_the_kv_type_that_needs_least_its_decode_cost_counte
     quants = [("3.0bpw", moe(14.0, 12.0))]
     row = P.work_out("m", 12, quants, None, (16.0, 1.0), LINK, P.Params())
     assert row.kv == "nvfp4" and row.basis.startswith("experts offloaded")
-    dense = P.work_out("d", 16, [("4.0bpw", facts(weights=12.0))], None, None, LINK, P.Params())
+    qk = {**facts(weights=12.0), "qk_norm": True}
+    dense = P.work_out("d", 16, [("4.0bpw", qk)], None, None, LINK, P.Params(qk_balance=True))
     assert dense.kv == "turboquant_4bit_nc"
+
+
+def test_turboquant_s_boundary_layers_are_priced_unless_the_engine_rebalances():
+    """turboquant keeps a dense model's first and last two layers 16-bit, unless the engine
+    rebalances Q/K norms instead (`probe.QK_BALANCE`) for a model with QK-norm: on 16 layers
+    that is 0.89 bytes an element against 0.525, and nvfp4's 0.5625 between them."""
+    plain, qk = facts(weights=12.0), {**facts(weights=12.0), "qk_norm": True}
+    def kv(f, params):
+        return P.work_out("d", 16, [("4.0bpw", f)], None, None, LINK, params).kv
+    assert kv(qk, P.Params(qk_balance=True)) == "turboquant_4bit_nc"
+    assert kv(qk, P.Params()) == "nvfp4"          # a vLLM without it: protection stays
+    assert kv(plain, P.Params(qk_balance=True)) == "nvfp4"   # nothing to rebalance

@@ -119,6 +119,11 @@ CAPABILITIES = {
     # `part:vision` -- by its `parts.part_of`, not by any architecture's module names.
     "capability.part_selectors": ("vllm_exl3_plugin", "cpu_offload.py",
                                   'pattern.startswith("part:")'),
+    # 2026-12-29, the fork: `boundary:0` with no layer native rebalances Q/K norm gains at
+    # load (`turboquant.qk_balance`) -- what lets a turboquant cache go unprotected. Without
+    # it `boundary:0` only drops protection, which costs ~9 points (docs/kv-formats.md).
+    "capability.qk_balance": ("vllm", "model_executor/layers/quantization/turboquant/qk_balance.py",
+                              "def balance_qk_norms"),
 }
 
 #: Offload selectors that name a part (`render.OFFLOAD_PARAMS`).
@@ -126,6 +131,9 @@ PART_SELECTORS = "capability.part_selectors"
 
 #: The capability that lets an adapter of the embedding or the head be served.
 LORA_EMBEDDING = "capability.lora_embedding"
+
+#: Q/K rebalancing behind `boundary:0` (`render`, `facts.qk_balanceable`).
+QK_BALANCE = "capability.qk_balance"
 
 #: The capability that makes a share's budget all an engine holds (`Manager.hard_budget`).
 HARD_BUDGET = "capability.hard_budget"

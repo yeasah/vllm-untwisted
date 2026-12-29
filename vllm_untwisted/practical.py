@@ -52,6 +52,10 @@ class Params:
     min_kv: str = "turboquant_4bit_nc"
     #: A share taken off the link's measured rate: misses cost more by as much.
     derate: float = 0.0
+    #: Whether this box's vLLM rebalances Q/K norms for an unprotected turboquant cache
+    #: (`probe.QK_BALANCE`): then turboquant is priced as render renders it, with no layer at
+    #: 16-bit where the model takes it (`facts.qk_balanceable`).
+    qk_balance: bool = False
     #: Resident time where no fit measured one, ms; and what an expert cache's start holds
     #: besides weights, KV and experts in VRAM, GiB (`fit.Prior.unplaced_gib`, Qwen4 on half).
     t0_assumed_ms: float = 18.0
@@ -155,7 +159,8 @@ def work_out(name: str, current: int | None, quants: list[tuple[str, dict]],
     def priced(kv_type: str) -> tuple[float | None, float, str]:
         """(GiB needed, or None if no VRAM meets the cap; resident GiB; basis) at a KV type,
         its decode cost counted: turboquant ~0.8x fp8's speed (`facts.kv_decode_time`)."""
-        kv = F.kv_bytes(f, p.context, kv_type) / GiB
+        balanced = p.qk_balance and kv_type.startswith("turboquant_") and F.qk_balanceable(f)
+        kv = F.kv_bytes(f, p.context, kv_type, balanced=balanced) / GiB
         resident = weights + kv + render.OVERHEAD_PER_GPU / GiB
         lost = F.kv_slowdown(kv_type)
         if not (top_k and routed and experts and link is not None):

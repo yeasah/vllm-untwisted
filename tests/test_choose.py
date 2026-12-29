@@ -198,9 +198,11 @@ def test_the_grid_spans_the_display_floor_to_the_models_limit_marking_the_bounds
 def test_moving_a_bound_moves_the_choice_without_another_start():
     assert evaluated(max_slowdown=0.17)["choice"]["kv_cache_dtype"] == "nvfp4"
     assert evaluated(max_slowdown=0.30)["choice"]["kv_cache_dtype"] == "auto"
-    # nvfp4 the fastest, fp8 within the band of it: precision decides.
+    # nvfp4 the fastest by more than the band (13.8% slower than resident against fp8's
+    # 17.9%: at its real 0.5625 bytes it keeps that many more experts in VRAM), so precision
+    # never gets a say (the band itself: `test_performance_first_keeps_a_band...`).
     assert evaluated(max_slowdown=0.30, prefer=["performance", "kv_precision"]
-                     )["choice"]["kv_cache_dtype"] == "fp8"
+                     )["choice"]["kv_cache_dtype"] == "nvfp4"
 
 
 def test_a_larger_reserve_costs_residency_and_speed():
@@ -297,7 +299,8 @@ def test_a_quant_without_a_score_is_behind_every_one_with():
 def test_what_a_start_held_corrects_every_prediction_of_its_kv_type():
     """nvfp4 predicted at 66K tokens held 62K: the next step down, 63K, is short too -- and
     60K, which the steps never offered, is the longest that holds."""
-    base = C.Base("auto", 16384, 1.0, 26553, quant="q@3.5")
+    # 18,670 16-bit tokens are 66,382 at nvfp4's 0.5625 bytes.
+    base = C.Base("auto", 16384, 1.0, 18670, quant="q@3.5")
     pts = C.predict(base, floor=16384, max_context=262144, max_slowdown=0.1,
                     dtypes=("auto", "nvfp4"), prefer_context=True,
                     variants=[C.Variant("q@3.5", 3.5)])
@@ -311,7 +314,7 @@ def test_what_a_start_held_corrects_every_prediction_of_its_kv_type():
     assert not nvfp4[64512].feasible and nvfp4[64512].kv_tokens == 61952
     assert C.best(pts, ["context", "kv_precision"]).key == ("q@3.5", "nvfp4", 61440)
     # Another KV type's predictions are its own.
-    assert {p.kv_tokens for p in pts if p.kv_cache_dtype == "auto"} == {26553}
+    assert {p.kv_tokens for p in pts if p.kv_cache_dtype == "auto"} == {18670}
 
 
 # -- sliding-window layers: KV that stops growing past the window ------------------------
