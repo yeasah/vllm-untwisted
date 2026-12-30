@@ -2,6 +2,7 @@
 // base performance, where known: green within the
 // bounds, struck through outside them (the reason on hover), bold where measured, ringed
 // where chosen. With `onPick`, a cell is a choice a person can make directly.
+import { useState } from "react";
 import type { Point } from "../api/client";
 import { k, KV_DTYPES, kvLabel } from "../names";
 
@@ -52,4 +53,69 @@ export function PointGrid({ points, choice, onPick }: {
       </tbody>
     </table>
   );
+}
+
+/** The option a point is of, as a fit keys it: its quant, with its speculator (`Q@rev+spec`). */
+function optionOf(p: Point): string { return p.quant ?? ""; }
+/** Its concurrency, where points vary in it: at once, and the KV they share. */
+function rungOf(p: Point): string {
+  const q = p as Point & { sequences?: number | null; kv_reserve?: number | null };
+  return q.sequences == null ? "" : `${q.sequences} at once${(q.kv_reserve ?? 1) > 1 ? `, ${q.kv_reserve}× the KV` : ""}`;
+}
+
+/** One slice of a fit's grid: one option -- quant, and speculator -- at one concurrency,
+ * that slice's own contexts. A fit predicts every option at every rung of its ladder: drawn
+ * at once, its cells were whichever point came first, across 127 contexts (Qwen3.8-27B on
+ * single, 5,173 points; the user, 2026-12-30). The kept one's by default; another chosen. */
+export function GridSlice({ points, keep }: {
+  points: Point[];
+  /** The option and concurrency to show first: what the fit kept, where it is among them. */
+  keep?: { option: string; rung: string } | null;
+}) {
+  const options = [...new Set(points.map(optionOf))];
+  const measured = points.find((p) => p.measured);
+  const start = keep && options.includes(keep.option) ? keep
+    : measured ? { option: optionOf(measured), rung: rungOf(measured) } : { option: options[0] ?? "", rung: "" };
+  const [option, setOption] = useState(start.option);
+  const ofOption = points.filter((p) => optionOf(p) === option);
+  const rungs = [...new Set(ofOption.map(rungOf))];
+  const [rung, setRung] = useState(start.rung);
+  const shownRung = rungs.includes(rung) ? rung : rungs[0] ?? "";
+  const shown = ofOption.filter((p) => rungOf(p) === shownRung && p.context > 0);
+  return (
+    <div className="gridslice">
+      {(options.length > 1 || rungs.length > 1) && (
+        <div className="row">
+          {options.length > 1 && (
+            <label className="field">of
+              <select aria-label="grid option" value={option} onChange={(e) => setOption(e.target.value)}>
+                {options.map((o) => <option key={o} value={o}>{o || "the quant measured"}</option>)}
+              </select>
+            </label>
+          )}
+          {rungs.length > 1 && (
+            <label className="field">at
+              <select aria-label="grid concurrency" value={shownRung} onChange={(e) => setRung(e.target.value)}>
+                {rungs.map((r) => <option key={r} value={r}>{r}</option>)}
+              </select>
+            </label>
+          )}
+        </div>
+      )}
+      <PointGrid points={shown} />
+    </div>
+  );
+}
+
+/** What a fit kept, as a slice of its grid names it (`GridSlice`). */
+export function keptSlice(kept: { quant?: { quant?: string | null; revision?: string | null } | null;
+                                  speculator?: { method?: string; model?: string; name?: string } | null;
+                                  sequences?: number | null; kv_reserve?: number | null } | null | undefined) {
+  if (!kept) return null;
+  const q = kept.quant?.revision ? `${kept.quant.quant}@${kept.quant.revision}` : "";
+  const spec = kept.speculator
+    ? kept.speculator.name ?? `${kept.speculator.method ?? "draft"} ${kept.speculator.model ?? "(its own head)"}` : null;
+  const reserve = kept.kv_reserve ?? 1;
+  return { option: q && spec ? `${q}+${spec}` : q,
+           rung: kept.sequences == null ? "" : `${kept.sequences} at once${reserve > 1 ? `, ${reserve}× the KV` : ""}` };
 }

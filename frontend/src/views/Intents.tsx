@@ -5,7 +5,7 @@ import { api, type CatalogueEntry, type Fit, type FitPreview, type Intent, type 
 import { useEvents } from "../api/events";
 import { Act } from "../components/Act";
 import { RunsAs } from "../components/RunsAs";
-import { PointGrid } from "../components/PointGrid";
+import { GridSlice, keptSlice } from "../components/PointGrid";
 import { handleIssue, newModelInProgress, startNewModel } from "./Guide";
 import { ItemsMet } from "../components/ItemsMet";
 import { AttemptLine } from "../components/AttemptLine";
@@ -549,7 +549,7 @@ export function Fits({ intent, draft }: { intent: string; draft?: ListDraft | nu
           {draft && <WithChanges row={preview?.find((p) => p.slot_id === f.slot_id) ?? null}
                                  otherChanged={draft.otherChanged} />}
           {f.compromises.map((c) => <p key={c.detail} className="note">would fit with {c.detail}</p>)}
-          {f.points.length > 0 && <PointGrid points={f.points} />}
+          {f.points.length > 0 && <GridSlice points={f.points} keep={keptSlice(f.kept)} />}
           {f.config && f.slot_id && <Preview intent={intent} slot={f.slot_id} />}
         </div>
       ))}

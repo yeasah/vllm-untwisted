@@ -8,7 +8,7 @@ import { useEvents } from "../api/events";
 import { CancelFit } from "../components/CancelFit";
 import { AttemptLine } from "../components/AttemptLine";
 import { Act } from "../components/Act";
-import { PointGrid } from "../components/PointGrid";
+import { GridSlice } from "../components/PointGrid";
 import { listSaid } from "../names";
 import type { PriorityItem } from "../components/PriorityList";
 import { FIT_NOW } from "./Guide";
@@ -334,7 +334,7 @@ function SlotProgress({ slot, events }: { slot: string; events: FitEvent[] }) {
       {points && points.length > 0 && (
         <details>
           <summary>what it predicts from that</summary>
-          <PointGrid points={points.filter((p) => !p.quant || p.quant === points.find((x) => x.measured)?.quant)} />
+          <GridSlice points={points} />
         </details>
       )}
     </div>

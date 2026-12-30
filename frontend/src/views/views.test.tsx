@@ -1329,3 +1329,26 @@ describe("a fit's grid", () => {
     expect(screen.queryByText(/K tok$/)).toBeNull();
   });
 });
+
+describe("a fit's grid, sliced", () => {
+  it("shows the kept option at the kept concurrency, its own contexts, and another chosen", async () => {
+    const { GridSlice, keptSlice } = await import("../components/PointGrid");
+    const pt = (quant: string, context: number, sequences: number, tokens: number) => ({
+      kv_cache_dtype: "fp8", context, feasible: true, why: null, token_ms: null, slowdown: null,
+      vram_share: null, kv_tokens: tokens, measured: false, quant, sequences, kv_reserve: 1 });
+    const points = [pt("Q@2.0bpw", 32768, 1, 100 * 1024), pt("Q@2.0bpw", 49152, 1, 101 * 1024),
+                    pt("Q@3.0bpw", 32768, 4, 50 * 1024), pt("Q@3.0bpw", 40960, 4, 51 * 1024),
+                    pt("Q@3.0bpw", 32768, 1, 60 * 1024)];
+    const keep = keptSlice({ quant: { quant: "Q", revision: "3.0bpw" }, sequences: 4, kv_reserve: 1 });
+    render(<GridSlice points={points} keep={keep} />);
+    expect(screen.getByText("50K tok")).toBeTruthy();
+    expect(screen.queryByText("100K tok")).toBeNull();
+    expect(screen.queryByText("60K tok")).toBeNull();            // another rung of the same
+    expect(screen.queryByText("48K")).toBeNull();                // another option's context
+    fireEvent.change(screen.getByLabelText("grid concurrency"), { target: { value: "1 at once" } });
+    expect(screen.getByText("60K tok")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("grid option"), { target: { value: "Q@2.0bpw" } });
+    expect(screen.getByText("100K tok")).toBeTruthy();
+    expect(screen.getByText("48K")).toBeTruthy();
+  });
+});
