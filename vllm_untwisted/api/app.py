@@ -1490,6 +1490,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                     stop=lambda engine_id: stop_engines(app, engine_id),
                     publish=bus.publish, limit=body.limit, moe=moe,
                     max_context=max_context, survey=body.survey, quants=quants,
+                    kv_scratch=_kv_scratch(checkpoint),
                     kv_bytes=_kv_bytes(checkpoint, drafting := await _drafting(
                         intent.requirements, store.get_entry(intent.model_id))),
                     kv_shape=_kv_shape(checkpoint, drafting),
@@ -1715,15 +1716,23 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         mine = lambda s: (s.get("software"), s.get("hardware")) == (tag, hardware)  # noqa: E731
         here = next((s for s in scopes() if mine(s)), {})
         before, backends = here.get(field, {}), here.get("backends", {})
+        if not here.get("scratch_apart"):
+            # Learned before a backend's scratch was priced apart (`facts.kv_scratch_bytes`):
+            # its cost then was the scratch at the context it was measured at -- Laguna-S's
+            # 2.03 GiB at 1M -- and believed at every length. Not believed; learned again.
+            before = {d: c for d, c in before.items() if not d.startswith(facts.SCRATCH_KV_PREFIXES)}
 
         def learn(costs: dict[str, float], seen: dict[str, str]) -> None:
             # And which backend each KV type got: what a cost belongs to, observed here --
             # on this software, so a new vLLM learns it again (the user, 2026-12-20).
             now = scopes()
             kept = next((s for s in now if mine(s)), {})
+            was = kept.get(field, {}) if kept.get("scratch_apart") else {
+                d: c for d, c in kept.get(field, {}).items()
+                if not d.startswith(facts.SCRATCH_KV_PREFIXES)}
             app.state.store.observe(key, {"scopes": [s for s in now if not mine(s)][
                 -(REFUSAL_SCOPES - 1):] + [{**kept, "software": tag, "hardware": hardware,
-                                            field: {**kept.get(field, {}), **costs},
+                                            field: {**was, **costs}, "scratch_apart": True,
                                             "backends": {**kept.get("backends", {}), **seen}}]})
         return before, backends, learn
 
@@ -1915,6 +1924,13 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
             return lambda dtype: facts.sliding_shape(checkpoint, dtype)
         return lambda dtype: facts.drafted_shape(checkpoint, drafter, dtype,
                                                  own_head=drafter is None)
+
+    def _kv_scratch(checkpoint):
+        """What a KV type's backend reserves beside its cache, bytes, by type, context and
+        ranks: ManifoldKV's scratch (`facts.kv_scratch_bytes`). None without headers."""
+        if not checkpoint:
+            return None
+        return lambda dtype, context, degree: facts.kv_scratch_bytes(checkpoint, dtype, context, degree)
 
     def _kv_bytes(checkpoint, drafting: tuple[bool, dict | None] = (False, None)):
         """The headers' KV bytes a token, by dtype -- None without headers. With a
@@ -2121,6 +2137,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                 launch=lambda engine: launch(app, engine),
                 stop=lambda engine_id: stop_engines(app, engine_id),
                 publish=bus.publish, moe=moe, survey=True, quants=quants,
+                kv_scratch=_kv_scratch(checkpoint),
                 kv_bytes=_kv_bytes(checkpoint, drafting := await _drafting(
                     stand_in.requirements, store.get_entry(stand_in.model_id))),
                 kv_shape=_kv_shape(checkpoint, drafting),

@@ -311,7 +311,10 @@ def render(name: str, req: Requirements, model: CatalogueEntry, quant: Catalogue
                                    dtype) * reserve
         if degree > 1 and F.kv_replicated(facts):
             kv *= degree            # an MLA latent is every rank's whole, not its share
-        short = weights + kv + overhead - budget
+        # Beside the cache, what its backend reserves for the whole context: ManifoldKV's
+        # bf16 scratch, every rank's own (`facts.kv_scratch_bytes`).
+        beside = overhead + F.kv_scratch_bytes(facts, dtype, req.context, max(degree, 1)) * max(degree, 1)
+        short = weights + kv + beside - budget
         offloaded = 0.0
         cache = _expert_cache(req, facts)
         if (short > 0 or (cache and short > -EXPERT_CACHE_MARGIN * budget)) and offloadable > 0:
@@ -338,7 +341,7 @@ def render(name: str, req: Requirements, model: CatalogueEntry, quant: Catalogue
             k, n = F.top_k(facts), F.routed_experts(facts)
             working = experts * k / n if k and n else experts
             on_disk = min(short - offloaded, max(experts - hosted - working, 0.0))
-        est = Estimate(weights, kv, overhead, offloaded, budget, on_disk)
+        est = Estimate(weights, kv, beside, offloaded, budget, on_disk)
         config, notes = _config(name, req, model, quant, facts, slot, degree, vision,
                                 dtype, offloaded, ngram_revision,
                                 processor or facts.get("processor"), parts, drafter,

@@ -532,6 +532,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                    quality_refs: dict | None = None, speedup_before: float | None = None,
                    speculation_before: dict | None = None,
                    measured_base: tuple[Attempt, EngineConfig] | None = None,
+                   kv_scratch: Callable[[str, int, int], float] | None = None,
                    learn_speculation: Callable[[dict], None] | None = None,
                    ) -> SlotResult:
     """Fit an intent to one slot (`docs/design/intents.md`, "Bounds and priorities").
@@ -672,6 +673,9 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
     # Not where every rank holds all of it -- an MLA latent (`facts.kv_replicated`).
     kv_degree = 1 if slot.any_of or not kv_split else max(len(slot.gpus), 1)
     kv_bytes, kv_shape = per_rank(kv_bytes, kv_shape, kv_degree)
+    # What a KV type's backend reserves beside its cache at a context, GiB, a rank: its
+    # scratch for the whole context (`facts.kv_scratch_bytes`), not a fixed workspace.
+    scratch = (lambda d, ctx: kv_scratch(d, ctx, kv_degree) / GiB) if kv_scratch else None
     # The tokens a step schedules by vLLM's default for the slot's card, where neither the
     # configuration nor the engine says: what a sliding layer holds past its window.
     cards = [g for g in getattr(manager, "gpus", ()) if g.index in slot.gpus]
@@ -1393,7 +1397,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         still short of what it needed. Muse-Glimmer's 16-bit start held 33,951 tokens of
         68,623: fp8 at twice that is short, and nvfp4 behind FlashInfer's 0.76 GiB holds a
         tenth of it -- both started, on two quants (the user, 2026-12-18)."""
-        costs = {**(backend_before or {}), **backend_costs(result.attempts, backend_before, backends_before)}
+        costs = {**(backend_before or {}), **backend_costs(result.attempts, backend_before, backends_before, scratch)}
         for a in result.attempts:
             if not (a.n > 0 and a.quant == rep_key and a.outcome == SHORT and a.tokens
                     and a.need and a.kv_cache_dtype != dtype
@@ -1401,6 +1405,8 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                 continue
             held = a.tokens * F.KV_DTYPE_BYTES[a.kv_cache_dtype] / F.KV_DTYPE_BYTES[dtype]
             extra = max(costs.get(dtype, 0.0) - costs.get(a.kv_cache_dtype, 0.0), 0.0)
+            if scratch is not None and a.context:
+                extra = max(extra + scratch(dtype, a.context) - scratch(a.kv_cache_dtype, a.context), 0.0)
             if extra and a.kv_gib:
                 held *= max(a.kv_gib - extra, 0.0) / a.kv_gib
             if held < a.need:
@@ -1516,7 +1522,8 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                       floor=kv_bytes(dtype) if kv_bytes else None,
                       sliding_shape=kv_shape(dtype) if kv_shape else None, batched=batched)
         grid2 = replace(grid2, backend={**(backend_before or {}),
-                                        **backend_costs(result.attempts, backend_before, backends_before)})
+                                        **backend_costs(result.attempts, backend_before, backends_before, scratch)},
+                        scratch=scratch)
         if grid2.experts is None:
             return _replace(points, C.measured(tag2(C.Point(dtype, req.context, missed is None,
                                                             missed)),
@@ -1700,7 +1707,8 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                      batched=batched)
         # What each KV type's backend costs, as this fit's starts measured it or an earlier
         # fit's did: out of the KV's room, before predicting it (`backend_costs`).
-        grid = replace(grid, backend={**(backend_before or {}), **backend_costs(result.attempts, backend_before, backends_before)})
+        grid = replace(grid, backend={**(backend_before or {}), **backend_costs(result.attempts, backend_before, backends_before, scratch)},
+                       scratch=scratch)
         # Short at the floor is short for the quant measured; another's weights may leave
         # room. Refused is refused for every quant.
         refused = [d for d, a in failed.items() if a.outcome == FAILED]
@@ -1944,7 +1952,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         # And which backend each KV type gets -- a start redone on another for a speculator
         # included, for the next fit to choose before it starts.
         seen = {**seen_backends, **backends_of(result.attempts)}
-        costs = backend_costs(result.attempts, backend_before, backends_before)
+        costs = backend_costs(result.attempts, backend_before, backends_before, scratch)
         if learn_backend is not None and (costs or seen):
             learn_backend(costs, seen)
         # And what a speculator's backends would not take, or were given unforced.
@@ -2085,7 +2093,8 @@ def backends_of(attempts: list[Attempt]) -> dict[str, str]:
 
 
 def backend_costs(attempts: list[Attempt], known: dict[str, float] | None = None,
-                  backends: dict[str, str] | None = None) -> dict[str, float]:
+                  backends: dict[str, str] | None = None,
+                  scratch: Callable[[str, int], float] | None = None) -> dict[str, float]:
     """What a KV type's attention backend costs past the profile run, GiB, by type, from a
     fit's starts -- one slot, one budget. What vLLM's profile accounts for -- memory consumed
     (weights and what is not torch's), graphs -- and what is free after warmup come to the
@@ -2114,6 +2123,11 @@ def backend_costs(attempts: list[Attempt], known: dict[str, float] | None = None
             # 0.32 GiB at 32K, 0.70 at 128K, the same 3.75 GiB free, and counted it halved
             # FlashInfer's 0.76 GiB (the user, 2026-12-18).
             total = sum(m[k] for k in MEMORY_FACTS if k != "peak_activation_gib")
+            # And what its backend reserved for the context, which grows with it and is
+            # priced apart (`scratch`): the gap left is the workspace alone -- ManifoldKV's
+            # 0.04-0.06 GiB, not the 2.03 its scratch at 1M came to (2026-12-30).
+            if scratch is not None and a.context:
+                total += scratch(a.kv_cache_dtype, a.context)
             totals[a.kv_cache_dtype] = max(totals.get(a.kv_cache_dtype, 0.0), total)
     measured: dict[str, float] = {}
     # The backends each type ran on here -- given or chosen, its drafter's with them -- else

@@ -170,6 +170,32 @@ def layer_bytes(facts: dict, dtype: str = "auto") -> tuple[float, float]:
     return 2 * full_kv * full_head * per, 2 * kv_heads * head * per
 
 
+#: KV types whose backend dequantizes a continuation's whole cached context into bf16
+#: scratch, reserved at startup for `max_model_len` (`manifold_kv`'s `_reserve_workspace`:
+#: K and V, a buffer each per head shape, every layer of the shape sharing it).
+SCRATCH_KV_PREFIXES = ("manifold_",)
+#: The plugin's allocation granule for it, tokens: at least one, rounded up to whole ones.
+SCRATCH_GRANULE = 8192
+
+
+def kv_scratch_bytes(facts: dict, dtype: str, context: int, degree: int = 1) -> float:
+    """What a KV type's backend reserves beside its cache, a rank, at `context`: for
+    ManifoldKV, a bf16 K and V of the whole context at each head shape its layers have --
+    4 bytes x context x KV heads (a rank's) x head size. Not a fixed workspace: learned as
+    one, Laguna-S's 1M context priced it 2.03 GiB at every length, where it is 2 KB a token
+    (the user, 2026-12-30). 0 for any other type, and for MLA, whose latent it does not take."""
+    if not dtype.startswith(SCRATCH_KV_PREFIXES) or mla(facts) or context <= 0:
+        return 0.0
+    c = text_config(facts)
+    head = int(c.get("head_dim") or (c.get("hidden_size", 0) // max(c.get("num_attention_heads", 1), 1)))
+    kv_heads = int(c.get("num_key_value_heads") or c.get("num_attention_heads") or 0)
+    shapes = {(int(c.get("num_global_key_value_heads") or kv_heads), int(c.get("global_head_dim") or head))}
+    if layer_kinds(facts)["sliding"]:
+        shapes.add((kv_heads, head))
+    tokens = -(-max(context, SCRATCH_GRANULE) // SCRATCH_GRANULE) * SCRATCH_GRANULE
+    return float(sum(4 * tokens * max(h // max(degree, 1), 1) * d for h, d in shapes))
+
+
 def qk_norm(facts: dict) -> bool:
     """Whether its attention normalizes Q and K with gains of their own (`facts_probe`)."""
     return facts.get("qk_norm") is True

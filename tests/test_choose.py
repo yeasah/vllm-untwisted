@@ -514,3 +514,19 @@ def test_a_quant_s_weights_are_spread_over_the_cards_its_base_ran_across():
     v = C.Variant("6.00", 6.0, weights_gib=5.9)
     assert C.rebase(two, v).tokens == C.rebase(one, C.replace(v, weights_gib=2.95)).tokens
     assert C.rebase(two, v).tokens > 2 * C.rebase(one, v).tokens
+
+
+def test_a_point_is_charged_its_backend_s_scratch_at_its_own_context():
+    """ManifoldKV's scratch grows with the context: at 1M it takes 2 GiB that at 32K it does
+    not -- a resident model's tokens fewer by it, not by a fixed figure at every length."""
+    from dataclasses import replace
+    from vllm_untwisted import choose as C
+    base = C.Base("auto", 32768, 1.0, 400_000, token_bytes=64 * 1024)
+    scratch = lambda d, ctx: (2.0 * ctx / 1048576) if d.startswith("manifold") else 0.0  # noqa: E731
+    plain = C.point(base, "manifold_4b4b", 32768, max_slowdown=1.0)
+    near = C.point(replace(base, scratch=scratch), "manifold_4b4b", 32768, max_slowdown=1.0)
+    far = C.point(replace(base, scratch=scratch), "manifold_4b4b", 262144, max_slowdown=1.0)
+    assert near.kv_tokens < plain.kv_tokens and far.kv_tokens < near.kv_tokens
+    # Half a GiB at 256K: that share of the base's pool, 400K tokens at 64 KB.
+    pool = 400_000 * 64 * 1024
+    assert (plain.kv_tokens - far.kv_tokens) / plain.kv_tokens == pytest.approx(0.5 * 2**30 / pool, rel=0.01)

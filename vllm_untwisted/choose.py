@@ -33,7 +33,7 @@ What no priority settles goes to the better quant first.
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field, replace
 
 from vllm_untwisted import decode_cost as D
@@ -182,6 +182,9 @@ class Base:
     #: KV a token against what it measured, for a variant whose KV grows otherwise: a
     #: speculator's drafter adds its own layers' (`Variant.kv_ratio`).
     kv_scale: float = 1.0
+    #: What a KV type's backend reserves beside its cache at a context, GiB, a rank -- not a
+    #: fixed workspace, which `backend` is: ManifoldKV's scratch (`facts.kv_scratch_bytes`).
+    scratch: Callable[[str, int], float] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -387,6 +390,10 @@ def point(base: Base, dtype: str, context: int, *, max_slowdown: float,
         reserve = held_to
     # The KV type's backend, against the base's: what it takes before the KV gets any.
     extra = max(base.backend.get(dtype, 0.0) - base.backend.get(base.kv_cache_dtype, 0.0), 0.0)
+    if base.scratch is not None:
+        # At this context, against what the base's own start reserved at its own.
+        extra = max(extra + base.scratch(dtype, context)
+                    - base.scratch(base.kv_cache_dtype, base.context), 0.0)
     if base.experts is None:
         capacity = (_held(base, ratio, context) if _sliding(base)
                     else int(base.tokens / ratio))
