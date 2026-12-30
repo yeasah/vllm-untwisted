@@ -349,6 +349,7 @@ pre.diff .difffold { color: var(--muted); font-style: italic; }
 .prioritylist li:last-child .handle { cursor: default; }
 .prioritylist .moves { margin-left: auto; }
 .prioritylist input[type="number"] { width: 5em; }
+.priorities .restore { margin-left: auto; }
 /* A fit's priorities, each met or short. */
 .itemsmet { list-style: none; padding: 0; margin: 6px 0; }
 .itemsmet li { padding: 1px 0; }

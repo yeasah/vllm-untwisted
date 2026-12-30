@@ -1,6 +1,7 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { EvalMember } from "../api/client";
+import { responses, serve } from "../test-setup";
 import { said } from "./ConcurrencyEditor";
 import { DEFAULT_PRIORITIES, lint, PriorityList, type PriorityItem } from "./PriorityList";
 import type { QualityContext } from "./QualityEditor";
@@ -178,5 +179,35 @@ describe("priority list, dragged", () => {
     expect(list.get()).toBe(DEFAULT_PRIORITIES);
     expect(rows().map((li) => li.className)).not.toContain("dragging");
     expect((rows()[0].querySelector("select") as HTMLSelectElement).value).toBe("context");
+  });
+});
+
+describe("priority list, restored to the defaults", () => {
+  afterEach(() => { delete responses["/api/priorities/default"]; });
+
+  it("asks before replacing the whole list, and offers nothing already the defaults", async () => {
+    mount();
+    expect((screen.getByText("restore defaults") as HTMLButtonElement).disabled).toBe(true);
+    cleanup();
+    const changed = mount([{ attribute: "performance", target: 0.9 }, { attribute: "quality", best: true }]);
+    fireEvent.click(screen.getByText("restore defaults"));
+    expect(screen.getByText(/replace the whole list with the defaults\?/)).toBeTruthy();
+    fireEvent.click(screen.getByText("cancel"));
+    expect(changed.get()[0]).toEqual({ attribute: "performance", target: 0.9 });   // asked, not done
+    fireEvent.click(screen.getByText("restore defaults"));
+    fireEvent.click(screen.getByText("restore"));
+    expect(changed.get()).toEqual(DEFAULT_PRIORITIES);
+    expect((screen.getByText("restore defaults") as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("restores the manager's defaults as they are now, not this page's copy of them", async () => {
+    const now: PriorityItem[] = [{ attribute: "context", target: 65536 }, { attribute: "quality", best: true, measure: "bpw" }];
+    serve("/api/priorities/default", now);
+    const list = mount();
+    // Its copy no longer the defaults: offered once the manager has said.
+    await waitFor(() => expect((screen.getByText("restore defaults") as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByText("restore defaults"));
+    fireEvent.click(screen.getByText("restore"));
+    expect(list.get()).toEqual(now);
   });
 });

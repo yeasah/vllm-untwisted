@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { api } from "../api/client";
 import { ConcurrencyEditor } from "./ConcurrencyEditor";
 import { Modal } from "./Modal";
 import { formatMetric, shortLabel } from "./QualityChart";
@@ -113,6 +114,15 @@ export function lint(items: PriorityItem[]): string[] {
   return out;
 }
 
+/** Whether two lists ask the same, however their keys fell. */
+function same(a: PriorityItem[], b: PriorityItem[]): boolean {
+  const norm = (v: unknown): unknown => Array.isArray(v) ? v.map(norm)
+    : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).sort(([x], [y]) => x.localeCompare(y))
+      .map(([key, x]) => [key, norm(x)]))
+    : v;
+  return JSON.stringify(norm(a)) === JSON.stringify(norm(b));
+}
+
 function k(n: number): string {
   return n >= 1024 * 1024 ? `${n / 1024 / 1024}M` : `${n / 1024}K`;
 }
@@ -120,7 +130,7 @@ function k(n: number): string {
 /** An intent's priorities, in order: each an attribute and what to reach for, met top to
  * bottom; dragged by its handle, or moved with its arrows; the last the best possible of
  * something, always. */
-export function PriorityList({ items, onChange, contexts, measures = ["bpw"], quality, adapters }: {
+export function PriorityList({ items, onChange, contexts, measures = ["bpw"], quality, adapters, defaults: given }: {
   items: PriorityItem[];
   onChange: (items: PriorityItem[]) => void;
   /** The contexts the model takes, for context's selector. */
@@ -131,12 +141,24 @@ export function PriorityList({ items, onChange, contexts, measures = ["bpw"], qu
   quality?: QualityContext;
   /** The adapters the intent's modes use, by name: concurrency's LoRAs in a batch. */
   adapters?: string[];
+  /** The manager's defaults, where the page has them already: else asked for here. */
+  defaults?: PriorityItem[];
 }) {
   // An item being dragged, and where it would land: the list is shown in that order as it
   // goes, so where a drop puts it is what is on screen before letting go.
   const [drag, setDrag] = useState<{ from: number; to: number } | null>(null);
   // The item whose editor is open: quality's and concurrency's are too much for a row.
   const [editing, setEditing] = useState<number | null>(null);
+  // What a new intent starts with, as the manager has it now -- this copy until it says: a
+  // list gone down a path that did not work out goes back to it, and one made before the
+  // defaults changed takes the new. The whole list replaced: asked first.
+  const [asked, setAsked] = useState<PriorityItem[]>(DEFAULT_PRIORITIES);
+  useEffect(() => {
+    if (!given) api.defaultPriorities().then((d) => d.length && setAsked(d)).catch(() => {});
+  }, [given]);
+  const defaults = given ?? asked;
+  const [restoring, setRestoring] = useState(false);
+  const atDefaults = same(items, defaults);
   const ctx: QualityContext = quality ?? { bits: [], defaultBits: null };
   /** The most context the list asks for above item `i`, for concurrency's arithmetic. */
   const contextBy = (i: number) => Math.max(0, ...items.slice(0, i)
@@ -264,6 +286,19 @@ export function PriorityList({ items, onChange, contexts, measures = ["bpw"], qu
                   onClick={() => onChange([...items.slice(0, last), fresh(a, contexts), items[last]])}>
             + {ATTRIBUTE_LABELS[a]}</button>
         ))}
+        <span className="restore">
+          {!restoring ? (
+            <button className="add" disabled={atDefaults} onClick={() => setRestoring(true)}
+                    title={atDefaults ? "the list is the defaults already" : "replace the whole list with what a new model starts with"}>
+              restore defaults</button>
+          ) : (
+            <span className="confirm">
+              replace the whole list with the defaults? What it asks now is lost.{" "}
+              <button onClick={() => { setRestoring(false); setEditing(null); onChange(defaults); }}>restore</button>
+              <button className="add" onClick={() => setRestoring(false)}>cancel</button>
+            </span>
+          )}
+        </span>
       </div>
       {warnings.map((w) => <p key={w} className="warn">{w}</p>)}
       {editing !== null && items[editing] && !items[editing].best && (

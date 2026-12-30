@@ -197,6 +197,12 @@ export function Guide({ edit = false }: { edit?: boolean }) {
   const { model, quant, revision, features, offloadGib, slot, bounds, handle, name, pinned,
           quantMode, rule, lines } = draft;
   const [error, setError] = useState<string | null>(null);
+  // What a new intent starts with, as the manager has it -- this page's copy until it says,
+  // or if it cannot. A draft whose list is not yet its own follows it: changed on the
+  // manager, the next new model starts from the new.
+  const [defaults, setDefaults] = useState<PriorityItem[]>(DEFAULT_PRIORITIES);
+  useEffect(() => { api.defaultPriorities().then((d) => d.length && setDefaults(d)).catch(() => {}); }, []);
+  const priorities = draft.priorities ?? defaults;
 
   // -- what ---------------------------------------------------------------------------
   const [catalogue, setCatalogue] = useState<CatalogueModel[]>([]);
@@ -450,7 +456,7 @@ export function Guide({ edit = false }: { edit?: boolean }) {
   // The adapters the chosen modes use, each once: how many a batch could ever mix.
   const loraIds = [...new Set(draft.modes.map(loraOf).filter((l): l is string => !!l))];
   // LoRAs one batch may mix: the list's concurrency item's (`requirements.batch_loras`).
-  const batchLoras = ((draft.priorities ?? DEFAULT_PRIORITIES)
+  const batchLoras = (priorities
     .find((p) => p.attribute === "concurrency" && !p.best)?.target as { loras?: number } | undefined)?.loras ?? 1;
   // Whether it sees images is the model's own: its checkpoint, not whichever quant was
   // last looked at -- which, a moment after choosing another model, is still the old one's.
@@ -513,7 +519,7 @@ export function Guide({ edit = false }: { edit?: boolean }) {
       steady_slowdown: draft.steadySlowdown ?? 0.02,
       speculator,
       choose_speculator: !speculator && !!draft.chooseSpeculator && specModels.length > 0,
-      priorities: draft.priorities ?? DEFAULT_PRIORITIES,
+      priorities,
       floor_context: floorContext,
     };
   };
@@ -609,14 +615,14 @@ export function Guide({ edit = false }: { edit?: boolean }) {
   useEffect(() => {
     if (!survey || survey.state !== "done") return;
     const t = setTimeout(() => {
-      api.evaluate(survey.id, { ...bounds, priorities: draft.priorities ?? DEFAULT_PRIORITIES,
+      api.evaluate(survey.id, { ...bounds, priorities,
                                 floor_context: floorContext,
                                 ...(ruled ? { select, quants: pinnedQuant ? [pinnedQuant] : null } : {}) })
         .then(setEvaluation).catch((e) => setError(e.message));
     }, 120);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bounds, survey, selectKey, pinnedQuant, draft.priorities, floorContext]);
+  }, [bounds, survey, selectKey, pinnedQuant, priorities, floorContext]);
   const surveyStale = !!survey && !!draft.surveyKey && draft.surveyKey !== surveyKey;
   const [shownQuant, setShownQuant] = useState<string | null>(null);
   // The quant whose grid is shown: the one asked for while the rule still allows it, else
@@ -714,7 +720,7 @@ export function Guide({ edit = false }: { edit?: boolean }) {
     if (same(was.slice(-2), now.slice(-2))) return null;
     // A new handle or name changes nothing measured.
     const rest = (a: unknown[]) => a.filter((_, i) => i !== 1 && i !== 2 && i < a.length - 2);
-    return { priorities: draft.priorities ?? DEFAULT_PRIORITIES, floor_context: floorContext,
+    return { priorities, floor_context: floorContext,
              otherChanged: !same(rest(was), rest(now)) };
   })();
   const dirtyNow = useRef(dirty);
@@ -1046,7 +1052,7 @@ export function Guide({ edit = false }: { edit?: boolean }) {
           model fits a small card as well as a large one, getting more of the list on the larger.
           Nothing here is a hard limit; the quant above is the one choice that is.
         </p>
-        <PriorityList items={draft.priorities ?? DEFAULT_PRIORITIES}
+        <PriorityList items={priorities} defaults={defaults}
                       onChange={(items) => update({ priorities: items })}
                       contexts={contextChoices}
                       measures={evals?.available ? ["bpw", "kld", "retention", "confident_errors"] : ["bpw"]}

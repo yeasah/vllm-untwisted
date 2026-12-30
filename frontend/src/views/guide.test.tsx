@@ -803,6 +803,27 @@ describe("an edit of a model whose modes are adapters from the hub", () => {
   });
 });
 
+describe("a new model's priorities", () => {
+  it("start from the manager's defaults as they are now, not this page's copy", async () => {
+    const { created } = setup();
+    const now = [{ attribute: "context", target: 65536 }, { attribute: "performance", target: 0.8 },
+                 { attribute: "quality", best: true, measure: "bpw" }];
+    serve("/api/priorities/default", now);
+    try {
+      render(<Guide />);
+      await chooseModel();
+      fireEvent.click(screen.getByText(/· Priorities$/));
+      await waitFor(() => expect((screen.getAllByLabelText("context")[0] as HTMLSelectElement).value).toBe("65536"));
+      fireEvent.change(screen.getByPlaceholderText("e.g. coder"), { target: { value: "coder" } });
+      fireEvent.click(screen.getByText("Create it"));
+      await waitFor(() => expect(created.length).toBe(1));
+      expect((created[0].requirements as { priorities: unknown }).priorities).toEqual(now);
+    } finally {
+      delete (await import("../test-setup")).responses["/api/priorities/default"];
+    }
+  });
+});
+
 describe("the quant pane, reading", () => {
   it("says it is reading the model's quants until they come", async () => {
     setup();

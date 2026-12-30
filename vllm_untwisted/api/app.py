@@ -3578,6 +3578,14 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                 out["check"] = str(exc)
         return out
 
+    @api.get("/priorities/default")
+    def default_priorities() -> list[dict]:
+        """The list a new intent starts with (`priorities.DEFAULT`): what "restore defaults"
+        puts back -- these, as they are now, so an intent made before they changed can take
+        them up."""
+        from vllm_untwisted import priorities as P
+        return [p.to_doc() for p in P.DEFAULT]
+
     @api.get("/settings/default")
     def default_status() -> dict:
         """The default model's keeper: which model, and why it is not running if not."""

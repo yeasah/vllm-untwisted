@@ -1,6 +1,7 @@
 // The manager's API, typed from its own OpenAPI schema (`npm run api` regenerates
 // schema.ts). Endpoints that answer with plain dicts are typed here by hand, as narrowly as
 // the views need -- each is a place the schema could say more.
+import type { PriorityItem } from "../components/PriorityList";
 import type { components } from "./schema";
 
 export type Engine = components["schemas"]["EngineOut"];
@@ -740,6 +741,8 @@ export const api = {
   settings: () => call<Settings>("GET", "/api/settings"),
   setSettings: (body: Partial<Settings>) => call<Settings>("PATCH", "/api/settings", body),
   defaultStatus: () => call<{ intent: string | null; why: string | null }>("GET", "/api/settings/default"),
+  /** The priorities a new intent starts with, as the manager has them now. */
+  defaultPriorities: () => call<PriorityItem[]>("GET", "/api/priorities/default"),
   /** Each slot's fit chosen from again by another list, no start (an edit not saved). */
   previewFits: (intent: string, body: { priorities: unknown[]; floor_context: number | null }) =>
     call<FitPreview[]>("POST", `/api/intents/${encodeURIComponent(intent)}/fits/preview`, body),

@@ -293,6 +293,13 @@ async def test_intents_and_slots_over_http(client):
     assert (await client.delete("/api/configs/fake")).status_code == 409
 
 
+async def test_the_default_priorities_are_the_ones_a_new_intent_starts_with(client):
+    from vllm_untwisted import priorities as P
+    r = await client.get("/api/priorities/default")
+    assert r.status_code == 200
+    assert P.from_doc(r.json()) == P.DEFAULT
+
+
 async def test_settings_over_http(client):
     assert (await client.get("/api/settings")).json()["switch_idle_minutes"] == 5.0
     r = await client.patch("/api/settings", json={"idle_release_minutes": 10})
