@@ -4206,3 +4206,21 @@ async def test_a_rule_whose_every_type_is_refused_says_so_and_does_not_fail(choo
     assert not done.data.get("error"), done.data["error"]
     [f] = (await c.get("/api/intents/Coder/fits")).json()
     assert f["config"] is None
+
+
+async def test_throughput_mode_is_the_concurrency_item_s_once_it_is_met(box):
+    """Asked of the item, and two at once met: throughput mode -- below the four past which
+    it is always on. Not asked: off at two (the user, 2026-12-30)."""
+    from vllm_untwisted.priorities import Priority
+    c, store, app = box
+    req = store.get_intent("Coder").requirements
+    for asked, mode in ((True, "throughput"), (False, None)):
+        store.update_intent("Coder", requirements=dataclasses.replace(req, priorities=(
+            Priority("concurrency", {"sequences": 2, "kv_reserve": 1.0, "throughput": asked}),
+            Priority("context"))))
+        await run_fit(c, app, slot="card0")
+        kept = store.get("Coder @ card0").config
+        assert kept.option("max_num_seqs") == 2 and kept.option("performance_mode") == mode
+        [f] = (await c.get("/api/intents/Coder/fits")).json()
+        conc = next(i for i in f["items"] if i["item"]["attribute"] == "concurrency")
+        assert conc["met"] and ("throughput mode" in conc["achieved_said"]) == asked

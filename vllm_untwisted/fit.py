@@ -616,6 +616,16 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                        if speculator_of(p.quant) == fresh else p for p in out]
         return out
 
+    asked_conc = P.concurrency_target(items) if items else None
+
+    def throughput_at(sequences: int) -> bool:
+        """vLLM's throughput mode, at so many at once: past `THROUGHPUT_PAST` always -- the
+        expert cache scales poorly past it without -- and where the list's concurrency item
+        asks it, once the item is met (the user, 2026-12-30)."""
+        return sequences > R.THROUGHPUT_PAST or bool(
+            asked_conc and asked_conc.get("throughput")
+            and sequences >= int(asked_conc["sequences"]))
+
     # What a start measuring a base must hold: by a list, only the floor, at one request --
     # concurrency is an item like any other, predicted from the base, not a bound it must
     # meet to be measured at all.
@@ -684,8 +694,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
             for c in cands:
                 config = c.config.with_options(
                     max_model_len=req.context, max_num_seqs=req.concurrency,
-                    performance_mode="throughput" if req.concurrency > R.THROUGHPUT_PAST
-                    else None)
+                    performance_mode="throughput" if throughput_at(req.concurrency) else None)
                 if "EXL3_KV_RESERVE" in config.env:
                     dtype = config.option("kv_cache_dtype") or "auto"
                     planned = F.shaped_reserve(shape_for(key, dtype),
@@ -1749,7 +1758,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                 need = replace(need, concurrency=top.sequences, kv_reserve=top.reserve)
                 config = config.with_options(
                     max_num_seqs=top.sequences,
-                    performance_mode="throughput" if top.sequences > R.THROUGHPUT_PAST else None)
+                    performance_mode="throughput" if throughput_at(top.sequences) else None)
                 if "EXL3_KV_RESERVE" in config.env:
                     # As the promise is judged: with sliding layers, a window a request.
                     planned = F.shaped_reserve(shape_for(top.quant, top.kv_cache_dtype),
@@ -2818,6 +2827,9 @@ def _provides(store: Store, config_id: str | None, winning: Attempt | None,
             "offload_gib": c.option("cpu_offload_gb") or 0,
             "offload_params": list(c.option("cpu_offload_params") or []),
             "tokens": winning.tokens, "slowdown": winning.slowdown,
+            # LoRAs one batch may mix, and throughput mode: the concurrency item's to judge.
+            **({"loras": int(c.option("max_loras") or 1)} if c.option("enable_lora") else {}),
+            **({"throughput": True} if c.option("performance_mode") == "throughput" else {}),
             **({"speedup": gain} if (gain := kept_speedup(winning)) is not None else {}),
             # The speculator it runs, as a requirement names one: the fit's choice, or the
             # intent's own -- what later fits learn its speedup by.
@@ -2959,9 +2971,14 @@ def items_met(items, kept: dict | None, quality_default: float | None = None,
             met = None if t is None else P.KV_LADDER.index(got) <= P.KV_LADDER.index(t)
         elif a == "concurrency":
             s_, r_ = kept.get("sequences") or 1, kept.get("kv_reserve") or 1.0
-            got, said = (s_, r_), f"{s_} at once, {r_:g}x the KV"
+            l_ = kept.get("loras") or 1
+            got = (s_, r_)
+            said = (f"{s_} at once, {r_:g}x the KV" + (f", {l_} LoRAs a batch" if l_ > 1 else "")
+                    + (", throughput mode" if kept.get("throughput") else ""))
+            # LoRAs in a batch, where it serves any: none served, none to mix.
             met = None if t is None else (s_ >= t["sequences"]
-                                          and r_ >= t.get("kv_reserve", 1.0) - 1e-9)
+                                          and r_ >= t.get("kv_reserve", 1.0) - 1e-9
+                                          and ("loras" not in kept or l_ >= t.get("loras", 1)))
         else:   # quality
             measure = item.measure or "bpw"
             got = bits if measure == "bpw" else scores.get(measure)
@@ -3157,8 +3174,8 @@ def assess(fit, intent: Intent, slot: Slot | None, *, lora_rank=UNKNOWN,
 
     floor("context", req.context, then.context, kept.get("context"))
     floor("sequences", req.concurrency, then.concurrency, kept.get("sequences"))
-    if req.loras < then.loras and fit.doc.get("lora_rank") is not None:
-        better.append(f"LoRAs in a batch needed fell from {then.loras} to {req.loras}")
+    if req.batch_loras < then.batch_loras and fit.doc.get("lora_rank") is not None:
+        better.append(f"LoRAs in a batch needed fell from {then.batch_loras} to {req.batch_loras}")
     need = need_tokens(req)
     if kept.get("tokens") is not None and need > kept["tokens"]:
         short(f"it needs {need:,} tokens of KV now; the fit measured {kept['tokens']:,}")

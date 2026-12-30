@@ -131,7 +131,7 @@ def floor_context(use: str | None, override: int | None = None) -> int:
 
 
 def migrate(*, context: int, concurrency: int, kv_reserve: float, max_slowdown: float,
-            prefer, select: dict | None) -> tuple[Priority, ...]:
+            prefer, select: dict | None, loras: int = 1) -> tuple[Priority, ...]:
     """The list that says what bounds and an order of priorities said: each floor and
     ceiling a target, in the order they bound -- context, quality, performance, concurrency
     -- and what was preferred above them, best possible, in its order. Ended with a best
@@ -149,7 +149,8 @@ def migrate(*, context: int, concurrency: int, kv_reserve: float, max_slowdown: 
                                 limit.get("metric")))
     out.append(Priority("performance", round(1.0 - float(max_slowdown), 4)))
     out.append(Priority("concurrency", {"sequences": int(concurrency),
-                                        "kv_reserve": float(kv_reserve)}))
+                                        "kv_reserve": float(kv_reserve),
+                                        **({"loras": int(loras)} if loras > 1 else {})}))
     rank = sel.get("rank_by") or "bpw"
     for dim in prefer or ():
         out.append(Priority("quality", None, "bpw" if rank == "bits" else rank)
@@ -157,6 +158,13 @@ def migrate(*, context: int, concurrency: int, kv_reserve: float, max_slowdown: 
     if not out[-1].best:
         out.append(Priority("performance"))
     return tuple(out)
+
+
+def concurrency_target(items) -> dict | None:
+    """What the list's first concurrency item asks: sequences, KV reserve, LoRAs in a batch,
+    throughput mode -- None without one."""
+    return next((dict(p.target) for p in items if p.attribute == "concurrency" and not p.best),
+                None)
 
 
 def check(items) -> None:
@@ -199,6 +207,12 @@ def _check_target(p: Priority) -> None:
         if not 1.0 <= float(reserve) <= t["sequences"]:
             raise ValueError(f"a KV reserve is one context to one a sequence (1 to "
                              f"{t['sequences']}), not {reserve}")
+        loras = t.get("loras", 1)
+        if isinstance(loras, bool) or not isinstance(loras, int) or not 1 <= loras <= t["sequences"]:
+            raise ValueError(f"LoRAs in one batch are 1 to its sequences ({t['sequences']}), "
+                             f"not {loras!r}")
+        if not isinstance(t.get("throughput", False), bool):
+            raise ValueError(f"throughput mode is on or off, not {t['throughput']!r}")
     elif p.attribute == "quality":
         ok = t == DEFAULT_QUALITY or (isinstance(t, (int, float)) and not isinstance(t, bool)
                                       and t >= 0) or (isinstance(t, dict)
@@ -234,8 +248,10 @@ def _beyond(p: Priority, before) -> bool:
         if p.attribute == "kv_precision":
             return KV_LADDER.index(t) < KV_LADDER.index(before)
         if p.attribute == "concurrency":
-            return (t["sequences"], t.get("kv_reserve", 1.0)) > \
-                (before["sequences"], before.get("kv_reserve", 1.0))
+            return (t["sequences"], t.get("kv_reserve", 1.0), t.get("loras", 1),
+                    bool(t.get("throughput"))) > \
+                (before["sequences"], before.get("kv_reserve", 1.0), before.get("loras", 1),
+                 bool(before.get("throughput")))
         if p.attribute == "quality" and (t == DEFAULT_QUALITY or before == DEFAULT_QUALITY
                                          or isinstance(t, dict) or isinstance(before, dict)):
             return True       # not comparable here: taken as meant
@@ -253,7 +269,9 @@ def said(p: Priority) -> str:
         return f"best {name}"
     t = p.target
     if p.attribute == "concurrency":
-        return f"concurrency {t['sequences']} at {t.get('kv_reserve', 1.0):g}x"
+        return (f"concurrency {t['sequences']} at {t.get('kv_reserve', 1.0):g}x"
+                + (f", {t['loras']} LoRAs a batch" if t.get("loras", 1) > 1 else "")
+                + (", throughput mode" if t.get("throughput") else ""))
     if p.attribute == "context":
         return f"context {t // 1024}K" if t % 1024 == 0 else f"context {t:,}"
     if p.attribute == "performance":

@@ -138,7 +138,16 @@ class Requirements:
         from vllm_untwisted import priorities as P
         return self.priorities or P.migrate(
             context=self.context, concurrency=self.concurrency, kv_reserve=self.kv_reserve,
-            max_slowdown=self.max_slowdown, prefer=self.prefer, select=self.select)
+            max_slowdown=self.max_slowdown, prefer=self.prefer, select=self.select,
+            loras=self.loras)
+
+    @property
+    def batch_loras(self) -> int:
+        """LoRAs one batch may mix (`max_loras`): what the list's concurrency item asks,
+        where the intent has a list of its own -- else the bounds' figure, as stored."""
+        from vllm_untwisted import priorities as P
+        target = P.concurrency_target(self.priorities) if self.priorities else None
+        return int(target.get("loras", 1)) if target is not None else self.loras
 
     def to_doc(self) -> dict:
         """As stored and as the API states it: bounds, exclusions, priorities."""

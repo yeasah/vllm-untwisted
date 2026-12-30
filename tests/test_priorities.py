@@ -197,3 +197,21 @@ def test_a_speculator_s_gain_is_performance_and_buys_what_comes_after():
     sped = [replace(p, speedup=1.3) for p in (near, far)]
     assert performance(sped[1]) == pytest.approx(0.78)
     assert best_by(sped, items).context == 131072
+
+
+def test_concurrency_says_its_loras_in_a_batch_and_throughput_mode():
+    """LoRAs one batch may mix, and throughput mode once it is met: concurrency's own, moved
+    from the modes and the bounds (the user, 2026-12-30)."""
+    item = Priority("concurrency", {"sequences": 4, "kv_reserve": 1.0, "loras": 2, "throughput": True})
+    P.check((item, Priority("context")))
+    assert P.said(item) == "concurrency 4 at 1x, 2 LoRAs a batch, throughput mode"
+    with pytest.raises(ValueError, match="LoRAs in one batch"):
+        P.check((Priority("concurrency", {"sequences": 2, "loras": 3}), Priority("context")))
+    with pytest.raises(ValueError, match="throughput mode"):
+        P.check((Priority("concurrency", {"sequences": 2, "throughput": "yes"}), Priority("context")))
+    # A stored intent's figure carried into its list, and read from the list where it has one.
+    old = Requirements.from_doc({"quant": "q", "at_least": {"context": 32768, "sequences": 4,
+                                                            "loras": 3}})
+    assert P.concurrency_target(old.ordered())["loras"] == 3 and old.batch_loras == 3
+    own = Requirements.from_doc({**old.to_doc(), "priorities": P.to_doc((item, Priority("context")))})
+    assert own.batch_loras == 2

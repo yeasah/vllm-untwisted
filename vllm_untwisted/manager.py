@@ -1240,7 +1240,7 @@ class Manager:
         # intent's, whose buffers scale with it times the rank. Every adapter is served
         # either way; with one, a batch runs one at a time. Raised to the intent's, never
         # lowered below the configuration's.
-        want = intent.requirements.loras if intent.requirements is not None else 1
+        want = intent.requirements.batch_loras if intent.requirements is not None else 1
         batch = max(int(config.option("max_loras") or 1), want)
         return {
             **({"max_loras": batch} if batch > 1 else {}),
