@@ -9,7 +9,7 @@ import { PointGrid } from "../components/PointGrid";
 import { handleIssue, newModelInProgress, startNewModel } from "./Guide";
 import { ItemsMet } from "../components/ItemsMet";
 import { bucket } from "./Modes";
-import { kvLabel, listSaid } from "../names";
+import { k, kvLabel } from "../names";
 import type { PriorityItem } from "../components/PriorityList";
 
 interface Requirements {
@@ -23,6 +23,62 @@ interface Requirements {
   priorities?: PriorityItem[];
   offload?: { gib: number; families: string[] };
   select?: Record<string, unknown> | null;
+  features?: { tools?: boolean; reasoning?: boolean; vision?: boolean };
+  speculator?: { method?: string; model?: string } | null;
+  choose_speculator?: boolean;
+}
+
+/** What every fit of a model shares, as the Use pane says it: its use, what it does, and
+ * whether it speculates. */
+function usedAs(req: Requirements): string {
+  const f = req.features ?? {};
+  const does = [f.tools && "tools", f.reasoning && "reasoning", f.vision && "images"].filter(Boolean);
+  const use = typeof req.select?.use === "string" ? req.select.use : null;
+  const spec = req.speculator ? `speculator: ${req.speculator.method ?? "draft"}${req.speculator.model ? ` ${req.speculator.model}` : ""}`
+    : req.choose_speculator ? "speculator: chosen by the fit" : null;
+  return [use, does.length ? does.join(", ") : "text only", spec].filter(Boolean).join(" · ");
+}
+
+/** A slot's fit in a line: the highlights of what it kept -- quant, KV, context, and the KV
+ * past it where that is much more, requests at once, performance, host RAM. */
+export function fitSaid(f: Fit, req: Requirements | null): string {
+  const kept = f.kept;
+  if (!f.config || !kept) return f.unrenderable ? `out of its reach: ${f.unrenderable}` : "nothing fits";
+  const q = kept.quant?.revision ? `${kept.quant.quant ?? req?.quant ?? ""}@${kept.quant.revision}`
+    : req ? `${req.quant}@${req.revision}` : null;
+  const ctx = kept.context ?? 0;
+  const kv = kept.tokens && ctx && kept.tokens >= 1.5 * ctx ? `, ${k(kept.tokens)} tokens of KV` : "";
+  const spec = kept.speculator ? kept.speculator.name ?? kept.speculator.method ?? "draft" : null;
+  const perf = kept.slowdown != null || kept.speedup
+    ? `${Math.round((1 - (kept.slowdown ?? 0)) * (kept.speedup ?? 1) * 100)}% of base`
+      + (spec ? `, ${spec}${kept.speedup ? ` ${kept.speedup}×` : ""}` : "")
+    : spec;
+  return [q, `${kvLabel(kept.kv_cache_dtype ?? "auto")} KV`, `${k(ctx)} context${kv}`,
+          `${kept.sequences ?? 1} at once`, perf,
+          kept.offload_gib ? `${kept.offload_gib} GiB host RAM` : null].filter(Boolean).join(" · ");
+}
+
+/** Each slot's fit of a model, a line each, as the Models page lists it. */
+function FitLines({ intent, req }: { intent: string; req: Requirements }) {
+  const [fits, setFits] = useState<Fit[] | null>(null);
+  const load = useCallback(() => { api.fits(intent).then(setFits).catch(() => setFits([])); }, [intent]);
+  useEffect(load, [load]);
+  useEvents("fit.done", ({ data }) => data.intent === intent && load());
+  useEvents("intent.changed", load);
+  if (!fits) return null;
+  if (!fits.length) return <p className="quiet">not fitted</p>;
+  const latest = [...new Map([...fits].sort((a, b) => a.fitted_at.localeCompare(b.fitted_at))
+    .map((f) => [f.slot, f])).values()];
+  return (
+    <ul className="fitlines">
+      {latest.map((f) => (
+        <li key={f.slot_id ?? f.slot} className={f.stale.length ? "stale" : ""}
+            title={f.stale.length ? `stale: ${f.stale.join("; ")}` : undefined}>
+          <b>{f.slot}</b> · {fitSaid(f, req)}{f.stale.length ? " · stale" : ""}
+        </li>
+      ))}
+    </ul>
+  );
 }
 
 // Why a fit is wanted: never made, stale, or kept while something kept starts from being
@@ -131,18 +187,16 @@ export function Intents() {
                 <Delete intent={i} onDeleted={load} />
               </span>
             </div>
-            {req && (
-              <p>
-                {quantOf(req)} · {listSaid(req.priorities)}
-                {Object.values(req.exclude).flat().length > 0 &&
-                  ` · never ${Object.values(req.exclude).flat().map(kvLabel).join(", ")}`}
+            {/* What every fit shares, then each slot's in a line: what it keeps, not the
+                list it was chosen by (the user, 2026-12-30). */}
+            {req && <p>{usedAs(req)}</p>}
+            {req ? <FitLines intent={i.id} req={req} /> : (
+              <p className="quiet">
+                {i.runs?.length
+                  ? i.runs.map((r) => `${r.configuration}${r.slot ? ` in ${r.slot}` : " (by hand)"}`).join(", ")
+                  : "nothing to run"}
               </p>
             )}
-            <p className="quiet">
-              {i.runs?.length
-                ? i.runs.map((r) => `${r.configuration}${r.slot ? ` in ${r.slot}` : " (by hand)"}`).join(", ")
-                : req ? "not fitted" : "nothing to run"}
-            </p>
             {open === i.id && <Identity intent={i} onChanged={load} />}
             {open === i.id && i.model && <ModesEdit intent={i} onChanged={load} />}
             {open === i.id && (req ? <FitSummary intent={i.id} /> : (

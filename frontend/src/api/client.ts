@@ -56,9 +56,27 @@ export interface Fit {
   max_loras?: number | null;
   /** Each of the intent's priorities against what it kept (`fit.items_met`). */
   items?: ItemMet[];
+  /** What the configuration it kept provides (`fit._provides`). */
+  kept?: Kept | null;
   /** The fit this one replaced, judged by the list as it is now; and what changed since. */
   previous?: PreviousFit | null;
   changes?: string[];
+}
+
+/** What a fit's configuration provides, as it kept it (`fit._provides`). */
+export interface Kept {
+  quant?: { quant?: string | null; revision?: string | null } | null;
+  context?: number | null;
+  sequences?: number | null;
+  kv_cache_dtype?: string;
+  offload_gib?: number;
+  tokens?: number | null;
+  slowdown?: number | null;
+  speedup?: number | null;
+  speculator?: { method?: string; model?: string; name?: string } | null;
+  kv_reserve?: number;
+  loras?: number;
+  throughput?: boolean;
 }
 
 /** A slot's fit chosen from again by another list: the choice, each item, what changes. */

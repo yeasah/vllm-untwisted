@@ -374,3 +374,7 @@ label.field input[type="number"] { width: 6em; }
 .sincelast > summary { cursor: pointer; }
 .sincelast[open] { border-left: 2px solid var(--line); padding-left: 8px; margin: 4px 0; }
 details.preview > summary { cursor: pointer; }
+/* A model's fits on its card: a line a slot. */
+.fitlines { list-style: none; padding: 0; margin: 4px 0; font-size: 13px; }
+.fitlines li { padding: 1px 0; }
+.fitlines li.stale { color: var(--warn); }

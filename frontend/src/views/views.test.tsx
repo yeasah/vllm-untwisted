@@ -42,7 +42,7 @@ describe("an engine that dies", () => {
 });
 
 describe("intents", () => {
-  it("states the list, and a fit's grid and compromises when opened", async () => {
+  it("states what its fits share and each slot's, and a fit's grid and compromises when opened", async () => {
     serve("/api/intents", [{
       id: "int_1", name: "Coder", handle: "coder", configuration_id: null,
       configuration: null, description: null, idle_release_minutes: null, origin: "authored",
@@ -70,8 +70,9 @@ describe("intents", () => {
                       detail: "at most 5% slower, with turboquant_4bit_nc KV" }],
     }]);
     render(<Intents />);
-    expect(await screen.findByText(/context 256K › performance 97% › best KV precision/)).toBeTruthy();
-    expect(screen.getByText(/never 4-bit nvfp4/)).toBeTruthy();
+    // What every fit shares, then a line a slot: what it keeps, not the list.
+    expect(await screen.findByText("text only")).toBeTruthy();
+    expect(await screen.findByText(/· nothing fits$/)).toBeTruthy();
     act(() => screen.getByText("coder").click());
     // Opened, a line a slot -- the detail is the fit page's.
     expect(await screen.findByText(/card0: nothing fits/)).toBeTruthy();
@@ -1274,5 +1275,23 @@ describe("an edit not yet saved", () => {
     expect(line.textContent).toContain("your other changes need a refit to say");
     expect(asked[0]).toEqual({ priorities: list, floor_context: null });
     expect(line.closest("details")!.textContent).toContain("auto KV");
+  });
+});
+
+describe("a model's card", () => {
+  it("says what all its fits share, then each slot's highlights in a line", async () => {
+    const { fitSaid } = await import("./Intents");
+    const req = { quant: "EXL3", revision: "4.0bpw", at_least: { context: 32768, sequences: 4, kv_reserve: 1 },
+      at_most: { slowdown: 0.3 }, exclude: {}, prefer: [] };
+    const fit = { slot: "dual", slot_id: "s", tier: 2, config: "Coder @ dual", config_id: "c", fitted_at: "now",
+      stale: [], improvable: [], need_tokens: null, measured: null, attempts: [], points: [], compromises: [],
+      kept: { quant: { quant: "EXL3-yeasah", revision: "6.00bpw" }, context: 262144, sequences: 4,
+              kv_cache_dtype: "fp8", offload_gib: 7, tokens: 1638400, slowdown: 0.06, speedup: 1.3,
+              speculator: { method: "mtp" } } };
+    expect(fitSaid(fit, req)).toBe("EXL3-yeasah@6.00bpw · 8-bit fp8 KV · 256K context, 1.6M tokens of KV · "
+      + "4 at once · 122% of base, mtp 1.3× · 7 GiB host RAM");
+    // KV no more than the context's, nothing offloaded, no speculator: none of it said.
+    const plain = { ...fit, kept: { ...fit.kept, tokens: 300000, offload_gib: 0, speedup: null, speculator: null } };
+    expect(fitSaid(plain, req)).toBe("EXL3-yeasah@6.00bpw · 8-bit fp8 KV · 256K context · 4 at once · 94% of base");
   });
 });
