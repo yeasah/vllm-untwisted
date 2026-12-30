@@ -167,3 +167,24 @@ def test_the_regression_suite_is_listed_and_a_report_printed(tmp_path, capsys):
     assert _print_run(report) == 1                       # something regressed: non-zero
     out = capsys.readouterr().out
     assert "1 held, 0 changed, 1 regressed" in out and "! downloaded org/m@6.0bpw" in out
+
+
+async def test_a_speculator_with_no_draft_length_takes_what_its_drafter_declares():
+    """The catalogue gives a length only where there is a reason: a block drafter's comes from
+    its checkpoint, as a fit renders it (DFlash: its block less the anchor), a head of the
+    model's own the length a fit starts from; one given is kept."""
+    from types import SimpleNamespace
+    from vllm_untwisted import cli
+    from vllm_untwisted.speculation import UNDECLARED_DRAFT
+
+    class Client:
+        async def get(self, path, params=None):
+            assert path == "/api/facts" and params["repo"] == "z/dflash"
+            return SimpleNamespace(status_code=200, json=lambda: {
+                "facts": {"config": {"dflash_config": {"block_size": 16}}}})
+
+    got = await cli.drafted_lengths(Client(), [
+        {"method": "dflash", "model": "z/dflash"},
+        {"method": "mtp"},
+        {"method": "mtp", "num_speculative_tokens": 3}])
+    assert [e["num_speculative_tokens"] for e in got] == [15, UNDECLARED_DRAFT, 3]

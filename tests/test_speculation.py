@@ -44,3 +44,13 @@ def test_a_speculator_at_depth_is_set_against_plain_decode_there():
     assert got == {"fill": 32768, "plain_tokens_per_s": 180.0, "speedup_none": 1.48,
                    "speedup_deep": 1.28}
     assert at_depth(probe, None, {1: 4.43}) is None
+
+
+def test_agreement_is_how_much_of_each_reply_matches_before_it_first_differs():
+    """Greedy speculation is lossless: a drafter's replies are the plain start's. A late flip
+    is batch numerics; an early one a fault -- turboquant's with a drafter (2026-12-23)."""
+    from vllm_untwisted.speculation import agreement
+    assert agreement(["the same reply"], ["the same reply"]) == 1.0
+    assert agreement(["abcdefghij", "abcdefghij"], ["abcdefghXX", "Xbcdefghij"]) == 0.4
+    assert agreement(["short"], ["short and longer"]) == round(5 / 16, 3)
+    assert agreement([], ["x"]) is None and agreement(["a"], ["a", "b"]) is None

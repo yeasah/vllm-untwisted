@@ -34,7 +34,7 @@ import httpx
 
 from vllm_untwisted.speculation import (  # noqa: F401 -- the sweep's, and its tests'
     FILL_TOKENS_PER_WORD, SPEC_ACCEPTED, SPEC_PROMPT, SPEC_PROMPTS, SPEC_VERIFIED, fill_text,
-    measure_point, spec_positions, stream_reply)
+    agreement, measure_point, spec_positions, stream_reply)
 
 DEFAULT_STORE = Path(
     os.environ.get("UNTWISTED_STORE")
@@ -791,6 +791,29 @@ def fit_label(label: str, width: int = 44) -> str:
     return head[:width - len(tail) - 1] + "…" + tail
 
 
+async def drafted_lengths(client: httpx.AsyncClient, entries: list[dict]) -> list[dict]:
+    """Each catalogue speculator with a draft length, as a fit renders one: the catalogue's
+    where it gives one, else what the drafter's own checkpoint declares -- a block drafter
+    its block (`speculation.declared_draft`) -- else enough to choose among. The catalogue
+    gives none where its recipes' lengths were arbitrary: a good one is not constant across
+    batch sizes, let alone configurations and systems (the user, 2026-12-30)."""
+    from vllm_untwisted.speculation import UNDECLARED_DRAFT, declared_draft
+    out = []
+    for entry in entries:
+        if entry.get("num_speculative_tokens"):
+            out.append(entry)
+            continue
+        config = None
+        if entry.get("model"):
+            got = await client.get("/api/facts", params={
+                "repo": entry["model"], "revision": str(entry.get("revision") or "main")})
+            if got.status_code == 200:
+                config = (got.json().get("facts") or {}).get("config")
+        out.append({**entry, "num_speculative_tokens":
+                    declared_draft(config, entry.get("method")) or UNDECLARED_DRAFT})
+    return out
+
+
 def spec_variants(entries: list[dict], lengths: list[int] | None) -> list[tuple[dict, str]]:
     """Each catalogue speculator, labelled -- at each draft length asked for, if any: what a
     longer draft is economical for is a measured speedup, not its acceptance alone (an MoE
@@ -994,7 +1017,10 @@ async def cmd_spec_sweep(client: httpx.AsyncClient, args) -> int:
         # any speculator left, so each is measured against the same residency (the user,
         # 2026-12-21). Found by starting each once, at its longest draft -- the most a
         # drafter takes -- before the rest; one that kept more than the fewest runs again.
-        variants = spec_variants(catalogue[model]["spec_models"], args.lengths)
+        entries = catalogue[model]["spec_models"]
+        if not args.lengths:
+            entries = await drafted_lengths(client, entries)
+        variants = spec_variants(entries, args.lengths)
         groups: dict[str, list[tuple[dict, str]]] = {}
         for entry, label in variants:
             groups.setdefault(label.rsplit(" k=", 1)[0], []).append((entry, label))
@@ -1039,17 +1065,21 @@ async def cmd_spec_sweep(client: httpx.AsyncClient, args) -> int:
                 ref = unaided.get((pt["concurrency"], pt["fill"])) or {}
                 if row is not plain and pt.get("tokens_per_s") and ref.get("tokens_per_s"):
                     out["speedup"] = round(pt["tokens_per_s"] / ref["tokens_per_s"], 2)
+                if row is not plain:
+                    out["agrees"] = agreement(pt.get("texts") or [], ref.get("texts") or [])
                 rows.append(out)
         (out_dir / "results.json").write_text(_json.dumps(rows, indent=1))
     print()
-    print(f"{'model':<34} {'speculator':<44} {'tok/s':>6} {'x':>5} {'mean':>5}  per position")
+    print(f"{'model':<34} {'speculator':<44} {'tok/s':>6} {'x':>5} {'same':>5} {'mean':>5}  "
+          f"per position")
     for r in rows:
         if r.get("tokens_per_s") is None:
             print(f"{r['model']:<34} {fit_label(r['speculator']):<44} {r['state']}: {str(r.get('error'))[:80]}")
             continue
         per = " ".join(f"{x:.2f}" for x in r.get("per_position") or [])
         print(f"{r['model']:<34} {fit_label(r['speculator']):<44} {r['tokens_per_s']:>6} "
-              f"{r.get('speedup', ''):>5} {r.get('mean_accepted') or '':>5}  {per}"
+              f"{r.get('speedup', ''):>5} {r.get('agrees', ''):>5} "
+              f"{r.get('mean_accepted') or '':>5}  {per}"
               + (f"  [{r['expert_slots']} slots{' pinned' if r.get('slots_pinned') else ''}]"
                  if r.get("expert_slots") else "")
               + (f"  {'+'.join(r['attention'])}" if r.get("attention") else ""))

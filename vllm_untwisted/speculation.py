@@ -115,6 +115,7 @@ async def stream_reply(direct: httpx.AsyncClient, served: str, content: str,
     first = end = None
     made = prompt = 0
     sample = tail = ""
+    text: list[str] = []
     async with direct.stream("POST", "/v1/chat/completions", json={
             "model": served, "temperature": 0, "max_tokens": tokens, "stream": True,
             "stream_options": {"include_usage": True},
@@ -133,6 +134,7 @@ async def stream_reply(direct: httpx.AsyncClient, served: str, content: str,
             if said:
                 end = _time.monotonic()
                 first = first or end
+                text.append(said)
                 if len(sample) < SAMPLE_CHARS:
                     sample += said
                 tail = (tail + said)[-SAMPLE_CHARS:]
@@ -140,7 +142,24 @@ async def stream_reply(direct: httpx.AsyncClient, served: str, content: str,
                 made = chunk["usage"].get("completion_tokens") or made
                 prompt = chunk["usage"].get("prompt_tokens") or prompt
     return {"tokens": made, "prompt_tokens": prompt, "began": began,
-            "first": first, "end": end, "sample": sample[:SAMPLE_CHARS], "tail": tail}
+            "first": first, "end": end, "sample": sample[:SAMPLE_CHARS], "tail": tail,
+            "text": "".join(text)}
+
+
+def agreement(texts: list[str], ref: list[str]) -> float | None:
+    """How much of each reply is the reference's before they first differ, as a share of the
+    longer, averaged over streams: 1.0 the same reply. Speculation is lossless -- greedy, a
+    drafter changes how fast, never what -- so short of 1.0 is either batch numerics, which
+    flip a token late, or a fault, which flips it early: turboquant with a drafter gave
+    "dramatically wrong output" (the user, 2026-12-23). Compare it against a type's own: fp8's
+    with and without a drafter is the floor numerics alone leave."""
+    if not texts or not ref or len(texts) != len(ref):
+        return None
+    shares = []
+    for a, b in zip(texts, ref):
+        n = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
+        shares.append(n / max(len(a), len(b), 1))
+    return round(sum(shares) / len(shares), 3)
 
 
 async def measure_point(direct: httpx.AsyncClient, served: str, streams: int, fill: int,
@@ -175,6 +194,9 @@ async def measure_point(direct: httpx.AsyncClient, served: str, streams: int, fi
             # The warm-up's: the timed replies' prompts were cached by it.
             "prefill_s": round(max(g["first"] - g["began"] for g in warm if g.get("first")), 2)
             if any(g.get("first") for g in warm) else None,
+            # Every stream's whole reply: greedy, so a speculator's should be the plain
+            # start's (`agreement`) -- turboquant's with a drafter was not (2026-12-23).
+            "texts": [g.get("text") or "" for g in got],
             # How a reply began: a drafter's figures too good to be true beside a reply
             # caught in a loop are the loop's, not the drafter's.
             "sample": got[0].get("sample") or "",

@@ -3237,6 +3237,7 @@ async def test_the_spec_sweep_runs_each_speculator_and_keeps_what_failed(box, mo
     mtp = rows["mtp (its own head)"]
     assert mtp["state"] == "ready" and mtp["tokens"] == 64 and mtp["speedup"]
     assert mtp["per_position"] == [0.7, 0.48, 0.34] and mtp["config"]["revision"]
+    assert mtp["agrees"] == 1.0           # the plain start's reply, as greedy speculation keeps it
     assert Path(mtp["log"]).is_file()     # a start that worked keeps its log too
     assert rows["none"]["state"] == "ready"
     failed = rows["dflash (its own head)"]
