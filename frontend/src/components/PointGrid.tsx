@@ -35,9 +35,13 @@ export function PointGrid({ points, choice, onPick }: {
               const p = points.find((x) => x.kv_cache_dtype === d && x.context === c);
               if (!p) return <td key={c} />;
               const tokens = p.kv_tokens ? `${Math.round(p.kv_tokens / 1024)}K tok` : null;
-              const label = performance && (p.feasible || p.slowdown != null) ? performanceOf(p)
-                : tokens ?? (p.feasible ? "ok" : "–");
-              const tip = [p.why, performance && tokens ? `${tokens} of KV` : null].filter(Boolean).join("; ");
+              const figure = performance ? performanceOf(p) : tokens;
+              // What holds, its figure; what does not, "–" -- one way a row ends, whatever it
+              // was measured in, its figure and why in its title (the user, 2026-12-30).
+              const label = p.feasible ? figure ?? "ok" : "–";
+              const tip = [p.why, !p.feasible && figure ? `would be ${figure}` : null,
+                           p.feasible && performance && tokens ? `${tokens} of KV` : null]
+                .filter(Boolean).join("; ");
               const chosen = choice && choice.kv_cache_dtype === d && choice.context === c;
               return (
                 <td key={c} title={tip || (onPick ? "choose this" : undefined)}

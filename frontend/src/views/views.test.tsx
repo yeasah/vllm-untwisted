@@ -84,7 +84,9 @@ describe("intents", () => {
     serve("/api/fit", null);
     render(<FitPanel id="int_1" />);
     expect(await screen.findByText(/would fit with at most 5% slower/)).toBeTruthy();
-    expect(screen.getByText("89%").className).toContain("measured");
+    // Short of the bound: "–", as any cell that does not hold, its figure in its title.
+    const slow = screen.getAllByText("–").find((c) => c.className.includes("measured"))!;
+    expect(slow.title).toContain("would be 89%");
     expect(screen.getByText("256K")).toBeTruthy();
     window.location.hash = "";
   });

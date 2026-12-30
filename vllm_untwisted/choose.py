@@ -469,15 +469,24 @@ def predict(base: Base, *, floor: int, max_context: int | None, max_slowdown: fl
                 dtypes=dtypes, prefer_context=prefer_context)]
         return out
     limit = max_context or floor
-    points = []
+    caps = {}
     for dtype in dtypes:
         if base.experts is None:
             ratio = F.KV_DTYPE_BYTES[dtype] / F.KV_DTYPE_BYTES[base.kv_cache_dtype] * base.kv_scale
-            cap = (_longest(base, ratio, limit) if _sliding(base)
-                   else min(int(base.tokens / ratio / base.kv_reserve), limit))
+            caps[dtype] = (_longest(base, ratio, limit) if _sliding(base)
+                           else min(int(base.tokens / ratio / base.kv_reserve), limit))
         else:
-            cap = limit
-        steps = contexts(floor, cap) if prefer_context and cap > floor else [floor]
+            caps[dtype] = limit
+    # One set of contexts for every type: the steps to the longest any holds, and each one's
+    # own longest -- every type at each it reaches. Each at its own steps, the longest of one
+    # was a context the others, reaching past it, were never predicted at: a grid of gaps
+    # where nothing was out of reach (the user, 2026-12-30).
+    shared = sorted({c for d, cap in caps.items() if cap > floor for c in contexts(floor, cap)}
+                    | {floor})
+    points = []
+    for dtype in dtypes:
+        cap = caps[dtype]
+        steps = [c for c in shared if c <= cap] if prefer_context and cap > floor else [floor]
         points += [point(base, dtype, ctx, max_slowdown=max_slowdown) for ctx in steps]
     return points
 

@@ -530,3 +530,20 @@ def test_a_point_is_charged_its_backend_s_scratch_at_its_own_context():
     # Half a GiB at 256K: that share of the base's pool, 400K tokens at 64 KB.
     pool = 400_000 * 64 * 1024
     assert (plain.kv_tokens - far.kv_tokens) / plain.kv_tokens == pytest.approx(0.5 * 2**30 / pool, rel=0.01)
+
+
+def test_every_kv_type_is_predicted_at_the_contexts_any_other_ends_at():
+    """Each type's longest is a context of the grid; each reaching past it is predicted there
+    too -- not a gap that reads as out of its reach (the user, 2026-12-30)."""
+    from vllm_untwisted import choose as C
+    base = C.Base("auto", 32768, 1.0, 300_000, token_bytes=64 * 1024)
+    pts = C.predict(base, floor=32768, max_context=1_048_576, max_slowdown=1.0,
+                    dtypes=["auto", "fp8", "nvfp4"], prefer_context=True)
+    by = {d: sorted(p.context for p in pts if p.kv_cache_dtype == d) for d in ("auto", "fp8", "nvfp4")}
+    auto_end = by["auto"][-1]
+    assert auto_end in by["fp8"] and auto_end in by["nvfp4"]
+    assert by["fp8"][-1] in by["nvfp4"]
+    # Each row continuous: every context of the grid up to its own end.
+    every = sorted({p.context for p in pts})
+    for d, got in by.items():
+        assert got == [c for c in every if c <= got[-1]]
