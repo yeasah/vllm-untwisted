@@ -279,7 +279,8 @@ async def cmd_catalogue(client: httpx.AsyncClient, args) -> int:
 
 
 #: KV types in a column's width.
-KV_SHORT = {"turboquant_4bit_nc": "tq4", "nvfp4": "nvfp4", "fp8": "fp8", "auto": "16-bit"}
+KV_SHORT = {"turboquant_4bit_nc": "tq4", "manifold_4b4b": "mkv4", "nvfp4": "nvfp4", "fp8": "fp8",
+            "auto": "16-bit"}
 
 
 async def cmd_practical(client: httpx.AsyncClient, args) -> int:
@@ -1725,7 +1726,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="experts offloaded: the most decode may be slower than resident (0.30)")
     p.add_argument("--context", type=int, default=32768, help="tokens of context (32768)")
     p.add_argument("--min-kv", default="turboquant_4bit_nc",
-                   choices=("turboquant_4bit_nc", "nvfp4", "fp8", "auto"),
+                   choices=("turboquant_4bit_nc", "manifold_4b4b", "nvfp4", "fp8", "auto"),
                    help="the smallest KV type allowed (turboquant_4bit_nc); KV types a model's "
                         "engines refused are left out besides")
     p.add_argument("--derate", type=float, default=0.0,

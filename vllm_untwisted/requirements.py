@@ -29,12 +29,17 @@ from dataclasses import asdict, dataclass, field
 #: Parameter families an intent may allow to be offloaded to host RAM.
 OFFLOADABLE = ("experts", "vision")
 
-#: KV types, most precise first: what the renderer tries, and what may be excluded. The two 4-bit ones are not peers: on the plugin's paired
-#: grid (docs/kv-formats.md, Qwen3-4B, 2026-12-17) turboquant holds retrieval within a point
-#: where nvfp4 loses 2.5-6 -- it is the accurate 4-bit cache, nvfp4 the fast one.
-KV_DTYPES = ("auto", "fp8", "turboquant_4bit_nc", "nvfp4")
+#: KV types, most precise first: what the renderer tries, and what may be excluded
+#: (docs/kv-formats.md). ManifoldKV's 4b4b measures bf16's equal on every instrument, fp8's
+#: too, at 3.6x a 16-bit cache's tokens; ranked below fp8 on two models' evidence against fp8's
+#: track record, so precision first still keeps fp8 where both fit. turboquant holds retrieval
+#: within a point where nvfp4 loses 2.5-7: the accurate 4-bit cache, nvfp4 the fast one.
+KV_DTYPES = ("auto", "fp8", "manifold_4b4b", "turboquant_4bit_nc", "nvfp4")
 #: Precision, which is not size or speed: higher is more precise.
-PRECISION = {"auto": 3, "fp8": 2, "turboquant_4bit_nc": 1, "nvfp4": 0}
+PRECISION = {"auto": 4, "fp8": 3, "manifold_4b4b": 2, "turboquant_4bit_nc": 1, "nvfp4": 0}
+#: KV types an engine has only with a plugin installed, by the package that brings them
+#: (`probe`'s `pkg.<name>`): not offered where it is absent.
+PLUGIN_KV = {"manifold_4b4b": "manifold-kv"}
 
 #: What may be ruled out, and the values each may take.
 EXCLUDABLE = {"kv_cache_dtype": KV_DTYPES}

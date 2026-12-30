@@ -24,6 +24,7 @@ from vllm_untwisted import decode_cost as D
 from vllm_untwisted import facts as F
 from vllm_untwisted import fit
 from vllm_untwisted import render
+from vllm_untwisted.requirements import PLUGIN_KV
 
 GiB = 2**30
 
@@ -32,7 +33,7 @@ RUNGS = (4, 6, 8, 10, 12, 16, 20, 24, 32, 48, 64, 80, 96, 128)
 #: What a card of N GB leaves an engine, about: the driver and the desktop take the rest.
 CARD_KEEPS_GIB = 0.5
 #: KV types, smallest first: the smallest allowed is taken.
-KV_ORDER = ("turboquant_4bit_nc", "nvfp4", "fp8", "auto")
+KV_ORDER = ("turboquant_4bit_nc", "manifold_4b4b", "nvfp4", "fp8", "auto")
 
 
 @dataclass(frozen=True)
@@ -56,6 +57,9 @@ class Params:
     #: (`probe.QK_BALANCE`): then turboquant is priced as render renders it, with no layer at
     #: 16-bit where the model takes it (`facts.qk_balanceable`).
     qk_balance: bool = False
+    #: The packages this box's engines have that bring KV types of their own
+    #: (`requirements.PLUGIN_KV`): a type whose package is absent is not priced.
+    plugins: tuple[str, ...] = ()
     #: Resident time where no fit measured one, ms; and what an expert cache's start holds
     #: besides weights, KV and experts in VRAM, GiB (`fit.Prior.unplaced_gib`, Qwen4 on half).
     t0_assumed_ms: float = 18.0
@@ -125,7 +129,8 @@ def work_out(name: str, current: int | None, quants: list[tuple[str, dict]],
     resident time and hit calibration from a fit on one card; `refused` KV types its
     engines refused (`fit.refusals`)."""
     row = Row(name, current)
-    kvs = [d for d in KV_ORDER[KV_ORDER.index(p.min_kv):] if d not in refused]
+    kvs = [d for d in KV_ORDER[KV_ORDER.index(p.min_kv):] if d not in refused
+           and PLUGIN_KV.get(d, "") in ("", *p.plugins)]
     if not kvs:
         row.basis = "every KV type allowed was refused"
         return row

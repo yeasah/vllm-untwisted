@@ -13,7 +13,7 @@ from vllm_untwisted.api.serve import running_server
 from vllm_untwisted.catalogue import load_shipped
 from vllm_untwisted.engine import EngineConfig, Supervisor
 from vllm_untwisted.manager import Manager
-from vllm_untwisted.requirements import Requirements
+from vllm_untwisted.requirements import KV_DTYPES, Requirements
 from vllm_untwisted.router import Router
 from vllm_untwisted.store import Store
 
@@ -83,8 +83,7 @@ def test_an_intent_needs_requirements_or_a_configuration(store):
     ({"offload_gib": 8, "offload": ("vision",)}, "no vision tower"),
     ({"exclude": {"kv_cache_dtype": ("int3",)}}, "has no value"),
     ({"exclude": {"quant": ("x",)}}, "cannot exclude"),
-    ({"exclude": {"kv_cache_dtype": ("auto", "fp8", "nvfp4", "turboquant_4bit_nc")}},
-     "every kv_cache_dtype is excluded"),
+    ({"exclude": {"kv_cache_dtype": KV_DTYPES}}, "every kv_cache_dtype is excluded"),
     ({"prefer": ("speed",)}, "cannot prefer"),
     ({"prefer": ("context", "context")}, "at most once"),
     ({"max_slowdown": 1.5}, "between 0 and 1"),

@@ -179,6 +179,15 @@ fork's 0.35 with the plugin added and nothing else (an overlay venv; plan `mkvpl
   depends on the store path, 4-bit's does not. For the author; 2-bit would need the tail --
   the PR's core patch carried in the fork, or a fallback that holds the recent tokens.
 
+**Adopted: 4b4b** (2026-12-29). The plugin is in the engines' environment, pinned to the commit
+measured here (the serve image's `MANIFOLD_KV_COMMIT`, recorded in its manifest), and
+`manifold_4b4b` is on the ladder (`requirements.KV_DTYPES`) just below fp8: level with it on
+every instrument here, ranked under it on two models' evidence against fp8's record, so
+precision first keeps fp8 where both fit and context or performance first takes 4b4b's 3.6x.
+Offered only where the engines have the plugin (`requirements.PLUGIN_KV`), not with a
+speculator until its speculative path is measured; 0.547 bytes an element, decode 1.05x fp8's.
+The 2-bit presets stay off the ladder until they hold.
+
 ## Boundary layers: one layer's K channel, visible in the weights
 
 The plugin found that turboquant's boundary protection is layer 0 or nothing on Qwen3-4B

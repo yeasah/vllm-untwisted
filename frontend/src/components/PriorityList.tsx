@@ -20,9 +20,10 @@ export const ATTRIBUTE_LABELS: Record<Attribute, string> = {
 };
 const ATTRIBUTES = Object.keys(ATTRIBUTE_LABELS) as Attribute[];
 /** KV types, most precise first (`requirements.KV_DTYPES`). */
-export const KV_LADDER = ["auto", "fp8", "turboquant_4bit_nc", "nvfp4"] as const;
+export const KV_LADDER = ["auto", "fp8", "manifold_4b4b", "turboquant_4bit_nc", "nvfp4"] as const;
 const KV_NAMES: Record<string, string> = {
-  auto: "16-bit", fp8: "fp8", turboquant_4bit_nc: "turboquant 4-bit", nvfp4: "nvfp4",
+  auto: "16-bit", fp8: "fp8", manifold_4b4b: "ManifoldKV 4-bit", turboquant_4bit_nc: "turboquant 4-bit",
+  nvfp4: "nvfp4",
 };
 /** Quality's measures, and which run lower-is-better. */
 export const MEASURES: Record<string, string> = {

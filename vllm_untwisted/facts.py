@@ -32,7 +32,10 @@ from vllm_untwisted.adapters import hub_cache
 #: budget (Qwen3.8-27B, 2026-12-02), FlashInfer's workspace and the boundary layers in them,
 #: which counted both twice once they were priced.
 KV_DTYPE_BYTES = {"auto": 2.0, "bfloat16": 2.0, "fp8": 1.0, "fp8_e4m3": 1.0,
-                  "fp8_e5m2": 1.0, "turboquant_4bit_nc": 0.525, "nvfp4": 0.5625}
+                  "fp8_e5m2": 1.0, "turboquant_4bit_nc": 0.525, "nvfp4": 0.5625,
+                  # ManifoldKV 4b4b: 140 bytes a head a token, K and V, at head_dim 128 (276 at
+                  # 256); 3.66x 16-bit's tokens a GiB of cache, measured.
+                  "manifold_4b4b": 0.547}
 
 #: Layers turboquant keeps 16-bit at each end of a dense model -- none on a hybrid, the fork's
 #: rule (`TurboQuantConfig.get_boundary_skip_layers`) -- unless protection is given up for
@@ -43,7 +46,9 @@ TQ_BOUNDARY = 2
 #: any depth with the grouped decode kernel (vllm#68834), nvfp4 and bf16 about fp8's
 #: (the plugin's docs/kv-formats.md, Ornith-1.5-9B on a 5060 Ti, 2026-12-17). Without the
 #: grouped kernel turboquant falls to ~0.5x by 128K; that is the software's, not priced here.
-KV_DECODE_TIME = {"turboquant_4bit_nc": 1.25}
+#: ManifoldKV 4b4b 1.01-1.09 of fp8 to 32K on Qwen3-4B, 0.96-1.17 to 128K on Ornith-1.5-9B
+#: (docs/kv-formats.md, "Speed").
+KV_DECODE_TIME = {"turboquant_4bit_nc": 1.25, "manifold_4b4b": 1.05}
 
 
 def kv_decode_time(dtype: str) -> float:

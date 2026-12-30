@@ -594,3 +594,14 @@ def test_turboquant_s_sliding_layers_and_boundary_are_priced_at_16_bit():
     reach = min(ctx, 512 - 1 + F.SLIDING_IN_FLIGHT)
     want = (8 * full + 2 * (auto_full - full)) * ctx + 8 * auto_sliding * reach
     assert F.kv_bytes(f, ctx, "turboquant_4bit_nc") == pytest.approx(want)
+
+
+def test_a_plugin_s_kv_type_is_offered_only_where_its_plugin_is():
+    """ManifoldKV 4b4b comes with its plugin (`requirements.PLUGIN_KV`): offered where the
+    engines have `manifold-kv`, not elsewhere -- a start would only be refused."""
+    def kvs(**kw):
+        return set(_by_kv(R.render("n", req(), MODEL, QUANT, facts(), CARD, TWO, **kw)))
+    assert "manifold_4b4b" in kvs(plugins=("manifold-kv",))
+    assert "manifold_4b4b" not in kvs()
+    c = _by_kv(R.render("n", req(), MODEL, QUANT, facts(), CARD, TWO, plugins=("manifold-kv",)))
+    assert c["manifold_4b4b"].config.option("kv_cache_dtype_skip_layers") is None

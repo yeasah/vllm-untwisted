@@ -38,7 +38,7 @@ from vllm_untwisted import facts as F
 from vllm_untwisted import inputs, ngram_share
 from vllm_untwisted.engine.config import EngineConfig
 from vllm_untwisted.placement import WHOLE_BOX, Gpu
-from vllm_untwisted.requirements import KV_DTYPES as _ALL_KV_DTYPES, PRECISION
+from vllm_untwisted.requirements import KV_DTYPES as _ALL_KV_DTYPES, PLUGIN_KV, PRECISION
 from vllm_untwisted.requirements import Requirements, speculator_entry, speculator_name
 from vllm_untwisted.store import CatalogueEntry, Slot
 
@@ -140,7 +140,9 @@ def out_of_reach(candidates: Sequence[Candidate], what: str = "") -> str | None:
 
 #: KV types never rendered with a speculator: turboquant with one gave dramatically wrong
 #: output, a correctness fault, banned until it is understood (the user, 2026-12-23).
-SPECULATOR_BANNED_KV = ("turboquant_4bit_nc",)
+SPECULATOR_BANNED_KV = ("turboquant_4bit_nc",
+                        # Not shown wrong: its speculative path is untested here.
+                        "manifold_4b4b")
 
 #: turboquant's skip layers with protection given up: the fork rebalances Q/K norms instead
 #: (`probe.QK_BALANCE`).
@@ -244,7 +246,8 @@ def render(name: str, req: Requirements, model: CatalogueEntry, quant: Catalogue
            facts: dict, slot: Slot, gpus: Sequence[Gpu],
            ngram_revision: str | None = None,
            processor: dict | None = None, parts: bool = False,
-           drafter: dict | None = None, qk_balance: bool = False) -> list[Candidate]:
+           drafter: dict | None = None, qk_balance: bool = False,
+           plugins: Sequence[str] = ()) -> list[Candidate]:
     """The candidates for one slot, ranked: those the estimate says fit first, the most
     precise KV first, then the least offload. `ngram_revision`: another revision of the
     quant's repo whose n-gram tables it loads instead of its own (`ngram_share`).
@@ -255,7 +258,8 @@ def render(name: str, req: Requirements, model: CatalogueEntry, quant: Catalogue
     the engine rebalances Q/K norms when turboquant gives up its boundary layers
     (`probe.QK_BALANCE`), so a model that can take it (`facts.qk_balanceable`) is rendered
     with none (`UNPROTECTED`) -- better retrieval and GSM8K than the stock four on Qwen3-4B,
-    at 32% more tokens (docs/kv-formats.md, "Boundary layers")."""
+    at 32% more tokens (docs/kv-formats.md, "Boundary layers"). `plugins`: the packages the
+    engines have that bring KV types of their own (`requirements.PLUGIN_KV`)."""
     cards = _cards(slot, gpus)
     degree = len(cards)
     vision = req.vision and F.multimodal(facts)
@@ -295,6 +299,8 @@ def render(name: str, req: Requirements, model: CatalogueEntry, quant: Catalogue
             continue   # ruled out by the intent, whatever it would win
         if req.speculator and dtype in SPECULATOR_BANNED_KV:
             continue   # wrong output, not slow (`SPECULATOR_BANNED_KV`)
+        if PLUGIN_KV.get(dtype, "") not in ("", *plugins):
+            continue   # its package is not in the engines' environment
         # The reserve as the promise takes it: with sliding layers, a window a request on
         # top of the tokens (`facts.effective_reserve`).
         reserve = F.sliding_reserve(facts, dtype, req.context, req.kv_reserve, req.concurrency)

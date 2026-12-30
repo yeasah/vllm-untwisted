@@ -42,6 +42,7 @@ from vllm_untwisted import (adapters, choose, decode_cost, devices, engine_env, 
                             storage, templates)
 from vllm_untwisted.store import Intent, ids
 from vllm_untwisted.store.db import ModeLink
+from vllm_untwisted.requirements import PLUGIN_KV
 from vllm_untwisted.adapters import hub_cache, snapshot
 from vllm_untwisted import fingerprint as fp
 from vllm_untwisted.catalogue import load_shipped
@@ -983,7 +984,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
             raise HTTPException(422, f"min_kv is one of {', '.join(practical.KV_ORDER)}")
         params = practical.Params(bits_small=bits_small, bits=bits, bits_large=bits_large,
                                   max_slowdown=max_slowdown, context=context, derate=derate,
-                                  min_kv=min_kv, qk_balance=_qk_balance())
+                                  min_kv=min_kv, qk_balance=_qk_balance(),
+                                  plugins=_plugins())
         return {"params": dataclasses.asdict(params),
                 "models": [r.to_doc() for r in practical.table(app.state.store, params)]}
 
@@ -1021,7 +1023,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                                       _ngram_source(quant.doc["repo"], req.revision),
                                       _processor_of(model, found), _parts_offload(),
                                       drafter=await _drafter_facts(req, model),
-                                      qk_balance=_qk_balance())
+                                      qk_balance=_qk_balance(), plugins=_plugins())
             except render.Unrenderable as exc:
                 out.append((slot, [], str(exc)))
                 continue
@@ -2706,6 +2708,12 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         """Whether the engines' plugin takes offload selectors that name a part."""
         return app.state.manager.software.get(probe.PART_SELECTORS) == "yes"
 
+    def _plugins() -> tuple[str, ...]:
+        """The packages the engines' environment has that bring KV types of their own
+        (`requirements.PLUGIN_KV`), as the software probe found them."""
+        sw = app.state.manager.software
+        return tuple(pkg for pkg in set(PLUGIN_KV.values()) if sw.get(f"pkg.{pkg}"))
+
     def _qk_balance() -> bool:
         """Whether the engines' vLLM rebalances Q/K norms for an unprotected turboquant
         cache (`probe.QK_BALANCE`)."""
@@ -3224,7 +3232,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                                           _ngram_source(entry.doc["repo"], c.revision),
                                           _processor_of(model, found[c.key]), _parts_offload(),
                                           drafter=await _drafter_facts(req, model),
-                                          qk_balance=_qk_balance())
+                                          qk_balance=_qk_balance(), plugins=_plugins())
                 except render.Unrenderable as exc:
                     passed.append((c.key, f"it renders nothing here: {exc}"))
                     continue
@@ -3374,7 +3382,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                                           _ngram_source(app.state.store.get_entry(c.quant_id).doc["repo"],
                                                         c.revision),
                                           _processor_of(model, found[c.key]), _parts_offload(),
-                                          drafter=drafter, qk_balance=_qk_balance())
+                                          drafter=drafter, qk_balance=_qk_balance(),
+                                          plugins=_plugins())
                 except render.Unrenderable:
                     continue
                 if not cands:
