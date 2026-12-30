@@ -880,4 +880,5 @@ per format.
 Approach: `gate` as the bump check, asserting each rung's measured ratios against the
 constants within a tolerance -- the candidate because the constants are what the ladder
 actually assumes; a `turing` plan for sm_75, whose kernels differ from those measured; then
-int8 into `KV_DTYPES`, `PRECISION` and the facts. Evidence: [docs/kv-formats.md](docs/kv-formats.md).
+int8 into `KV_DTYPES`, `PRECISION` and the facts; and, with ManifoldKV's next pin, the fork's
+Gemma 4 hook forcing Triton only where Triton reads the cache (docs/kv-formats.md, "Gemma 4"). Evidence: [docs/kv-formats.md](docs/kv-formats.md).

@@ -207,6 +207,29 @@ Offered only where the engines have the plugin (`requirements.PLUGIN_KV`), not w
 speculator until its speculative path is measured; 0.547 bytes an element, decode 1.05x fp8's.
 The 2-bit presets stay off the ladder until they hold.
 
+## Gemma 4: a KV cache Triton cannot read
+
+Where FA4 is unavailable -- every consumer card -- vLLM's Gemma 4 hook
+(`Gemma4Config.verify_and_update_config`) names one backend for the whole model to cope with
+its head sizes (256 sliding, 512 full): Triton, for every KV type but nvfp4, which upstream
+special-cased to FlashInfer (vllm#47547) because Triton cannot read it. So ManifoldKV and
+turboquant are refused there. Measured on gemma-4-12B EXL3 5.00bpw (2026-12-30):
+
+- **Naming a backend is not the fix.** `--attention-backend` applies to every layer: it serves
+  ManifoldKV (no native layers) -- on its author's newer commits 97% on 100 GSM8K items, as
+  16-bit's -- but not turboquant, whose 16-bit layers (sliding, boundary) its backend refuses.
+- **The general fix is the hook's**: force Triton only where
+  `TritonAttentionBackend.supports_kv_cache_dtype` says it reads the cache, and otherwise name
+  nothing, so selection goes layer by layer. Tried: gemma-4-12B on turboquant came out 40
+  sliding layers on FlashAttention, 7 full on TurboQuant, the one native boundary layer (512)
+  on FlashInfer. Not applied yet, because of what comes after it:
+- **FlashAttention's varlen kernel takes head size 256 at most**, and two backends call it on
+  512-wide layers: turboquant's own prefill, and ManifoldKV c7664d6's continuation prefill.
+  Past selection both crash at their first prefill -- worse for a fit than a refusal at start.
+  ManifoldKV's later commits prefill without it; the hook fix lands with a pin bump past it.
+  turboquant on Gemma 4 is left there (2026-12-30): with nvfp4 and ManifoldKV, one more 4-bit
+  format is not worth the work.
+
 ## Boundary layers: one layer's K channel, visible in the weights
 
 The plugin found that turboquant's boundary protection is layer 0 or nothing on Qwen3-4B
