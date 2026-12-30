@@ -49,7 +49,7 @@ from vllm_untwisted.manager import Engine, NoRoom, Started
 from vllm_untwisted.placement import WHOLE_BOX
 from vllm_untwisted import render as R
 from vllm_untwisted.render import Candidate
-from vllm_untwisted.requirements import Requirements
+from vllm_untwisted.requirements import Requirements, PRECISION
 from vllm_untwisted.store import Intent, Slot, Store
 
 GiB = 2**30
@@ -3043,7 +3043,8 @@ def items_met(items, kept: dict | None, quality_default: float | None = None,
         elif a == "kv_precision":
             got = kept.get("kv_cache_dtype", "auto")
             said = f"{got} KV"
-            met = None if t is None else P.KV_LADDER.index(got) <= P.KV_LADDER.index(t)
+            # By precision, not ladder position: tied types (fp8, manifold_4b4b) meet each other.
+            met = None if t is None else PRECISION.get(got, -1) >= PRECISION[t]
         elif a == "concurrency":
             s_, r_ = kept.get("sequences") or 1, kept.get("kv_reserve") or 1.0
             l_ = kept.get("loras") or 1

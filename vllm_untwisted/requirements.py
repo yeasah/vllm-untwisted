@@ -31,12 +31,13 @@ OFFLOADABLE = ("experts", "vision")
 
 #: KV types, most precise first: what the renderer tries, and what may be excluded
 #: (docs/kv-formats.md). ManifoldKV's 4b4b measures bf16's equal on every instrument, fp8's
-#: too, at 3.6x a 16-bit cache's tokens; ranked below fp8 on two models' evidence against fp8's
-#: track record, so precision first still keeps fp8 where both fit. turboquant holds retrieval
-#: within a point where nvfp4 loses 2.5-7: the accurate 4-bit cache, nvfp4 the fast one.
+#: too, at 3.6x a 16-bit cache's tokens: tied with fp8 on precision, so the next priority --
+#: context, speed -- decides between them. Not with bf16, the unquantized reference, which two
+#: models' evidence does not reach. turboquant holds retrieval within a point where nvfp4 loses
+#: 2.5-7: the accurate 4-bit cache, nvfp4 the fast one.
 KV_DTYPES = ("auto", "fp8", "manifold_4b4b", "turboquant_4bit_nc", "nvfp4")
-#: Precision, which is not size or speed: higher is more precise.
-PRECISION = {"auto": 4, "fp8": 3, "manifold_4b4b": 2, "turboquant_4bit_nc": 1, "nvfp4": 0}
+#: Precision, which is not size or speed: higher is more precise, and equal is a tie.
+PRECISION = {"auto": 3, "fp8": 2, "manifold_4b4b": 2, "turboquant_4bit_nc": 1, "nvfp4": 0}
 #: KV types an engine has only with a plugin installed, by the package that brings them
 #: (`probe`'s `pkg.<name>`): not offered where it is absent.
 PLUGIN_KV = {"manifold_4b4b": "manifold-kv"}

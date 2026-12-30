@@ -215,3 +215,20 @@ def test_concurrency_says_its_loras_in_a_batch_and_throughput_mode():
     assert P.concurrency_target(old.ordered())["loras"] == 3 and old.batch_loras == 3
     own = Requirements.from_doc({**old.to_doc(), "priorities": P.to_doc((item, Priority("context")))})
     assert own.batch_loras == 2
+
+
+def test_kv_types_of_one_precision_tie_and_the_next_item_decides():
+    """ManifoldKV 4b4b ties fp8 on precision (`requirements.PRECISION`): with KV precision
+    first and context next, the one that holds more context wins, either way round, and
+    asking for one is not "more" than the other."""
+    from vllm_untwisted.choose import best_by
+    items = (Priority("kv_precision"), Priority("context"))
+    pts = [pt("fp8", 65536), pt("manifold_4b4b", 131072), pt("turboquant_4bit_nc", 262144)]
+    assert best_by(pts, items).kv_cache_dtype == "manifold_4b4b"
+    pts = [pt("fp8", 131072), pt("manifold_4b4b", 65536)]
+    assert best_by(pts, items).kv_cache_dtype == "fp8"
+    # 16-bit still above both.
+    assert best_by([pt("auto", 16384), pt("manifold_4b4b", 131072)], items).kv_cache_dtype == "auto"
+    said = P.lint((Priority("kv_precision", "fp8"), Priority("kv_precision", "manifold_4b4b"),
+                   Priority("context")))
+    assert [s.split(" ")[1] for s in said] == ["2"]

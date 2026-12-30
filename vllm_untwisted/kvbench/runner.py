@@ -108,6 +108,9 @@ def identity() -> dict:
     probe = runpy.run_path(str(Path(__file__).resolve().parent.parent / "probe.py"))
     out = {"python": platform.python_version()}
     out |= probe["packages"](["vllm", "vllm-exl3-plugin", "manifold-kv", "torch", "flashinfer-python"])
+    # A plain install's version says nothing of its commit -- manifold-kv is 2.0.0 at every
+    # commit -- so its installed sources are hashed: two builds of it are two stacks.
+    out |= _source_hash("manifold_kv", "pkg.manifold-kv.sources")
     import torch
 
     props = torch.cuda.get_device_properties(0)
@@ -115,6 +118,21 @@ def identity() -> dict:
     out["gpu.capability"] = f"{props.major}.{props.minor}"
     out["gpu.total_gib"] = round(props.total_memory / 2**30, 3)
     return out
+
+
+def _source_hash(module: str, key: str) -> dict:
+    import hashlib
+    import importlib.util
+
+    spec = importlib.util.find_spec(module)
+    if spec is None or not spec.submodule_search_locations:
+        return {}
+    h = hashlib.sha256()
+    for root in spec.submodule_search_locations:
+        for f in sorted(Path(root).rglob("*.py")):
+            h.update(f.relative_to(root).as_posix().encode())
+            h.update(f.read_bytes())
+    return {key: h.hexdigest()[:12]}
 
 
 def native_layers(layers: list[int] | None) -> None:

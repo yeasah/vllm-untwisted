@@ -179,11 +179,30 @@ fork's 0.35 with the plugin added and nothing else (an overlay venv; plan `mkvpl
   depends on the store path, 4-bit's does not. For the author; 2-bit would need the tail --
   the PR's core patch carried in the fork, or a fallback that holds the recent tokens.
 
+**Its author's fixes** (riceharvest/manifold-kv 3196d3e, 2026-12-30: a 64-token bf16 tail
+ring with an online DC flush where vLLM has no `extra_blocks_per_req`, and a store-kernel race,
+NaN guards and sink-map sizing besides), stack `mkv2`, same plan:
+
+| | GSM8K 0.7K | needles 32K, CUDA graphs | tokens at 0.95, 16K |
+|---|---|---|---|
+| manifold_4b4b | +0.4 (10/12) | +0.8 (52/65) | 140,416 (was 151,616) |
+| manifold_s4d_2b2b | **-5.2** (43/17) | **-4.6** (162/89) | 258,688 (was 279,360) |
+| manifold_2b2b | **-5.0** (46/21) | **-4.3** (172/104) | 258,688 |
+
+- **The 2-bit collapse is fixed**: back to the PR branch's GSM8K cost (-6.2, -6.6 there), and
+  its graphs needles (-4.1, -5.7 there). Whether 2-bit still loses more under graphs than eager
+  -- the PR branch's -1.4 and -2.2 eager -- is not measured on the plugin.
+- **It costs 7.4% of every preset's tokens**: the cache gets 5.27 GiB where it got 5.70. The tail
+  ring is half of it (off, `VLLM_MANIFOLD_LOCAL_TAIL=0`: 146,048 tokens, 5.48 GiB); the other
+  0.22 GiB is not accounted for here. 4b4b, which did not need the ring, pays it too. So the
+  ladder stays on c7664d6 until the ring is confined to what needs it.
+
 **Adopted: 4b4b** (2026-12-29). The plugin is in the engines' environment, pinned to the commit
 measured here (the serve image's `MANIFOLD_KV_COMMIT`, recorded in its manifest), and
-`manifold_4b4b` is on the ladder (`requirements.KV_DTYPES`) just below fp8: level with it on
-every instrument here, ranked under it on two models' evidence against fp8's record, so
-precision first keeps fp8 where both fit and context or performance first takes 4b4b's 3.6x.
+`manifold_4b4b` is on the ladder (`requirements.KV_DTYPES`) tied with fp8 on precision (2026-12-30):
+level with it on every instrument here, so the next priority -- context, speed -- decides
+between them, which 4b4b's 3.6x usually wins; below 16-bit, the unquantized reference, which
+two models' evidence does not reach.
 Offered only where the engines have the plugin (`requirements.PLUGIN_KV`), not with a
 speculator until its speculative path is measured; 0.547 bytes an element, decode 1.05x fp8's.
 The 2-bit presets stay off the ladder until they hold.

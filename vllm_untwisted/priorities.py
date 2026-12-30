@@ -17,12 +17,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from vllm_untwisted.requirements import PRECISION
+
 #: What an item may be of.
 ATTRIBUTES = ("context", "quality", "performance", "concurrency", "kv_precision")
 #: What quality is measured in, an item at a time; and which run lower-is-better.
 QUALITY_MEASURES = ("bpw", "kld", "retention", "confident_errors")
 LOWER_IS_BETTER = ("kld", "confident_errors")
-#: KV types, most precise first (`requirements.KV_DTYPES`).
+#: KV types, most precise first (`requirements.KV_DTYPES`); ties by `requirements.PRECISION`.
 KV_LADDER = ("auto", "fp8", "manifold_4b4b", "turboquant_4bit_nc", "nvfp4")
 #: A quality target worked out when fitting: without evals, a bit rate that shrinks as the
 #: model grows (`practical.Params`); with them, the best KLD there is at that rate.
@@ -246,7 +248,7 @@ def _beyond(p: Priority, before) -> bool:
     t = p.target
     try:
         if p.attribute == "kv_precision":
-            return KV_LADDER.index(t) < KV_LADDER.index(before)
+            return PRECISION[t] > PRECISION[before]
         if p.attribute == "concurrency":
             return (t["sequences"], t.get("kv_reserve", 1.0), t.get("loras", 1),
                     bool(t.get("throughput"))) > \
