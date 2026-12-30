@@ -714,6 +714,17 @@ describe("an edit, left with changes unsaved", () => {
     window.location.hash = "";
   });
 
+  it("undoes its changes back to the model as saved, still editing it", async () => {
+    await opened();
+    expect((screen.getByText("undo changes").closest("button") as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByPlaceholderText("e.g. coder"), { target: { value: "coder2" } });
+    fireEvent.click(screen.getByText("undo changes"));
+    await waitFor(() => expect((screen.getByPlaceholderText("e.g. coder") as HTMLInputElement).value).toBe("coder"));
+    expect(screen.getByText(/Editing Coder/)).toBeTruthy();
+    expect(screen.queryByText(/Nothing is being edited/)).toBeNull();
+    expect(screen.queryByText("start again")).toBeNull();
+  });
+
   it("goes without asking when nothing was changed", async () => {
     const { held } = await import("../leave");
     await opened();
@@ -839,7 +850,7 @@ describe("explore, skipped", () => {
     render(<Guide />);
     await chooseModel();
     fireEvent.change(screen.getByPlaceholderText("e.g. coder"), { target: { value: "coder" } });
-    fireEvent.click(screen.getByText("Create it and go straight to fitting"));
+    fireEvent.click(screen.getByText("Create and fit"));
     await waitFor(() => expect(created.length).toBe(1));
     await waitFor(() => expect(window.location.hash).toBe("#/fit/int_new"));
     window.location.hash = "";
@@ -876,7 +887,7 @@ describe("guide, waiting rather than guessing", () => {
     expect(handle.closest(".inert")).toBeNull();
     expect(screen.getByText("Org/M", { selector: ".keeping b" })).toBeTruthy();   // what is being named
     fireEvent.change(handle, { target: { value: "coder" } });
-    fireEvent.click(screen.getByText("Create it and go straight to fitting"));
+    fireEvent.click(screen.getByText("Create and fit"));
     await waitFor(() => expect(created.length).toBe(1));
     expect(window.location.hash).toBe("#/fit/int_new");
   });

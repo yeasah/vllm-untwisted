@@ -755,6 +755,12 @@ export function Guide({ edit = false }: { edit?: boolean }) {
       : d.bounds.prefer.includes("quality") ? d.bounds.prefer : ["quality", ...d.bounds.prefer] },
   }));
   const rankedBy = quantMode === "bits" ? "bits" : rule.rank_by;
+  /** An edit's choices back as the model is saved, on the pane it is on. */
+  const undoChanges = async () => {
+    const editing = draft.editing;
+    const intent = (await api.intents()).find((i) => i.id === editing);
+    if (intent) setDraft((d) => ({ ...draftOf(intent as Parameters<typeof draftOf>[0]), pane: d.pane, slot: d.slot }));
+  };
   const reset = () => {
     setDraft({ ...FRESH, slot });
     setSurvey(null);
@@ -843,7 +849,13 @@ export function Guide({ edit = false }: { edit?: boolean }) {
           <button key={p.id} className={i === at ? "on" : ""} disabled={!model && p.id !== "model"}
                   onClick={() => go(p.id)}>{i + 1} · {p.title}</button>
         ))}
-        <button className="add" onClick={reset} title="start again">start again</button>
+        {draft.editing ? (
+          // An edit put back as the model stands -- not emptied, which left no model to edit.
+          <Act className="add" disabled={!dirty} run={undoChanges}
+               title="every choice back as the model is saved">undo changes</Act>
+        ) : (
+          <button className="add" onClick={reset} title="start again">start again</button>
+        )}
       </nav>
 
       {pane("model", <>
@@ -1167,16 +1179,6 @@ export function Guide({ edit = false }: { edit?: boolean }) {
         {draft.editing && <FitPanel id={draft.editing} saveFirst={dirty ? () => save(true) : null} />}
         {/* The intent's own, and kept with it: settled here with or without a survey, which
             only shows what each order would choose. */}
-        {!draft.editing && (
-          <p className="quiet">
-            Sure it will work in a slot?{" "}
-            <Act disabled={!handle || !!handleProblem}
-                 title={handle ? undefined : "give it a handle, below, first"}
-                 run={() => save(true)}>
-              Create it and go straight to fitting</Act>
-            {!handle && <span> (give it a handle below first)</span>}
-          </p>
-        )}
         <details className="preview" open={!draft.editing || !!survey}>
         <summary><h3 className="section inline">Preview a slot</h3>
           <span className="quiet"> -- without fitting</span></summary>
