@@ -111,14 +111,22 @@ export function Intents() {
                 })()}
               </h2>
               <span className="ops">
-                {req && (
-                  <a className={`button ${fitting === i.id ? "acting" : ""}`} href={`#/fit/${encodeURIComponent(i.id)}`}
-                     title={fitting === i.id ? "being fitted now: follow it" : undefined}>
-                    {fitting === i.id && <span className="spinner" aria-hidden />}{fitting === i.id ? "fitting" : "fit"}</a>
+                {/* Fitting is the editor's last pane: opened from "edit", or followed here
+                    while it runs (the user, 2026-12-30). */}
+                {fitting === i.id && (
+                  <a className="button acting" href={`#/fit/${encodeURIComponent(i.id)}`}
+                     title="being fitted now: follow it"><span className="spinner" aria-hidden />fitting</a>
+                )}
+                {/* Stale, or never fitted: fitted again from here, or queued, without leaving. */}
+                {req && fitting !== i.id && !queue.some((q) => q.intent === i.id)
+                  && needs.some((n) => n.intent === i.id) && (
+                  <Act title={`fit it again on every slot, or queue it behind the fit under way: ${needLabel(needs.find((n) => n.intent === i.id)!)}`}
+                       run={() => api.fit(i.id, null, {}).then(loadFits).catch((e) => setError(e.message))}>
+                    refit</Act>
                 )}
                 {req && i.model && (
                   <button onClick={() => editInGuide(i)}
-                          title="every choice as it stands, to change any of it">edit</button>
+                          title="every choice as it stands, and its fit: to change any of it, or fit it">edit</button>
                 )}
                 <Delete intent={i} onDeleted={load} />
               </span>
@@ -293,7 +301,7 @@ export function FitSummary({ intent }: { intent: string }) {
           {f.config && shortOf(f) ? ` · short of ${shortOf(f)}` : ""}
         </span>
       ))}
-      <a className="quietlink" href={`#/fit/${encodeURIComponent(intent)}`}>details on its fit page →</a>
+      <a className="quietlink" href={`#/fit/${encodeURIComponent(intent)}`}>details in its Fit pane →</a>
     </p>
   );
 }

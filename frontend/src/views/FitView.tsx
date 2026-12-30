@@ -1,8 +1,7 @@
-// Fitting one intent (`#/fit/<intent id>`): reached from an intent's "fit", or from the
-// guide's "create and fit" -- never from the navigation, since it is always about one
-// intent. What the intent asks, a fit started or cancelled, the fit's progress slot by slot
-// as it happens -- read back whole for a page opened part way through (`GET /api/fit`) --
-// and what each slot's fit found.
+// Fitting one intent: the editor's last pane (`FitPanel`), where making a model ends and
+// an existing one is opened (the user, 2026-12-30) -- `#/fit/<intent id>` only leads there.
+// A fit started or cancelled, its progress slot by slot as it happens -- read back whole
+// for a page opened part way through (`GET /api/fit`) -- and what each slot's fit found.
 import { useCallback, useEffect, useState } from "react";
 import { api, type Bounds, type Intent, type Point, type SlotInfo, type QueuedFit, type Learned } from "../api/client";
 import { useEvents } from "../api/events";
@@ -22,12 +21,33 @@ function intentId(): string | null {
   return parts[0] === "fit" && parts[1] ? decodeURIComponent(parts[1]) : null;
 }
 
+/** `#/fit/<intent id>`, as the top bar's fit under way, "save and fit" and older links
+ * name it: the intent opened in the editor, on its Fit pane. */
 export function FitView() {
-  const [id, setId] = useState<string | null>(intentId);
-  // Every arrival, even at the page already open: "save and refit" of the intent it shows.
+  useEffect(() => {
+    const follow = () => {
+      const id = intentId();
+      if (!id) return;
+      api.intents().then((all) => {
+        const intent = all.find((i) => i.id === id);
+        if (intent) editInGuide(intent);
+        else window.location.hash = "#/models";
+      }).catch(() => { window.location.hash = "#/models"; });
+    };
+    follow();
+    window.addEventListener("hashchange", follow);
+    return () => window.removeEventListener("hashchange", follow);
+  }, []);
+  return <p className="quiet">Opening its fit…</p>;
+}
+
+/** An intent's fitting, in the editor's Fit pane. `saveFirst`: the editor's unsaved
+ * changes, saved before the fit starts -- a fit runs on the intent as saved. */
+export function FitPanel({ id, saveFirst }: { id: string; saveFirst?: (() => Promise<unknown>) | null }) {
+  // Every arrival, even at the pane already open: "save and fit" of the intent it shows.
   const [arrived, setArrived] = useState(0);
   useEffect(() => {
-    const onHash = () => { setId(intentId()); setArrived((n) => n + 1); };
+    const onHash = () => setArrived((n) => n + 1);
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
@@ -108,7 +128,6 @@ export function FitView() {
     } catch (e) { setError((e as Error).message); setAsked(false); }
   };
 
-  if (!id) return <p className="quiet">Nothing to fit: choose a model on the Models page.</p>;
   if (!intent) return error ? <p className="error">{error}</p> : <p className="quiet">Loading…</p>;
   const req = intent.requirements as Parameters<typeof quantOf>[0] & Bounds & {
     offload?: { gib: number; families: string[] };
@@ -126,13 +145,8 @@ export function FitView() {
   return (
     <div className="fitview">
       <section className="card">
-        <div className="cardhead">
-          <h2><span className="mono">{intent.handle}</span>
-            {intent.name !== intent.handle && <span className="quiet"> {intent.name}</span>}</h2>
-          <a className="quietlink" href="#/models">← all models</a>
-        </div>
         {req && (
-          <p>{intent.model} · {quantOf(req)} · {listSaid(req.priorities)}
+          <p>As saved: {quantOf(req)} · {listSaid(req.priorities)}
             {intent.modes?.length ? ` · modes ${intent.modes.map((m) => m.as).join(", ")}` : ""}</p>
         )}
         <div className="row">
@@ -147,8 +161,11 @@ export function FitView() {
                 Accept the best so far, degraded</Act>
             ) : null
           ) : (
-            <Act className="primary" disabled={!req || queuedAt !== null} busy={asked} run={start}>
-              {asked ? "Starting…" : other ? "Queue the fit" : events.length ? "Fit again" : "Fit"}
+            <Act className="primary" disabled={!req || queuedAt !== null} busy={asked}
+                 run={saveFirst ? () => saveFirst() : start}
+                 title={saveFirst ? "a fit runs on the model as saved: your changes are saved first" : undefined}>
+              {asked ? "Starting…" : saveFirst ? "Save and fit" : other ? "Queue the fit"
+                : events.length ? "Fit again" : "Fit"}
             </Act>
           )}
           {other && queuedAt === null && <span className="quiet">a fit of {other} is running: this one would wait its turn</span>}

@@ -22,6 +22,7 @@ import { type QuantMode, QuantRule, type Rule } from "./QuantRule";
 import { DEFAULT_PRIORITIES, PriorityList, type PriorityItem } from "../components/PriorityList";
 import { defaultBits } from "../components/QualityEditor";
 import { ItemsMet } from "../components/ItemsMet";
+import { FitPanel } from "./FitView";
 import { guardLeaving, leave } from "../leave";
 
 /** How far under an intent's minimum slot a slot may offer and still count (`fit.NOMINAL_SLACK`). */
@@ -148,8 +149,8 @@ export function draftOf(intent: {
     // Its list -- its own, or as its bounds say it: the manager says either.
     priorities: req.priorities ?? DEFAULT_PRIORITIES,
     floorContext: req.floor_context ?? null,
-    // On the last pane, where saving is: an edit seldom starts from the model.
-    pane: "explore",
+    // On the last pane, where it is fitted: an edit seldom starts from the model.
+    pane: "fit",
   };
   return { ...draft, origin: chosen(draft) };
 }
@@ -781,9 +782,11 @@ export function Guide({ edit = false }: { edit?: boolean }) {
     { id: "quality", title: "Quant" },
     { id: "priorities", title: "Priorities" },
     { id: "advanced", title: "Advanced" },
-    { id: "explore", title: "Explore" },
+    { id: "fit", title: "Fit" },
   ];
-  const at = Math.max(PANES.findIndex((p) => p.id === draft.pane), 0);
+  // A draft kept from before the Fit pane took Explore's place: that one.
+  const paneNow = draft.pane === "explore" ? "fit" : draft.pane;
+  const at = Math.max(PANES.findIndex((p) => p.id === paneNow), 0);
   const go = (id: string) => update({ pane: id });
   // Where each bound a compromise would change is set.
   const paneOf: Record<string, string> = {
@@ -1157,8 +1160,11 @@ export function Guide({ edit = false }: { edit?: boolean }) {
         )}
       </>)}
 
-      {pane("explore", <>
-        <h2>Explore</h2>
+      {pane("fit", <>
+        <h2>Fit</h2>
+        {/* Fitting the intent as saved -- with unsaved changes, saved first -- and what each
+            slot's fit found (the user, 2026-12-30). */}
+        {draft.editing && <FitPanel id={draft.editing} saveFirst={dirty ? () => save(true) : null} />}
         {/* The intent's own, and kept with it: settled here with or without a survey, which
             only shows what each order would choose. */}
         {!draft.editing && (
@@ -1171,12 +1177,13 @@ export function Guide({ edit = false }: { edit?: boolean }) {
             {!handle && <span> (give it a handle below first)</span>}
           </p>
         )}
-        <h3 className="section">Explore</h3>
+        <details className="preview" open={!draft.editing || !!survey}>
+        <summary><h3 className="section inline">Preview a slot</h3>
+          <span className="quiet"> -- without fitting</span></summary>
         <p className="quiet">
           What all of the above can be in a slot. One engine start, measured, and every other setting
-          predicted from it, so you can see whether it is achievable, what it would get, and,
-          if it is not, what it would have to give up and where. A fit does the same with more starts,
-          and keeps what holds.
+          predicted from it, so you can see whether it is achievable and what it would get. A fit does
+          the same with more starts, and keeps what holds.
         </p>
         <div className="row">
           <label>Slot
@@ -1296,6 +1303,7 @@ export function Guide({ edit = false }: { edit?: boolean }) {
         </div>
         {/* Never waiting on a survey: one need not be run -- the way straight to fitting
             above wants a handle -- and editing, one change need not cost a start. */}
+        </details>
         <div className="keep">
           <h3>{draft.editing ? `Save over ${draft.name || draft.handle}` : "Keep it"}</h3>
           {/* What is being named: chosen panes ago, and not otherwise on this one. */}
@@ -1320,8 +1328,10 @@ export function Guide({ edit = false }: { edit?: boolean }) {
             </label>
             <Act disabled={!handle || !!handleProblem} run={() => save(false)}>
               {draft.editing ? "Save changes" : "Create it"}</Act>
-            <Act disabled={!handle || !!handleProblem} run={() => save(true)}>
-              {draft.editing ? "Save and refit" : "Create and fit"}</Act>
+            {/* Editing, the fit above saves first: one way to fit, not two. */}
+            {!draft.editing && (
+              <Act disabled={!handle || !!handleProblem} run={() => save(true)}>Create and fit</Act>
+            )}
             {draft.editing && (
               <button className="add" onClick={() => { reset(); window.location.hash = "#/models"; }}>
                 stop editing</button>

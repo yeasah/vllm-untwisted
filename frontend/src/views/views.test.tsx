@@ -77,11 +77,11 @@ describe("intents", () => {
     expect(await screen.findByText(/card0: nothing fits/)).toBeTruthy();
     expect(screen.queryByText("256K")).toBeNull();
     // On the fit page: the grid and the compromises.
-    const { FitView } = await import("./FitView");
+    const { FitPanel } = await import("./FitView");
     window.location.hash = "#/fit/int_1";
     serve("/api/slots", []);
     serve("/api/fit", null);
-    render(<FitView />);
+    render(<FitPanel id="int_1" />);
     expect(await screen.findByText(/would fit with at most 5% slower/)).toBeTruthy();
     expect(screen.getByText("89%").className).toContain("measured");
     expect(screen.getByText("256K")).toBeTruthy();
@@ -157,6 +157,46 @@ describe("intents, made elsewhere", () => {
     await vi.waitFor(() => expect(sent).toContain("POST /api/fits/all"));
     fireEvent.click(screen.getByTitle("take it out of the queue"));
     await vi.waitFor(() => expect(sent).toContain("DELETE /api/fit/queue/fitq_1"));
+  });
+
+  it("refits a stale model from its card, without going to it -- and only a stale one", async () => {
+    const req = { quant: "EXL3", revision: "4.0bpw", at_least: { context: 32768, sequences: 1, kv_reserve: 1 },
+      at_most: { slowdown: 0.1 }, exclude: {}, prefer: [], features: {}, offload: { gib: 0, families: [] } };
+    const one = (id: string, handle: string) => ({
+      id, name: handle, handle, configuration_id: null, configuration: null, description: null,
+      idle_release_minutes: null, origin: "authored", former_handles: [], model: "Org/M",
+      modes: [], runs: [], requirements: req });
+    serve("/api/intents", [one("int_1", "coder"), one("int_2", "chat")]);
+    serve("/api/fits/needed", [{ intent: "int_1", name: "coder", handle: "coder", why: "stale", slots: ["dual"] }]);
+    serve("/api/fit/queue", []);
+    const sent: string[] = [];
+    const previous = globalThis.fetch;
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (init?.method === "POST") { sent.push(path); return new Response("{}", { status: 202 }); }
+      return previous(path, init);
+    });
+    window.location.hash = "#/models";
+    render(<Intents />);
+    expect(await screen.findByText("stale on dual")).toBeTruthy();
+    const refits = screen.getAllByText("refit");
+    expect(refits.length).toBe(1);                                   // chat is fitted as it stands
+    fireEvent.click(refits[0]);
+    await vi.waitFor(() => expect(sent).toEqual(["/api/intents/int_1/fit"]));
+    expect(window.location.hash).toBe("#/models");                   // nowhere else
+  });
+
+  it("follows a fit's old address into the editor, on its Fit pane", async () => {
+    const { FitView } = await import("./FitView");
+    serve("/api/intents", [{ id: "int_1", name: "coder", handle: "coder", model: "Org/M", modes: [],
+                             runs: [], requirements: null }]);
+    const opened: unknown[] = [];
+    const listen = (e: Event) => opened.push((e as CustomEvent).detail);
+    window.addEventListener("untwisted:edit-intent", listen);
+    window.location.hash = "#/fit/int_1";
+    render(<FitView />);
+    await vi.waitFor(() => expect(window.location.hash).toBe("#/edit"));
+    expect((opened[0] as { id: string }).id).toBe("int_1");
+    window.removeEventListener("untwisted:edit-intent", listen);
   });
 
   it("makes new models from the Models page, with none yet or many", async () => {
@@ -461,7 +501,9 @@ describe("intents, operated on", () => {
       return previous(path, init);
     });
     render(<Intents />);
-    expect((await screen.findByText("fit")).getAttribute("href")).toBe("#/fit/int_1");
+    // Edit and delete: fitting is the editor's last pane, not a button of its own.
+    expect(await screen.findByText("edit")).toBeTruthy();
+    expect(screen.queryByText("fit")).toBeNull();
     act(() => screen.getByText("coder").click());
     const big = (await screen.findByText("big")).closest("label")!.querySelector("input")!;
     await vi.waitFor(() => expect(big.disabled).toBe(true));       // rank 64 over the fitted 16
@@ -478,7 +520,7 @@ describe("intents, operated on", () => {
   });
 
   it("shows a fit read back part way through, follows it, and cancels it", async () => {
-    const { FitView } = await import("./FitView");
+    const { FitPanel } = await import("./FitView");
     window.location.hash = "#/fit/int_1";
     serve("/api/intents", [coder]);
     serve("/api/slots", []);
@@ -494,7 +536,7 @@ describe("intents, operated on", () => {
       if (init?.method === "POST") { posted.push(path); return new Response("{}"); }
       return previous(path, init);
     });
-    render(<FitView />);
+    render(<FitPanel id="int_1" />);
     expect(await screen.findByText(/vLLM refused 65,536/)).toBeTruthy();
     act(() => FakeSource.last!.emit("fit.attempt", { intent: "int_1", slot: "card0", n: 2,
       kv_cache_dtype: "fp8", outcome: "fits", detail: "fits nicely" }));
@@ -524,7 +566,7 @@ describe("intents, operated on", () => {
 
 describe("a fit, told what to leave out", () => {
   it("sends the slots left out and the starts allowed", async () => {
-    const { FitView } = await import("./FitView");
+    const { FitPanel } = await import("./FitView");
     window.location.hash = "#/fit/int_1";
     serve("/api/intents", [{ id: "int_1", name: "Coder", handle: "coder", model: "Org/M", modes: [], runs: [],
       former_handles: [], requirements: { quant: "EXL3", revision: "4.0bpw",
@@ -538,7 +580,7 @@ describe("a fit, told what to leave out", () => {
       if (init?.method === "POST") { posted.push(JSON.parse(String(init.body))); return new Response("{}"); }
       return previous(path, init);
     });
-    render(<FitView />);
+    render(<FitPanel id="int_1" />);
     fireEvent.click((await screen.findByText("half")).closest("label")!.querySelector("input")!);
     fireEvent.change(screen.getByPlaceholderText("2"), { target: { value: "0" } });
     fireEvent.click(screen.getByRole("button", { name: "Fit" }));
@@ -549,7 +591,7 @@ describe("a fit, told what to leave out", () => {
 
 describe("things started say so at once", () => {
   it("shows a fit as starting from the click until the stream says it began", async () => {
-    const { FitView } = await import("./FitView");
+    const { FitPanel } = await import("./FitView");
     window.location.hash = "#/fit/int_1";
     serve("/api/intents", [{ id: "int_1", name: "Coder", handle: "coder", model: "Org/M", modes: [], runs: [],
       former_handles: [], requirements: { quant: "EXL3", revision: "4.0bpw", at_least: { context: 32768, sequences: 1 } } }]);
@@ -559,7 +601,7 @@ describe("things started say so at once", () => {
     const previous = globalThis.fetch;
     vi.stubGlobal("fetch", async (path: string, init?: RequestInit) =>
       (init?.method === "POST" ? new Response("{}") : previous(path, init)));
-    render(<FitView />);
+    render(<FitPanel id="int_1" />);
     fireEvent.click(await screen.findByRole("button", { name: "Fit" }));
     const starting = await screen.findByRole("button", { name: /Starting/ });
     expect(starting.getAttribute("aria-busy")).toBe("true");
@@ -588,7 +630,7 @@ describe("things started say so at once", () => {
 
 describe("queueing a fit behind another", () => {
   it("takes its own slots, and is not held back by another intent queued", async () => {
-    const { FitView } = await import("./FitView");
+    const { FitPanel } = await import("./FitView");
     window.location.hash = "#/fit/int_1";
     serve("/api/intents", [{ id: "int_1", name: "Coder", handle: "coder", model: "Org/M", modes: [], runs: [],
       former_handles: [], requirements: { quant: "EXL3", revision: "4.0bpw", at_least: { context: 32768, sequences: 1 } } }]);
@@ -596,7 +638,7 @@ describe("queueing a fit behind another", () => {
     serve("/api/intents/int_1/fits", []);
     serve("/api/fit", { state: "running", intent: "int_2", name: "Other", events: [] });
     serve("/api/fit/queue", [{ id: "q1", intent: "int_3", name: "Third" }]);
-    render(<FitView />);
+    render(<FitPanel id="int_1" />);
     const queue = await screen.findByRole("button", { name: "Queue the fit" });
     expect((queue as HTMLButtonElement).disabled).toBe(false);
     const box = (await screen.findByLabelText("card0")) as HTMLInputElement;
@@ -607,7 +649,7 @@ describe("queueing a fit behind another", () => {
 
 describe("what fits learned", () => {
   it("lists what is believed of the model, and forgets it on asking", async () => {
-    const { FitView } = await import("./FitView");
+    const { FitPanel } = await import("./FitView");
     window.location.hash = "#/fit/int_1";
     serve("/api/intents", [{ id: "int_1", name: "Coder", handle: "coder", model: "Org/M", modes: [], runs: [],
       former_handles: [], requirements: { quant: "EXL3", revision: "4.0bpw", at_least: { context: 32768, sequences: 1 } } }]);
@@ -621,7 +663,7 @@ describe("what fits learned", () => {
     // Whatever an earlier test left as fetch: the table, for a DELETE as for a GET.
     vi.stubGlobal("fetch", async (path: string) => (path in responses
       ? new Response(JSON.stringify(responses[path])) : new Response("{}", { status: 404 })));
-    render(<FitView />);
+    render(<FitPanel id="int_1" />);
     expect(await screen.findByText("fp8 KV refused")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "forget" }));
     expect(await screen.findByText(/Nothing: no KV type or quant ruled out/)).toBeTruthy();
@@ -631,7 +673,7 @@ describe("what fits learned", () => {
 
 describe("what fits learned of backends", () => {
   it("says each KV type's backend, and a cost only where one was measured", async () => {
-    const { FitView } = await import("./FitView");
+    const { FitPanel } = await import("./FitView");
     window.location.hash = "#/fit/int_1";
     serve("/api/intents", [{ id: "int_1", name: "Coder", handle: "coder", model: "Org/M", modes: [], runs: [],
       former_handles: [], requirements: { quant: "EXL3", revision: "4.0bpw", at_least: { context: 32768, sequences: 1 } } }]);
@@ -645,7 +687,7 @@ describe("what fits learned of backends", () => {
         hardware: "sm_120" }] });
     vi.stubGlobal("fetch", async (path: string) => (path in responses
       ? new Response(JSON.stringify(responses[path])) : new Response("{}", { status: 404 })));
-    render(<FitView />);
+    render(<FitPanel id="int_1" />);
     const plain = (await screen.findByText("attention backends")).closest("li")!;
     expect(plain.textContent).toContain("auto (FLASH_ATTN); with a drafter auto 0.78 GiB");
     const costly = screen.getByText("backend costs").closest("li")!;
@@ -671,7 +713,7 @@ describe("an intent's handles, and one made by hand", () => {
     expect(screen.getByText(/Retired -- a client sending one is told it is now coder2/)).toBeTruthy();
     fireEvent.click(screen.getByText("byhand"));
     expect(await screen.findByText(/It runs my-config as made by hand/)).toBeTruthy();
-    expect(screen.getAllByText("fit").length).toBe(1);                // the hand-made one has none
+    expect(screen.getAllByText("edit").length).toBe(1);               // the hand-made one has none
   });
 });
 
@@ -792,7 +834,7 @@ describe("an engine's own page", () => {
 
 describe("a fit's starts, with their logs", () => {
   it("opens a start's log where it is listed", async () => {
-    const { FitView } = await import("./FitView");
+    const { FitPanel } = await import("./FitView");
     window.location.hash = "#/fit/int_1";
     serve("/api/intents", [{ id: "int_1", name: "Coder", handle: "coder", model: "Org/M", modes: [], runs: [],
       former_handles: [], requirements: { quant: "EXL3", revision: "4.0bpw", at_least: { context: 32768, sequences: 1 } } }]);
@@ -802,7 +844,7 @@ describe("a fit's starts, with their logs", () => {
       { type: "fit.started", data: { intent: "int_1" } },
       { type: "fit.attempt", data: { intent: "int_1", slot: "dual", n: 1, kv_cache_dtype: "nvfp4", outcome: "short",
         detail: "vLLM refused", log: ["INFO loading", "ERROR not enough KV cache"] } }] });
-    render(<FitView />);
+    render(<FitPanel id="int_1" />);
     fireEvent.click(await screen.findByText("log"));
     expect(screen.getByText(/ERROR not enough KV cache/)).toBeTruthy();
     window.location.hash = "";
@@ -829,7 +871,7 @@ describe("what is running, on every page", () => {
 
 describe("a fit asked for on the way in", () => {
   it("starts as the page opens, on every slot", async () => {
-    const { FitView } = await import("./FitView");
+    const { FitPanel } = await import("./FitView");
     sessionStorage.setItem("untwisted.fit-now", "int_1");
     window.location.hash = "#/fit/int_1";
     serve("/api/intents", [{ id: "int_1", name: "Coder", handle: "coder", model: "Org/M", modes: [], runs: [],
@@ -843,7 +885,7 @@ describe("a fit asked for on the way in", () => {
       if (init?.method === "POST") { posted.push(JSON.parse(String(init.body))); return new Response("{}"); }
       return previous(path, init);
     });
-    render(<FitView />);
+    render(<FitPanel id="int_1" />);
     await vi.waitFor(() => expect(posted).toEqual([{ slot: null, exclude_slots: [], limit: null, confirms: null }]));
     expect(sessionStorage.getItem("untwisted.fit-now")).toBeNull();
     window.location.hash = "";
@@ -852,7 +894,7 @@ describe("a fit asked for on the way in", () => {
 
 describe("what fitting has found, while it is being found again", () => {
   it("shows the latest fit a slot, dimmed while a fit runs", async () => {
-    const { FitView } = await import("./FitView");
+    const { FitPanel } = await import("./FitView");
     window.location.hash = "#/fit/int_1";
     serve("/api/intents", [{ id: "int_1", name: "Coder", handle: "coder", model: "Org/M", modes: [], runs: [],
       former_handles: [], requirements: { quant: "EXL3", revision: "4.0bpw", at_least: { context: 32768, sequences: 1 } } }]);
@@ -861,7 +903,7 @@ describe("what fitting has found, while it is being found again", () => {
       fitted_at: at, stale: [], improvable: [], need_tokens: 1, measured: null, attempts: [], points: [], compromises: [] });
     serve("/api/intents/int_1/fits", [fit("old one", "2026-12-01"), fit("new one", "2026-12-04")]);
     serve("/api/fit", { intent: "int_1", name: "Coder", state: "running", events: [] });
-    render(<FitView />);
+    render(<FitPanel id="int_1" />);
     expect(await screen.findByText(/gpu1: new one/)).toBeTruthy();
     expect(screen.queryByText(/gpu1: old one/)).toBeNull();
     expect(screen.getByText(/A fit is under way/)).toBeTruthy();
@@ -871,7 +913,7 @@ describe("what fitting has found, while it is being found again", () => {
 
 describe("a start, as it was started", () => {
   it("shows the file and command it was started with", async () => {
-    const { FitView } = await import("./FitView");
+    const { FitPanel } = await import("./FitView");
     window.location.hash = "#/fit/int_1";
     serve("/api/intents", [{ id: "int_1", name: "Coder", handle: "coder", model: "Org/M", modes: [], runs: [],
       former_handles: [], requirements: { quant: "EXL3", revision: "4.0bpw", at_least: { context: 32768, sequences: 1 } } }]);
@@ -881,7 +923,7 @@ describe("a start, as it was started", () => {
       { type: "fit.attempt", data: { intent: "int_1", slot: "gpu1", n: 1, kv_cache_dtype: "fp8", outcome: "short",
         detail: "refused", log: [], config_yaml: "# env: CUDA_VISIBLE_DEVICES=1\\nmodel: org/m\\n",
         command: "vllm serve --config config.yaml --host 127.0.0.1 --port 8000" } }] });
-    render(<FitView />);
+    render(<FitPanel id="int_1" />);
     fireEvent.click(await screen.findByText("config"));
     expect(screen.getByText(/CUDA_VISIBLE_DEVICES=1/)).toBeTruthy();
     expect(screen.getByText(/vllm serve --config config.yaml/)).toBeTruthy();
@@ -1143,7 +1185,7 @@ describe("the UI backlog of 2026-12-30", () => {
   });
 
   it("offers to accept a fit short only once a start in the slot loaded", async () => {
-    const { FitView } = await import("./FitView");
+    const { FitPanel } = await import("./FitView");
     window.location.hash = "#/fit/int_1";
     serve("/api/intents", [{ id: "int_1", name: "Coder", handle: "coder", model: "Org/M", modes: [], runs: [],
       former_handles: [], requirements: { quant: "EXL3", revision: "4.0bpw" } }]);
@@ -1154,7 +1196,7 @@ describe("the UI backlog of 2026-12-30", () => {
       { type: "fit.started", data: { intent: "int_1", slots: ["card0"] } },
       { type: "fit.attempt", data: { intent: "int_1", slot: "card0", n: 1, kv_cache_dtype: "auto",
                                      outcome: "starting", detail: "" } }] });
-    render(<FitView />);
+    render(<FitPanel id="int_1" />);
     expect(await screen.findByText("Cancel the fit")).toBeTruthy();
     expect(screen.queryByText(/Accept the best so far/)).toBeNull();
     act(() => FakeSource.last!.emit("fit.attempt", { intent: "int_1", slot: "card0", n: 1, kv_cache_dtype: "auto",

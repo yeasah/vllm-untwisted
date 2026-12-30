@@ -489,8 +489,8 @@ describe("guide, as panes", () => {
     expect(shown()).toBe("use");
     fireEvent.click(screen.getByText(/· Priorities$/));
     expect(shown()).toBe("priorities");
-    fireEvent.click(screen.getByText(/· Explore$/));
-    expect(shown()).toBe("explore");
+    fireEvent.click(screen.getByText(/· Fit$/));
+    expect(shown()).toBe("fit");
     fireEvent.click(screen.getAllByText("← Advanced").find((b) => !b.closest("[hidden]"))!);
     expect(shown()).toBe("advanced");
   });
@@ -663,7 +663,7 @@ describe("guide, keeping and editing", () => {
     expect(await screen.findByText(/Nothing is being edited/)).toBeTruthy();
     act(() => { window.dispatchEvent(new CustomEvent("untwisted:edit-intent", { detail: intent })); });
     expect(await screen.findByText(/Editing Coder/)).toBeTruthy();
-    expect(document.querySelector("section.pane:not([hidden])")!.getAttribute("aria-label")).toBe("explore");
+    expect(document.querySelector("section.pane:not([hidden])")!.getAttribute("aria-label")).toBe("fit");
     fireEvent.click(screen.getByText("Save changes"));            // no survey needed to save an edit
     await waitFor(() => expect(patched.length).toBe(1));
     expect(patched[0]).toMatchObject({ handle: "coder", modes: [{ mode: "mode_x" }],
@@ -681,6 +681,8 @@ describe("an edit, left with changes unsaved", () => {
 
   async function opened() {
     setup();
+    // As the Models page lists it, for the Fit pane's own reading of it.
+    serve("/api/intents", [{ ...intent, runs: [], former_handles: [] }]);
     const patched: Record<string, unknown>[] = [];
     const previous = globalThis.fetch;
     vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
@@ -699,6 +701,18 @@ describe("an edit, left with changes unsaved", () => {
     await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
     return patched;
   }
+
+  it("fits from its Fit pane: as saved, or saving the changes first", async () => {
+    const patched = await opened();
+    expect(document.querySelector("section.pane:not([hidden])")!.getAttribute("aria-label")).toBe("fit");
+    expect(await screen.findByText("What fitting has found")).toBeTruthy();
+    expect(screen.getByText("Fit", { selector: "button" })).toBeTruthy();
+    fireEvent.change(screen.getByPlaceholderText("e.g. coder"), { target: { value: "coder2" } });
+    fireEvent.click(await screen.findByText("Save and fit", { selector: "button" }));
+    await waitFor(() => expect(patched).toHaveLength(1));
+    expect(patched[0]).toMatchObject({ handle: "coder2" });
+    window.location.hash = "";
+  });
 
   it("goes without asking when nothing was changed", async () => {
     const { held } = await import("../leave");
