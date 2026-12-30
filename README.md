@@ -1,4 +1,6 @@
-# vLLM without the pain
+# Untwisted
+
+## vLLM without the pain
 
 vLLM is powerful software, but it is complicated to use, and not always optimized for use on less capable hardware than what you would find in a datacenter. Untwisted exists to bridge that gap. It provides a management UI and inference endpoint with the following features:
 
@@ -13,7 +15,7 @@ vLLM is powerful software, but it is complicated to use, and not always optimize
 - API key management in the UI; create named API keys, with configurable permissions.
 - A friendly dashboard showing overall system status and the ability to manually start and stop engines.
 
-# vLLM on systems normal people can run
+## vLLM on systems normal people can run
 
 Untwisted embeds a vLLM engine based on [vllm-exl3-plugin](https://github.com/yeasah/vllm-exl3-plugin), which provides the following serving benefits on top of vLLM:
 
@@ -23,7 +25,7 @@ Untwisted embeds a vLLM engine based on [vllm-exl3-plugin](https://github.com/ye
 - Automatic on-the-fly quantization of unquantized embeddings, and automatic host RAM offload of embeddings.
 - Additional tuning and fixes focused on vLLM use at smaller VRAM sizes.
 
-# Security on the hub
+## Security on the hub
 
 The huggingface hub has an incredibly wide array of open weights to explore and use, but it's also a bit of a jungle, with few real controls on trust. Prompt injection leading to malicious action and quantizations or adapters embedding unsafe behavior are real risks. This project adds some safeguards that make it a little safer to use than usual:
 
@@ -31,6 +33,17 @@ The huggingface hub has an incredibly wide array of open weights to explore and 
 - The model catalog makes an effort to include only quantizations from trustworthy EXL3 providers; primarily `turobderp` (the author of the EXL3 format itself) and `yeasah` (the author of this project)
 - The built-in hub browser for LoRAs identifies which ones bundle a chat template, and allows the review of those as compared to the base model's, and manual acceptance or refusal. LoRAs can be one of the riskier products on the hub (in that they imply nearly as much a trust relationship as the base model itself) and the hub browser includes a reminder of this fact to be vigilant about trusting the publisher of all the components served, LoRAs and chat templates included.
 - Nothing is ever updated from the hub without manual approval. The situation on the hub is that anyone with an access token that provides publish permissions on a repository can publish an update with any content they wish, with no code signing or any other kind of protection. To avoid that implicit ongoing exposure, everything served stays exactly as it was when initially downloaded, and updating is an explicit operation that allows manual review of changes including commit logs before explicit approval. This also ensures that working configurations will stay working exactly as they were when initially configured until an explicit decision to change is made.
+
+## What about finetuned models, or abliterations?
+
+The catalog generally includes base models only, for reasons of trust and provenance, and because quality EXL3 quantizations for alternative models are sparsely available. Many things that finetuned models provide can be and are expressed as LoRAs on the hub; there is at least one uncensored LoRA available for most of the popular models, and these can be found in the 'uncensored' category in the hub section of the modes pane during model creation.
+
+Using an adapter for these kinds of things provides other benefits:
+- Disk space: only the base model quant needs to be stored; each adapter is a much smaller difference applied to that model.
+- Concurrent serving: the system will provide access to both the original model as well as every adapter selected, served from the same running engine, so it's possible to quickly switch between an abliterated and normal version of the same model.
+
+and one real cost:
+- Additional VRAM consumption to hold the adapter weights. This can be insignificant or more substantial depending on the adapter, and an estimate of the cost is provided when configuring it in the model editor.
 
 Currently the system is limited to CUDA devices only, Compute Capability 7.5 or newer (which for consumer devices includes GTX 16xx and RTX 2xxx through current)
 
