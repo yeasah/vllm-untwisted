@@ -16,6 +16,11 @@ export function PointGrid({ points, choice, onPick }: {
   const rank = (d: string) => (KV_DTYPES as readonly string[]).indexOf(d);
   const dtypes = [...new Set(points.map((p) => p.kv_cache_dtype))].sort((a, b) => rank(a) - rank(b));
   const contexts = [...new Set(points.map((p) => p.context))].sort((a, b) => a - b);
+  // One figure throughout: where any cell says its performance -- a KV type with a decode
+  // cost of its own, on a model otherwise resident -- every cell does, 100% for none; its
+  // tokens then in its title. Half the grid in each looked like two grids (the user,
+  // 2026-12-30).
+  const performance = points.some((p) => p.slowdown != null || p.speedup);
   return (
     <table className="grid">
       <thead>
@@ -28,11 +33,13 @@ export function PointGrid({ points, choice, onPick }: {
             {contexts.map((c) => {
               const p = points.find((x) => x.kv_cache_dtype === d && x.context === c);
               if (!p) return <td key={c} />;
-              const label = p.slowdown != null || p.speedup ? performanceOf(p)
-                : p.kv_tokens ? `${Math.round(p.kv_tokens / 1024)}K tok` : p.feasible ? "ok" : "–";
+              const tokens = p.kv_tokens ? `${Math.round(p.kv_tokens / 1024)}K tok` : null;
+              const label = performance && (p.feasible || p.slowdown != null) ? performanceOf(p)
+                : tokens ?? (p.feasible ? "ok" : "–");
+              const tip = [p.why, performance && tokens ? `${tokens} of KV` : null].filter(Boolean).join("; ");
               const chosen = choice && choice.kv_cache_dtype === d && choice.context === c;
               return (
-                <td key={c} title={p.why ?? (onPick ? "choose this" : undefined)}
+                <td key={c} title={tip || (onPick ? "choose this" : undefined)}
                     onClick={onPick ? () => onPick(p) : undefined}
                     className={[p.feasible ? "ok" : "no", p.measured ? "measured" : "",
                                 chosen ? "chosen" : "", onPick ? "pickable" : ""].join(" ").trim()}>

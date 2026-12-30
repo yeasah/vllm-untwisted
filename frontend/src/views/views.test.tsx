@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { FakeSource, responses, serve } from "../test-setup";
 import { Engines } from "./Engines";
@@ -1293,5 +1293,39 @@ describe("a model's card", () => {
     // KV no more than the context's, nothing offloaded, no speculator: none of it said.
     const plain = { ...fit, kept: { ...fit.kept, tokens: 300000, offload_gib: 0, speedup: null, speculator: null } };
     expect(fitSaid(plain, req)).toBe("EXL3-yeasah@6.00bpw · 8-bit fp8 KV · 256K context · 4 at once · 94% of base");
+  });
+});
+
+describe("a completed fit", () => {
+  it("keeps each slot's starts to review, folded, logs and all", async () => {
+    const { Fits } = await import("./Intents");
+    serve("/api/intents/int_1/fits", [{
+      slot: "single", slot_id: "slot_a", tier: 2, config: "Coder @ single", config_id: "cfg_1",
+      fitted_at: "now", stale: [], improvable: [], degraded: [], need_tokens: null, measured: null,
+      points: [], compromises: [], items: [],
+      attempts: [
+        { n: 1, quant: "EXL3@2.00bpw", kv_cache_dtype: "auto", context: 24576, outcome: "unchosen",
+          detail: "24,616 tokens of KV cache, 24,576 needed", log: ["INFO started"] },
+        { n: 2, quant: "EXL3@2.00bpw", kv_cache_dtype: "turboquant_4bit_nc", context: 464896, outcome: "fits",
+          detail: "decode 39.2 ms a token, ~46% of base" }] }]);
+    render(<Fits intent="int_1" />);
+    const starts = (await screen.findByText("its starts (2)")).closest("details")!;
+    expect(starts.open).toBe(false);
+    expect(starts.textContent).toContain("~46% of base");
+    fireEvent.click(within(starts).getByText("log"));
+    expect(within(starts).getByText("INFO started")).toBeTruthy();
+  });
+});
+
+describe("a fit's grid", () => {
+  it("says one figure throughout: performance everywhere where any cell has one", async () => {
+    const { PointGrid } = await import("../components/PointGrid");
+    const pt = (d: string, slowdown: number | null, tokens: number | null) => ({
+      kv_cache_dtype: d, context: 32768, feasible: true, why: null, token_ms: null, slowdown,
+      vram_share: null, kv_tokens: tokens, measured: false });
+    render(<PointGrid points={[pt("fp8", null, 120000), pt("turboquant_4bit_nc", 0.2, 200000)]} />);
+    expect(screen.getByText("100%").title).toContain("117K tok of KV");
+    expect(screen.getByText("80%")).toBeTruthy();
+    expect(screen.queryByText(/K tok$/)).toBeNull();
   });
 });

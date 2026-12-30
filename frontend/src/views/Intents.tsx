@@ -8,6 +8,7 @@ import { RunsAs } from "../components/RunsAs";
 import { PointGrid } from "../components/PointGrid";
 import { handleIssue, newModelInProgress, startNewModel } from "./Guide";
 import { ItemsMet } from "../components/ItemsMet";
+import { AttemptLine } from "../components/AttemptLine";
 import { bucket } from "./Modes";
 import { k, kvLabel } from "../names";
 import type { PriorityItem } from "../components/PriorityList";
@@ -534,6 +535,16 @@ export function Fits({ intent, draft }: { intent: string; draft?: ListDraft | nu
           {f.improvable.map((s) => <p key={s} className="note">a refit might do better: {s}</p>)}
           {f.unrenderable && <p className="note">out of its reach: {f.unrenderable}</p>}
           {f.config && (f.items ?? []).length > 0 && <ItemsMet items={f.items!} />}
+          {/* Its starts, as the fit made them -- logs and configurations -- folded: what a
+              fit that went unexpectedly is reviewed by (the user, 2026-12-30). */}
+          {f.attempts.length > 0 && (
+            <details className="starts">
+              <summary className="quiet">its starts ({f.attempts.filter((a) => Number(a.n) > 0).length})</summary>
+              <ol className="attempts">
+                {f.attempts.map((a) => <AttemptLine key={String(a.n)} a={a} />)}
+              </ol>
+            </details>
+          )}
           {f.previous && <SinceLast previous={f.previous} changes={f.changes ?? []} />}
           {draft && <WithChanges row={preview?.find((p) => p.slot_id === f.slot_id) ?? null}
                                  otherChanged={draft.otherChanged} />}
@@ -579,12 +590,7 @@ function SinceLast({ previous, changes }: { previous: PreviousFit; changes: stri
         : <p className="quiet">it kept nothing</p>}
       {previous.items.length > 0 && <ItemsMet items={previous.items} />}
       <ol className="attempts">
-        {previous.attempts.map((a) => (
-          <li key={String(a.n)} className="quiet">
-            {[a.quant, a.kv_cache_dtype, a.context ? `at ${Math.round(Number(a.context) / 1024)}K` : null]
-              .filter(Boolean).join(" · ")}: {String(a.outcome)} -- {String(a.detail ?? "")}
-          </li>
-        ))}
+        {previous.attempts.map((a) => <AttemptLine key={String(a.n)} a={a} />)}
       </ol>
     </details>
   );
