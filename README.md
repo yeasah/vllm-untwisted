@@ -23,6 +23,15 @@ Untwisted embeds a vLLM engine based on [vllm-exl3-plugin](https://github.com/ye
 - Automatic on-the-fly quantization of unquantized embeddings, and automatic host RAM offload of embeddings.
 - Additional tuning and fixes focused on vLLM use at smaller VRAM sizes.
 
+# Security on the hub
+
+The huggingface hub has an incredibly wide array of open weights to explore and use, but it's also a bit of a jungle, with few real controls on trust. Prompt injection leading to malicious action and quantizations or adapters embedding unsafe behavior are real risks. This project adds some safeguards that make it a little safer to use than usual:
+
+- Where possible, files that should not be modified by a quantization are served from the base model directly (i.e. chat template). This both reduces an unnecessary trust relationship, and also allows the quantized model to be served with the latest non-weight improvements from the base model's publisher.
+- The model catalog makes an effort to include only quantizations from trustworthy EXL3 providers; primarily `turobderp` (the author of the EXL3 format itself) and `yeasah` (the author of this project)
+- The built-in hub browser for LoRAs identifies which ones bundle a chat template, and allows the review of those as compared to the base model's, and manual acceptance or refusal. LoRAs can be one of the riskier products on the hub (in that they imply nearly as much a trust relationship as the base model itself) and the hub browser includes a reminder of this fact to be vigilant about trusting the publisher of all the components served, LoRAs and chat templates included.
+- Nothing is ever updated from the hub without manual approval. The situation on the hub is that anyone with an access token that provides publish permissions on a repository can publish an update with any content they wish, with no code signing or any other kind of protection. To avoid that implicit ongoing exposure, everything served stays exactly as it was when initially downloaded, and updating is an explicit operation that allows manual review of changes including commit logs before explicit approval. This also ensures that working configurations will stay working exactly as they were when initially configured until an explicit decision to change is made.
+
 Currently the system is limited to CUDA devices only, Compute Capability 7.5 or newer (which for consumer devices includes GTX 16xx and RTX 2xxx through current)
 
 # Installation
