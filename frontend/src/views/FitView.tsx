@@ -117,6 +117,11 @@ export function FitView() {
   const mine = running?.intent === id;
   const other = running && !mine ? running.name : null;
   const slotNames = [...new Set(events.filter((e) => e.data.slot).map((e) => String(e.data.slot)))];
+  // Something to accept: a start in the slot being measured that got as far as loading, and
+  // said what it held -- what `fit._accepted` keeps. Before one, accepting keeps nothing.
+  const measuring = [...slotNames].reverse().find((n) => !events.some((e) => e.type === "fit.slot" && e.data.slot === n));
+  const acceptable = !!measuring && events.some((e) => e.type === "fit.attempt" && e.data.slot === measuring
+    && e.data.config_id && e.data.context && (e.data.tokens || e.data.could_hold));
 
   return (
     <div className="fitview">
@@ -136,9 +141,11 @@ export function FitView() {
               : <CancelFit label="Cancel the fit" onCancel={() => setCancelling(true)} />
           ) : null}
           {mine ? (
-            <Act title="stop fitting the slot it is measuring, and keep the best start so far -- short of the bounds, as a degraded fit that still runs; the fit goes on to its next slot"
-                 run={() => api.acceptFit().catch((e) => setError(e.message))}>
-              Accept the best so far, degraded</Act>
+            acceptable ? (
+              <Act title="stop fitting the slot it is measuring, and keep the best start so far -- short of the bounds, as a degraded fit that still runs; the fit goes on to its next slot"
+                   run={() => api.acceptFit().catch((e) => setError(e.message))}>
+                Accept the best so far, degraded</Act>
+            ) : null
           ) : (
             <Act className="primary" disabled={!req || queuedAt !== null} busy={asked} run={start}>
               {asked ? "Starting…" : other ? "Queue the fit" : events.length ? "Fit again" : "Fit"}

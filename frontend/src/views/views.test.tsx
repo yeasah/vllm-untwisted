@@ -163,8 +163,35 @@ describe("intents, made elsewhere", () => {
     serve("/api/intents", []);
     render(<Intents />);
     const add = await screen.findByText("Add new model");
-    expect(add.getAttribute("href")).toBe("#/new");
     expect(screen.getByText("No models yet.")).toBeTruthy();
+    window.location.hash = "#/models";
+    fireEvent.click(add);
+    expect(window.location.hash).toBe("#/new");
+  });
+
+  it("asks whether to resume a new model part made, or start another", async () => {
+    serve("/api/intents", []);
+    sessionStorage.setItem("untwisted.guide", JSON.stringify({ model: "Org/M" }));
+    const fresh = vi.fn();
+    window.addEventListener("untwisted:new-intent", fresh);
+    try {
+      render(<Intents />);
+      window.location.hash = "#/models";
+      fireEvent.click(await screen.findByText("Add new model"));
+      expect(screen.getByText(/One of Org\/M is part made/)).toBeTruthy();
+      expect(window.location.hash).toBe("#/models");                    // not yet
+      fireEvent.click(screen.getByText("resume it"));
+      expect(window.location.hash).toBe("#/new");
+      expect(fresh).not.toHaveBeenCalled();
+      window.location.hash = "#/models";
+      fireEvent.click(screen.getByText("Add new model"));
+      fireEvent.click(screen.getByText("start a new one"));
+      expect(fresh).toHaveBeenCalledTimes(1);
+      expect(window.location.hash).toBe("#/new");
+    } finally {
+      window.removeEventListener("untwisted:new-intent", fresh);
+      sessionStorage.removeItem("untwisted.guide");
+    }
   });
 
   it("follows an intent made on the new intent page or the CLI without a reload", async () => {
@@ -1088,5 +1115,94 @@ describe("a refit", () => {
     expect(folded.open).toBe(false);
     expect(folded.textContent).toContain("1.12x measured alone");
     expect(folded.textContent).toContain("116% of base");
+  });
+});
+
+describe("the UI backlog of 2026-12-30", () => {
+  it("leaves a fit's failed trials to its own page, and dismisses the rest all at once", async () => {
+    serve("/api/engines", [{ ...engine, state: "ready" }, { ...engine, id: "run_2", state: "ready" },
+                           { ...engine, id: "run_3", state: "ready" }]);
+    const stopped: string[] = [];
+    const previous = globalThis.fetch;
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (init?.method === "POST") { stopped.push(path); return new Response("{}", { status: 404 }); }
+      return previous(path, init);
+    });
+    render(<Engines />);
+    await screen.findAllByText("ready");
+    act(() => FakeSource.last!.emit("engine.state", { ...engine, id: "run_3", trial: true, state: "failed",
+      failure_summary: "out of memory" }));
+    expect(screen.queryByText(/out of memory/)).toBeNull();                 // the fit's to say
+    act(() => FakeSource.last!.emit("engine.state", { ...engine, state: "failed", failure_summary: "died" }));
+    expect(await screen.findByText("An engine failed")).toBeTruthy();
+    expect(screen.queryByText("dismiss all")).toBeNull();                   // one: its own button
+    act(() => FakeSource.last!.emit("engine.state", { ...engine, id: "run_2", state: "failed", failure_summary: "died" }));
+    fireEvent.click(await screen.findByText("dismiss all"));
+    await vi.waitFor(() => expect(screen.queryByText(/engines? failed/)).toBeNull());
+    expect(stopped.sort()).toEqual(["/api/engines/run_1/stop", "/api/engines/run_2/stop"]);
+  });
+
+  it("offers to accept a fit short only once a start in the slot loaded", async () => {
+    const { FitView } = await import("./FitView");
+    window.location.hash = "#/fit/int_1";
+    serve("/api/intents", [{ id: "int_1", name: "Coder", handle: "coder", model: "Org/M", modes: [], runs: [],
+      former_handles: [], requirements: { quant: "EXL3", revision: "4.0bpw" } }]);
+    serve("/api/slots", []);
+    serve("/api/intents/int_1/fits", []);
+    serve("/api/fit/queue", []);
+    serve("/api/fit", { intent: "int_1", name: "Coder", state: "running", events: [
+      { type: "fit.started", data: { intent: "int_1", slots: ["card0"] } },
+      { type: "fit.attempt", data: { intent: "int_1", slot: "card0", n: 1, kv_cache_dtype: "auto",
+                                     outcome: "starting", detail: "" } }] });
+    render(<FitView />);
+    expect(await screen.findByText("Cancel the fit")).toBeTruthy();
+    expect(screen.queryByText(/Accept the best so far/)).toBeNull();
+    act(() => FakeSource.last!.emit("fit.attempt", { intent: "int_1", slot: "card0", n: 1, kv_cache_dtype: "auto",
+      outcome: "short", detail: "too little KV", config_id: "cfg_t", context: 65536, tokens: 40000 }));
+    expect(await screen.findByText(/Accept the best so far/)).toBeTruthy();
+    // On to the next slot: nothing loaded there yet, so nothing to accept.
+    act(() => FakeSource.last!.emit("fit.slot", { intent: "int_1", slot: "card0", outcome: "short" }));
+    act(() => FakeSource.last!.emit("fit.attempt", { intent: "int_1", slot: "card1", n: 1, kv_cache_dtype: "auto",
+      outcome: "starting", detail: "" }));
+    await vi.waitFor(() => expect(screen.queryByText(/Accept the best so far/)).toBeNull());
+    window.location.hash = "";
+  });
+
+  it("folds what a fit would start with by its triangle alone, read when first opened", async () => {
+    const { Fits } = await import("./Intents");
+    serve("/api/intents/int_1/fits", [{ slot: "card0", slot_id: "slot_1", tier: 2, config: "c", config_id: "cfg",
+      fitted_at: "now", stale: [], improvable: [], need_tokens: 1, measured: null, attempts: [], points: [],
+      compromises: [] }]);
+    serve("/api/intents/int_1/fits/slot_1/preview", { config_yaml: "model: org/m", command: "vllm serve" });
+    render(<Fits intent="int_1" />);
+    const summary = await screen.findByText(/what it would start with/);
+    expect(screen.queryByText("hide")).toBeNull();
+    const details = summary.closest("details")!;
+    details.open = true;
+    fireEvent(details, new Event("toggle"));
+    expect(await screen.findByText(/model: org\/m/)).toBeTruthy();
+    expect(screen.queryByText("hide")).toBeNull();
+  });
+
+  it("takes a revision off the page once removed, without waiting to read the cache again", async () => {
+    const { Storage } = await import("./Storage");
+    const rev = (c: string, name: string) => ({ commit: c.repeat(40), commits: [c.repeat(40)], names: [name],
+      files: 3, bytes: 2 ** 30, own_bytes: 2 ** 30, downloaded_at: 0, used_by: [], running: [] });
+    serve("/api/storage", { cache: "/hub", disk: null, downloads: [], repos: [
+      { kind: "model", repo: "org/m", bytes: 2 * 2 ** 30, incomplete_bytes: 0, revisions: [rev("a", "2.0bpw"), rev("b", "3.0bpw")] }] });
+    render(<Storage />);
+    fireEvent.click(await screen.findByText("org/m"));
+    const previous = globalThis.fetch;
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (init?.method === "DELETE") return new Response('{"freed": 1, "note": "0.5 GiB of shared payloads were left"}');
+      if (path === "/api/storage") return new Promise<Response>(() => {});   // a large cache, still reading
+      return previous(path, init);
+    });
+    fireEvent.click(screen.getAllByText("remove")[0]);
+    fireEvent.click(screen.getAllByText("remove").find((b) => b.closest(".confirm"))!);
+    await vi.waitFor(() => expect(screen.queryByText("2.0bpw")).toBeNull());
+    expect(screen.getByText("3.0bpw")).toBeTruthy();
+    expect(screen.getByText(/shared payloads were left/)).toBeTruthy();    // said, its row gone
+    vi.stubGlobal("fetch", previous);
   });
 });

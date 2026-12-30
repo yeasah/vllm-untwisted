@@ -81,6 +81,16 @@ async def test_the_devices_say_what_each_card_is_and_has_done(api):
     assert card["watch"]["max_free_gib"] == 11.9
 
 
+async def test_a_cards_space_changed_says_its_slots_changed(api):
+    """Its slots' budgets move with it, and fits judged by them: a page showing them is told
+    at once, as it is of a share changed -- not left saying fitted until a reload."""
+    c, app, _ = api
+    async with app.state.events.subscribe() as queue:
+        await c.patch(f"/api/devices/{CARD}", json={"capacity_gib": 11.5})
+        seen = [queue.get_nowait().type for _ in range(queue.qsize())]
+    assert "slots.changed" in seen
+
+
 # -- slots as shares of named cards ----------------------------------------------------------
 
 def manager_with(tmp_path, gpus=None, slots=()):

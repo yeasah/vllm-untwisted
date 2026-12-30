@@ -6,7 +6,7 @@ import { useEvents } from "../api/events";
 import { Act } from "../components/Act";
 import { RunsAs } from "../components/RunsAs";
 import { PointGrid } from "../components/PointGrid";
-import { handleIssue } from "./Guide";
+import { handleIssue, newModelInProgress, startNewModel } from "./Guide";
 import { ItemsMet } from "../components/ItemsMet";
 import { bucket } from "./Modes";
 import { kvLabel, listSaid } from "../names";
@@ -71,7 +71,7 @@ export function Intents() {
   return (
     <div className="cards">
       <div className="row">
-        <a className="button primary" href="#/new">Add new model</a>
+        <AddNew />
         <a className="quietlink" href="#/regress">regression suite</a>
         {needs.length > 0 && (
           <Act run={() => api.fitAll().then(loadFits).catch((e) => setError(e.message))}
@@ -148,6 +148,28 @@ export function Intents() {
         );
       })}
     </div>
+  );
+}
+
+/** "Add new model": straight to the guide -- or, with one part made there, asked whether to
+ * resume it or start another, rather than landing in the old one unannounced. */
+function AddNew() {
+  const [asking, setAsking] = useState<string | null>(null);
+  if (!asking) {
+    return (
+      <button className="primary" onClick={() => {
+        const part = newModelInProgress();
+        if (part) setAsking(part); else startNewModel();
+      }}>Add new model</button>
+    );
+  }
+  return (
+    <span className="confirm">
+      <span>One of {asking} is part made: </span>
+      <button className="primary" onClick={() => { setAsking(null); window.location.hash = "#/new"; }}>resume it</button>
+      <button onClick={() => { setAsking(null); startNewModel(); }}>start a new one</button>
+      <button className="add" onClick={() => setAsking(null)}>cancel</button>
+    </span>
   );
 }
 
@@ -470,24 +492,24 @@ function SinceLast({ previous, changes }: { previous: PreviousFit; changes: stri
 }
 
 /** What a fit would start with in its slot -- its file and command, sized as if the slot
- * were free -- read from the cache, starting nothing. */
+ * were free -- read from the cache, starting nothing: asked for the first time it is opened,
+ * and folded by its triangle like any other. */
 function Preview({ intent, slot }: { intent: string; slot: string }) {
   const [shown, setShown] = useState<{ config_yaml: string; command: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  if (!shown) {
-    return (
-      <p>
-        <Act className="add" run={() => api.previewFit(intent, slot).then(setShown).catch((e) => setError(e.message))}>
-          what it would start with</Act>
-        {error && <span className="error"> {error}</span>}
-      </p>
-    );
-  }
+  const [asked, setAsked] = useState(false);
+  const opened = (e: React.SyntheticEvent<HTMLDetailsElement>) => {
+    if (!e.currentTarget.open || asked) return;
+    setAsked(true);
+    api.previewFit(intent, slot).then(setShown)
+      .catch((x) => { setError(x.message); setAsked(false); });
+  };
   return (
-    <details open>
-      <summary className="quiet">what it would start with, as if its slot were free
-        <button className="add" onClick={() => setShown(null)}>hide</button></summary>
-      <RunsAs config={shown.config_yaml} command={shown.command} />
+    <details className="preview" onToggle={opened}>
+      <summary className="quiet">what it would start with, as if its slot were free</summary>
+      {shown ? <RunsAs config={shown.config_yaml} command={shown.command} />
+        : error ? <p className="error">{error}</p>
+        : <p className="quiet"><span className="spinner" aria-hidden />reading it…</p>}
     </details>
   );
 }

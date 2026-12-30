@@ -134,4 +134,49 @@ describe("priority list", () => {
       + "at once, all 4 if each keeps to 50% of it -- 16K each.");
     expect(said(4, 4, 32768)).toMatch(/every one of the 4 may use the whole context at once\.$/);
   });
+
+  it("asks throughput mode of concurrency once met, and LoRAs in a batch where there are adapters", () => {
+    const list = mount();
+    fireEvent.click(screen.getByLabelText("edit concurrency"));
+    const dialog = screen.getByRole("dialog", { name: "Concurrency" });
+    expect(within(dialog).queryByLabelText("LoRAs in one batch")).toBeNull();   // no adapters
+    fireEvent.click(within(dialog).getByLabelText("throughput mode"));
+    expect(list.get()[3].target).toEqual({ sequences: 4, kv_reserve: 1, throughput: true });
+    fireEvent.click(within(dialog).getByText("Done"));
+    expect(screen.getByText(/4 at once, sharing 1× the KV, then throughput mode/)).toBeTruthy();
+  });
+});
+
+describe("priority list, dragged", () => {
+  it("shows the order a drop would make as it goes, and makes it on the drop", () => {
+    const list = mount();
+    const rows = () => [...document.querySelectorAll(".prioritylist li")];
+    const attrs = () => rows().map((li) => (li.querySelector("select") as HTMLSelectElement).value);
+    const dataTransfer = { effectAllowed: "" };
+    fireEvent.dragStart(rows()[0], { dataTransfer });
+    fireEvent.dragOver(rows()[2], { dataTransfer });
+    // Shown where it would land, before letting go -- and nothing changed yet.
+    expect(attrs()).toEqual(["quality", "performance", "context", "concurrency", "kv_precision", "context"]);
+    expect(rows()[2].className).toBe("dragging");
+    expect(list.get()).toBe(DEFAULT_PRIORITIES);
+    // Over the last: it lands just above it, which stays last.
+    fireEvent.dragOver(rows()[5], { dataTransfer });
+    expect(attrs()).toEqual(["quality", "performance", "concurrency", "kv_precision", "context", "context"]);
+    fireEvent.drop(rows()[4], { dataTransfer });
+    expect(list.get().map((p) => p.attribute)).toEqual(
+      ["quality", "performance", "concurrency", "kv_precision", "context", "context"]);
+    expect(list.get()[5]).toEqual({ attribute: "context", best: true });
+  });
+
+  it("goes back as it was when let go outside the list", () => {
+    const list = mount();
+    const rows = () => [...document.querySelectorAll(".prioritylist li")];
+    const dataTransfer = { effectAllowed: "" };
+    fireEvent.dragStart(rows()[0], { dataTransfer });
+    fireEvent.dragOver(rows()[3], { dataTransfer });
+    fireEvent.dragEnd(rows()[3], { dataTransfer });
+    expect(list.get()).toBe(DEFAULT_PRIORITIES);
+    expect(rows().map((li) => li.className)).not.toContain("dragging");
+    expect((rows()[0].querySelector("select") as HTMLSelectElement).value).toBe("context");
+  });
 });

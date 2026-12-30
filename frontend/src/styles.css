@@ -317,8 +317,8 @@ table.report td.verdict { font-weight: 600; white-space: nowrap; }
 td.verdict.fitted { color: var(--ok); } td.verdict.degraded { color: var(--warn); } td.verdict.stale { color: var(--bad); }
 
 /* What trusting a third party's adapter or template means, said where it is chosen. */
-.caution { border-left: 3px solid var(--warn); background: var(--caution-bg); padding: 6px 10px; margin: 8px 0; }
-.caution p { margin: 2px 0; }
+.caution:not(.seg) { border-left: 3px solid var(--warn); background: var(--caution-bg); padding: 6px 10px; margin: 8px 0; }
+.caution:not(.seg) p { margin: 2px 0; }
 .templatediff { margin: 6px 0; }
 pre.diff { font: 12px/1.45 ui-monospace, monospace; border: 1px solid var(--line); background: var(--card);
            padding: 6px 0; overflow: auto; max-height: 60vh; white-space: pre; }
@@ -342,7 +342,9 @@ pre.diff .difffold { color: var(--muted); font-style: italic; }
 .prioritylist { list-style: decimal; padding-left: 1.6em; margin: 8px 0; }
 .prioritylist li { display: flex; align-items: center; gap: 8px; padding: 4px 0;
                    border-bottom: 1px solid var(--line, #ddd); }
-.prioritylist li.dragging { opacity: 0.4; }
+/* Shown where it would land as it is dragged: marked there, not faded out of sight. */
+.prioritylist li.dragging { background: var(--caution-bg); outline: 1px dashed var(--accent); outline-offset: -1px;
+  border-radius: 4px; }
 .prioritylist .handle { cursor: grab; width: 1em; text-align: center; color: var(--quiet, #888); user-select: none; }
 .prioritylist li:last-child .handle { cursor: default; }
 .prioritylist .moves { margin-left: auto; }
@@ -371,3 +373,4 @@ label.field input[type="number"] { width: 6em; }
 /* What a refit changed: one line, the fit it replaced folded under it. */
 .sincelast > summary { cursor: pointer; }
 .sincelast[open] { border-left: 2px solid var(--line); padding-left: 8px; margin: 4px 0; }
+details.preview > summary { cursor: pointer; }

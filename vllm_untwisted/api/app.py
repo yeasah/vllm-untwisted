@@ -4083,6 +4083,8 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
             raise HTTPException(404, str(exc).strip("'\"")) from exc
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
+        # Every slot on it a new budget: its fits judged again, now -- as a share changed is.
+        _slots_changed()
         return next(d for d in list_devices()["devices"] if d["uuid"] == uuid)
 
     @api.post("/devices/watch/reset")

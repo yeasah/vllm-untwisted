@@ -59,8 +59,9 @@ export function itemSaid(p: PriorityItem): string {
   const a = ATTRIBUTE_LABELS[p.attribute];
   if (p.best) return `best ${a}`;
   if (p.attribute === "concurrency") {
-    const t = p.target as { sequences: number; kv_reserve?: number };
-    return `concurrency ${t.sequences} at ${t.kv_reserve ?? 1}x`;
+    const t = p.target as { sequences: number; kv_reserve?: number; loras?: number; throughput?: boolean };
+    return `concurrency ${t.sequences} at ${t.kv_reserve ?? 1}x`
+      + ((t.loras ?? 1) > 1 ? `, ${t.loras} LoRAs a batch` : "") + (t.throughput ? ", throughput mode" : "");
   }
   if (p.attribute === "context") return `context ${Number(p.target) / 1024}K`;
   if (p.attribute === "performance") return `performance ${Math.round(Number(p.target) * 100)}%`;
@@ -80,9 +81,11 @@ function beyond(p: PriorityItem, before: unknown): boolean {
     return KV_LADDER.indexOf(t as never) < KV_LADDER.indexOf(before as never);
   }
   if (p.attribute === "concurrency") {
-    const a = t as { sequences: number; kv_reserve?: number };
-    const b = before as { sequences: number; kv_reserve?: number };
-    return a.sequences > b.sequences || (a.sequences === b.sequences && (a.kv_reserve ?? 1) > (b.kv_reserve ?? 1));
+    type T = { sequences: number; kv_reserve?: number; loras?: number; throughput?: boolean };
+    const key = (x: T) => [x.sequences, x.kv_reserve ?? 1, x.loras ?? 1, x.throughput ? 1 : 0];
+    const a = key(t as T), b = key(before as T);
+    const i = a.findIndex((v, j) => v !== b[j]);
+    return i >= 0 && a[i] > b[i];
   }
   if (p.attribute === "quality" && (t === DEFAULT_QUALITY || before === DEFAULT_QUALITY)) return true;
   if (LOWER_IS_BETTER.includes(p.measure ?? "")) return Number(t) < Number(before);
@@ -117,7 +120,7 @@ function k(n: number): string {
 /** An intent's priorities, in order: each an attribute and what to reach for, met top to
  * bottom; dragged by its handle, or moved with its arrows; the last the best possible of
  * something, always. */
-export function PriorityList({ items, onChange, contexts, measures = ["bpw"], quality }: {
+export function PriorityList({ items, onChange, contexts, measures = ["bpw"], quality, adapters }: {
   items: PriorityItem[];
   onChange: (items: PriorityItem[]) => void;
   /** The contexts the model takes, for context's selector. */
@@ -126,8 +129,12 @@ export function PriorityList({ items, onChange, contexts, measures = ["bpw"], qu
   measures?: string[];
   /** What quality's editor draws: the family's bit rates, the default here, the eval set. */
   quality?: QualityContext;
+  /** The adapters the intent's modes use, by name: concurrency's LoRAs in a batch. */
+  adapters?: string[];
 }) {
-  const [dragging, setDragging] = useState<number | null>(null);
+  // An item being dragged, and where it would land: the list is shown in that order as it
+  // goes, so where a drop puts it is what is on screen before letting go.
+  const [drag, setDrag] = useState<{ from: number; to: number } | null>(null);
   // The item whose editor is open: quality's and concurrency's are too much for a row.
   const [editing, setEditing] = useState<number | null>(null);
   const ctx: QualityContext = quality ?? { bits: [], defaultBits: null };
@@ -148,6 +155,9 @@ export function PriorityList({ items, onChange, contexts, measures = ["bpw"], qu
     onChange(next);
   };
   const warnings = lint(items);
+  // Each row's item, by its place in the list as shown: the order a drop would make.
+  const shown = items.map((_, i) => i);
+  if (drag) shown.splice(drag.to, 0, ...shown.splice(drag.from, 1));
 
   const editor = (p: PriorityItem, i: number) => {
     switch (p.attribute) {
@@ -178,8 +188,10 @@ export function PriorityList({ items, onChange, contexts, measures = ["bpw"], qu
           </select>
         );
       case "concurrency": {
-        const t = p.target as { sequences: number; kv_reserve?: number };
-        return <span>{t.sequences} at once, sharing {t.kv_reserve ?? 1}× the KV {edit(i, "concurrency")}</span>;
+        const t = p.target as { sequences: number; kv_reserve?: number; loras?: number; throughput?: boolean };
+        return <span>{t.sequences} at once, sharing {t.kv_reserve ?? 1}× the KV
+          {(t.loras ?? 1) > 1 ? `, ${t.loras} LoRAs a batch` : ""}{t.throughput ? ", then throughput mode" : ""}{" "}
+          {edit(i, "concurrency")}</span>;
       }
       case "quality": {
         const m = p.measure ?? "bpw";
@@ -196,13 +208,19 @@ export function PriorityList({ items, onChange, contexts, measures = ["bpw"], qu
   return (
     <div className="priorities">
       <ol className="prioritylist">
-        {items.map((p, i) => (
-          <li key={i} className={dragging === i ? "dragging" : ""}
+        {shown.map((i, at) => { const p = items[i]; return (
+          <li key={i} className={drag?.from === i ? "dragging" : ""}
               draggable={i !== last}
-              onDragStart={() => setDragging(i)}
-              onDragOver={(e) => { if (dragging !== null) e.preventDefault(); }}
-              onDrop={() => { if (dragging !== null) move(dragging, i); setDragging(null); }}
-              onDragEnd={() => setDragging(null)}>
+              onDragStart={(e) => { e.dataTransfer.effectAllowed = "move"; setDrag({ from: i, to: i }); }}
+              onDragOver={(e) => {
+                if (!drag) return;
+                e.preventDefault();
+                // Never past the last, which stays last.
+                const to = Math.min(at, last - 1);
+                if (to !== drag.to) setDrag({ ...drag, to });
+              }}
+              onDrop={(e) => { e.preventDefault(); if (drag) move(drag.from, drag.to); setDrag(null); }}
+              onDragEnd={() => setDrag(null)}>
             <span className="handle" aria-hidden title={i === last ? "always last" : "drag to reorder"}>
               {i === last ? "·" : "⠿"}</span>
             {i === last ? (
@@ -237,7 +255,7 @@ export function PriorityList({ items, onChange, contexts, measures = ["bpw"], qu
               </span>
             )}
           </li>
-        ))}
+        ); })}
       </ol>
       <div className="row">
         <span className="quiet">Add:</span>
@@ -254,7 +272,7 @@ export function PriorityList({ items, onChange, contexts, measures = ["bpw"], qu
           {items[editing].attribute === "quality"
             ? <QualityEditor item={items[editing]} onChange={(p) => set(editing, p)} measures={measures} ctx={ctx} />
             : <ConcurrencyEditor item={items[editing]} onChange={(p) => set(editing, p)}
-                                 context={contextBy(editing)} />}
+                                 context={contextBy(editing)} adapters={adapters} />}
         </Modal>
       )}
     </div>

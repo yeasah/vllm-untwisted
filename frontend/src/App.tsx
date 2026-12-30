@@ -15,6 +15,7 @@ import { Intents } from "./views/Intents";
 import { Slots } from "./views/Slots";
 import { Regress } from "./views/Regress";
 import { Storage } from "./views/Storage";
+import { held } from "./leave";
 
 const VIEWS = {
   // In the order a box is set up -- the cards, then what runs on them -- after the page
@@ -68,7 +69,15 @@ function Shell({ me }: { me: Me }) {
   const [view, setView] = useState<ViewName>(current);
   const connected = useConnected();
   useEffect(() => {
-    const onHash = () => setView(current());
+    const onHash = (e: HashChangeEvent) => {
+      // Held -- something unsaved on the page being left: the address put back, and the
+      // page asks what to do with it.
+      if (held(window.location.hash, new URL(e.oldURL).hash)) {
+        window.history.replaceState(null, "", e.oldURL);
+        return;
+      }
+      setView(current());
+    };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, []);

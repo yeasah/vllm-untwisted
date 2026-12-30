@@ -22,6 +22,7 @@ import { type QuantMode, QuantRule, type Rule } from "./QuantRule";
 import { DEFAULT_PRIORITIES, PriorityList, type PriorityItem } from "../components/PriorityList";
 import { defaultBits } from "../components/QualityEditor";
 import { ItemsMet } from "../components/ItemsMet";
+import { guardLeaving, leave } from "../leave";
 
 /** How far under an intent's minimum slot a slot may offer and still count (`fit.NOMINAL_SLACK`). */
 const NOMINAL_SLACK = 0.1;
@@ -75,6 +76,22 @@ interface Draft {
   priorities?: PriorityItem[];
   /** The least context a fit is kept with, set in Advanced: null for its use's. */
   floorContext?: number | null;
+  /** An edit's choices as the intent stood when opened (`chosen`): leaving with others is
+   * asked about first. */
+  origin?: string | null;
+}
+
+/** What a draft chooses, for telling an edit changed from one left as opened: not where the
+ * page is, nor what the guide settles by itself as it reads -- a revision under a rule, the
+ * family an exact quant is not ruled by. */
+function chosen(d: Draft): string {
+  const exact = d.quantMode === "exact";
+  return JSON.stringify([
+    d.model, d.handle.trim(), d.name.trim(), d.quantMode, exact ? [d.quant, d.revision] : [d.rule, d.lines],
+    d.features, d.offloadGib, d.offloadVision, d.bounds, d.pinned, [...d.modes].sort(), d.degraded ?? 0,
+    d.minSlotGib ?? 0, d.steadySlowdown ?? 0.02, d.speculator ?? null, !!d.chooseSpeculator,
+    d.priorities ?? null, d.floorContext ?? null,
+  ]);
 }
 
 interface Speculator { method?: string; model?: string; tokens?: number }
@@ -105,7 +122,7 @@ export function draftOf(intent: {
 }): Draft {
   const req = (intent.requirements ?? {}) as Record<string, any>;
   const sel = req.select as Record<string, any> | null | undefined;
-  return {
+  const draft: Draft = {
     ...FRESH,
     model: intent.model ?? "", name: intent.name, handle: intent.handle, editing: intent.id,
     quant: req.quant ?? "", revision: req.revision ?? "",
@@ -134,6 +151,19 @@ export function draftOf(intent: {
     // On the last pane, where saving is: an edit seldom starts from the model.
     pane: "explore",
   };
+  return { ...draft, origin: chosen(draft) };
+}
+
+/** The model a new intent part made in the guide is of, or null: "add new model" offers to
+ * resume it rather than silently landing in it. */
+export function newModelInProgress(): string | null {
+  return loadDraft(DRAFT).model || null;
+}
+
+/** Start the guide's new intent afresh, from anywhere: what was part made goes. */
+export function startNewModel() {
+  window.dispatchEvent(new CustomEvent("untwisted:new-intent"));
+  window.location.hash = "#/new";
 }
 
 /** The guide's draft, kept for the browser tab: a reload resumes it, survey and all. */
@@ -189,6 +219,8 @@ export function Guide({ edit = false }: { edit?: boolean }) {
   const [modelFacts, setModelFacts] = useState<Record<string, FactsSummary | null>>({});
   const [revisions, setRevisions] = useState<Revisions | null>(null);
   const [sizes, setSizes] = useState<Record<string, FactsSummary>>({});
+  // Revisions whose sizes are still being read: the quant pane says so while any are.
+  const [sizing, setSizing] = useState(0);
   const [facts, setFacts] = useState<FactsSummary | null>(null);
 
   function loadBox() {
@@ -222,6 +254,7 @@ export function Guide({ edit = false }: { edit?: boolean }) {
       // Every revision's size, from header metadata -- downloaded or not -- a couple at a
       // time; the manager keeps what it reads.
       setSizes({});
+      setSizing(r.revisions.length);
       const queue = [...r.revisions];
       const next = async (): Promise<void> => {
         const item = queue.shift();
@@ -232,6 +265,7 @@ export function Guide({ edit = false }: { edit?: boolean }) {
         } catch {
           /* a revision the hub will not describe: no size shown */
         }
+        setSizing((n) => Math.max(n - 1, 0));
         return next();
       };
       next();
@@ -246,6 +280,8 @@ export function Guide({ edit = false }: { edit?: boolean }) {
   // -- a quant chosen by a rule ---------------------------------------------------------
   // The hub index's LoRAs for the model, browsed below its catalogue modes.
   const [hub, setHub] = useState<HubLoras | null>(null);
+  // The model the hub's list is of: for a render after another is chosen, still the last's.
+  const [hubOf, setHubOf] = useState<string | null>(null);
   /** The adapter a chosen mode uses, if any: a catalogue mode's LoRA, or the LoRA a browsed
    * one is -- a `hub:` reference, or a mode made from one since the catalogue was read. */
   const loraOf = (id: string) => (id.startsWith(HUB) ? id
@@ -255,28 +291,51 @@ export function Guide({ edit = false }: { edit?: boolean }) {
   const modeName = (id: string) =>
     catalogue.find((m) => m.name === model)?.entries.mode?.find((x) => x.id === id)?.name
       ?? hub?.loras.find((l) => l.mode === id || HUB + l.repo === id)?.name ?? id;
-  // Fewer adapters chosen than a batch was to mix: it can mix no more than there are.
+  // Fewer adapters chosen than a batch was to mix: it can mix no more than there are --
+  // concurrency's figure, in the list (the user, 2026-12-30).
   const loraCount = Math.max(new Set(draft.modes.map(loraOf).filter(Boolean)).size, 1);
+  // Only once every chosen mode's adapter, or that it has none, is known: a mode made from a
+  // hub adapter is one only the hub's list says, and before it comes the count reads 1 --
+  // a draft resumed on a reload had its batch cut to that, and an edit saved it so.
+  const catalogueModes = catalogue.find((m) => m.name === model)?.entries.mode ?? [];
+  const adaptersKnown = catalogue.length > 0 && ((hub !== null && hubOf === model) || draft.modes.every((id) =>
+    id.startsWith(HUB) || catalogueModes.some((x) => x.id === id)));
   useEffect(() => {
-    setDraft((d) => ((d.bounds.at_least.loras ?? 1) <= loraCount ? d : {
-      ...d, bounds: { ...d.bounds, at_least: { ...d.bounds.at_least, loras: loraCount } } }));
-  }, [loraCount]);
+    if (!adaptersKnown) return;
+    setDraft((d) => {
+      const items = d.priorities ?? DEFAULT_PRIORITIES;
+      const over = items.some((p) => p.attribute === "concurrency" && !p.best
+        && ((p.target as { loras?: number }).loras ?? 1) > loraCount);
+      return !over ? d : { ...d, priorities: items.map((p) => {
+        if (p.attribute !== "concurrency" || p.best) return p;
+        const t = { ...(p.target as { loras?: number }) };
+        if (loraCount > 1) t.loras = Math.min(t.loras ?? 1, loraCount); else delete t.loras;
+        return { ...p, target: t };
+      }) };
+    });
+  }, [loraCount, adaptersKnown]);
   const [evals, setEvals] = useState<Evals | null>(null);
   const [ladders, setLadders] = useState<Ladder[]>([]);
   const [loras, setLoras] = useState<Loras | null>(null);
   const [selected, setSelected] = useState<Selected | null>(null);
+  // The model's quants being read: on a fresh cache, from the hub -- a while, with nothing
+  // to show for it until they come.
+  const [readingQuants, setReadingQuants] = useState(false);
   useEffect(() => {
     setEvals(null);
     setLadders([]);
+    setReadingQuants(!!model);
     setLoras(null);
     setHub(null);
     setFacts(null);       // the last model's quant: nothing to say of this one
     if (!model) return;
     // Every adapter's rank, read ahead: a mode's cost is known before it is chosen.
     api.loras(model).then(setLoras).catch(() => setLoras(null));
-    api.hubLoras(model).then(setHub).catch(() => setHub(null));
+    api.hubLoras(model).then((h) => { setHub(h); setHubOf(model); }).catch(() => setHub(null));
     // The family the rule chooses within: EXL3 where there is one -- what this serves best.
+    let current = true;
     api.quants(model).then((found) => {
+      if (!current) return;
       setLadders(found);
       const families = [...new Set(found.map((l) => l.family).filter((f): f is string => !!f))];
       // A draft restored from before may name another model's lines, or a bit-rate floor no
@@ -293,7 +352,7 @@ export function Guide({ edit = false }: { edit?: boolean }) {
           rule: family === d.rule.family ? d.rule : { ...d.rule, family, limits: [] },
         };
       });
-    }).catch((e) => setError(e.message));
+    }).catch((e) => setError(e.message)).finally(() => { if (current) setReadingQuants(false); });
     // A rule by evals where there is an eval set, else by bits.
     api.evals(model).then((e) => {
       setEvals(e);
@@ -308,6 +367,7 @@ export function Guide({ edit = false }: { edit?: boolean }) {
       setEvals({ available: false, model, why: "the eval set could not be read" });
       setDraft((d) => (d.quantMode === "evals" ? { ...d, quantMode: "bits" } : d));
     });
+    return () => { current = false; };
   }, [model]);
 
   const quantFamilies = [...new Set(ladders.map((l) => l.family).filter((f): f is string => !!f))];
@@ -336,6 +396,7 @@ export function Guide({ edit = false }: { edit?: boolean }) {
   const top = selected?.choices[0];
 
   // What the model is, from the quant chosen -- or with a rule, the best it allows.
+  const [readingFacts, setReadingFacts] = useState(false);
   useEffect(() => {
     if (quantMode === "exact") {
       setFacts(revision ? sizes[revision] ?? null : null);
@@ -343,7 +404,11 @@ export function Guide({ edit = false }: { edit?: boolean }) {
     }
     const repo = top && entry?.entries.quant.find((q) => q.id === top.quant_id)?.repo;
     if (!top || !repo) return;
-    api.facts(repo, top.revision).then((f) => setFacts(f.summary)).catch(() => {});
+    let current = true;
+    setReadingFacts(true);
+    api.facts(repo, top.revision).then((f) => current && setFacts(f.summary)).catch(() => {})
+      .finally(() => current && setReadingFacts(false));
+    return () => { current = false; setReadingFacts(false); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [quantMode, revision, sizes, top?.quant_id, top?.revision]);
 
@@ -382,6 +447,9 @@ export function Guide({ edit = false }: { edit?: boolean }) {
   const moe = !!(facts ?? base)?.experts;
   // The adapters the chosen modes use, each once: how many a batch could ever mix.
   const loraIds = [...new Set(draft.modes.map(loraOf).filter((l): l is string => !!l))];
+  // LoRAs one batch may mix: the list's concurrency item's (`requirements.batch_loras`).
+  const batchLoras = ((draft.priorities ?? DEFAULT_PRIORITIES)
+    .find((p) => p.attribute === "concurrency" && !p.best)?.target as { loras?: number } | undefined)?.loras ?? 1;
   // Whether it sees images is the model's own: its checkpoint, not whichever quant was
   // last looked at -- which, a moment after choosing another model, is still the old one's.
   const multimodal = ((base ?? facts)?.vision_gib ?? 0) > 0;
@@ -433,6 +501,8 @@ export function Guide({ edit = false }: { edit?: boolean }) {
       revision: at ? at.slice(1).join("@") : exact ? revision : top?.revision ?? revision,
       select: exact ? null : rule_,
       ...bounds,
+      // The bounds' figure kept in step with the list's, which is the one read.
+      at_least: { ...bounds.at_least, loras: Math.min(batchLoras, bounds.at_least.sequences) },
       features: { ...wanted, max_pixels: null },
       offload: families.length && offloadTotal > 0 ? { gib: offloadTotal, families }
                                                    : { gib: 0, families: [] },
@@ -603,7 +673,7 @@ export function Guide({ edit = false }: { edit?: boolean }) {
   /** Create the intent -- or, editing, save over it -- and start the guide afresh: what was
    * kept is on the Intents page, and editing it again is how to come back to it. With a fit,
    * on to the fit's own page. */
-  const save = async (andFit: boolean) => {
+  const save = async (andFit: boolean, to = "#/models") => {
     setKeepError(null);
     try {
       const body = { name: name.trim() || handle, requirements: requirements(),
@@ -617,14 +687,33 @@ export function Guide({ edit = false }: { edit?: boolean }) {
         // To the fit's own page, which starts it -- every slot, as a fit from there does --
         // and says there how it goes, or why it could not.
         try { sessionStorage.setItem(FIT_NOW, intent.id); } catch { /* the page offers Fit */ }
-        window.location.hash = `#/fit/${encodeURIComponent(intent.id)}`;
+        leave(`#/fit/${encodeURIComponent(intent.id)}`);
       } else {
-        window.location.hash = "#/models";      // made or saved: back where it began
+        leave(to);      // made or saved: back where it began, or where it was leaving for
       }
+      return true;
     } catch (e) {
       setKeepError((e as Error).message);
+      return false;
     }
   };
+
+  // An edit left with changes unsaved -- the navigation, a link, back: asked, save or
+  // discard, before going (the user, 2026-12-30). Where it was going, while asked.
+  const [leaving, setLeaving] = useState<string | null>(null);
+  const dirty = edit && !!draft.editing && !!draft.origin && draft.origin !== chosen(draft);
+  const dirtyNow = useRef(dirty);
+  dirtyNow.current = dirty;
+  useEffect(() => {
+    if (!edit) return;
+    guardLeaving((to, from) => {
+      const page = (h: string) => h.replace(/^#\/?/, "").split("/")[0];
+      if (page(from) !== "edit" || page(to) === "edit" || !dirtyNow.current) return false;
+      setLeaving(to);
+      return true;
+    });
+    return () => guardLeaving(null);
+  }, [edit]);
 
   // An intent opened from the Intents page: every choice as it stands, to change any of it.
   useEffect(() => {
@@ -640,6 +729,14 @@ export function Guide({ edit = false }: { edit?: boolean }) {
     };
     window.addEventListener("untwisted:edit-intent", open);
     return () => window.removeEventListener("untwisted:edit-intent", open);
+  });
+
+  // "Add new model" asked to start over, not resume what was part made.
+  useEffect(() => {
+    if (edit) return;
+    const fresh = () => reset();
+    window.addEventListener("untwisted:new-intent", fresh);
+    return () => window.removeEventListener("untwisted:new-intent", fresh);
   });
 
   const contextChoices = useMemo(
@@ -664,6 +761,16 @@ export function Guide({ edit = false }: { edit?: boolean }) {
     setProgress([]);
     surveyId.current = null;
   };
+
+  // What the quant pane is still reading, if anything: on a fresh cache each is the hub's,
+  // and the pane sat empty or half-filled for a while with no word of why.
+  const quantReading = readingQuants ? `reading ${model}'s quants`
+    : quantMode === "evals" && !evals ? "reading its eval set"
+    : quantMode !== "exact" && select && !selected ? "finding the quants the rule allows"
+    : quantMode === "exact" && quant && !revisions ? `reading ${quant}'s revisions`
+    : quantMode === "exact" && sizing > 0 ? `reading revision sizes, ${sizing} to go`
+    : quantMode !== "exact" && readingFacts ? "reading the size of the best it allows"
+    : null;
 
   // -- the panes -------------------------------------------------------------------------
   const modes = entry?.entries.mode ?? [];
@@ -707,11 +814,22 @@ export function Guide({ edit = false }: { edit?: boolean }) {
   }
   return (
     <div className="guide">
-      {error && <p className="error">{error}</p>}
-      {saved && (
-        <p className="note">{saved.edited ? "Saved" : "Created"} {saved.handle}. <a href="#/models">See models</a>
-          <button className="add" onClick={() => setSaved(null)}>×</button></p>
+      {leaving !== null && (
+        <div className="modalback" onClick={(e) => { if (e.target === e.currentTarget) setLeaving(null); }}>
+          <div className="modal" role="dialog" aria-modal="true" aria-label="unsaved changes">
+            <div className="modalhead"><h3>Unsaved changes to {draft.name || draft.handle}</h3></div>
+            <p>Save them before leaving, or discard them?</p>
+            {keepError && <p className="error">{keepError}</p>}
+            <div className="row">
+              <Act className="primary" disabled={!handle || !!handleProblem}
+                   run={async () => { if (await save(false, leaving)) setLeaving(null); }}>Save</Act>
+              <button onClick={() => { const to = leaving; setLeaving(null); reset(); leave(to); }}>Discard</button>
+              <button className="add" onClick={() => setLeaving(null)}>keep editing</button>
+            </div>
+          </div>
+        </div>
       )}
+      {error && <p className="error">{error}</p>}
       <div className="cardhead">
         <h2>{draft.editing ? `Editing ${draft.name || draft.handle}` : "New model"}</h2>
         <a className="quietlink" href="#/models">← models</a>
@@ -827,58 +945,18 @@ export function Guide({ edit = false }: { edit?: boolean }) {
             ))}
           </div>
         )}
-        {specModels.length > 0 && (
-          <div className="row">
-            <label title={SPECULATOR_HINT}>Speculative decoding
-              <select aria-label="speculative decoding"
-                      value={speculator ? specModels.indexOf(specOf(speculator)!) : draft.chooseSpeculator ? -2 : -1}
-                      onChange={(e) => {
-                        const v = Number(e.target.value);
-                        const m = specModels[v];
-                        update({ speculator: m ? { method: m.method, model: m.model } : null,
-                                 chooseSpeculator: v === -2 });
-                      }}>
-                <option value={-2}>chosen by the fit</option>
-                <option value={-1}>none, ever</option>
-                {specModels.map((m, i) => <option key={i} value={i}>{specLabel(m)}</option>)}
-              </select>
-              <span className="hint">{SPECULATOR_HINT}</span>
-            </label>
-            {speculator && (
-              <label>Draft tokens
-                <input type="number" min={1} max={32}
-                       placeholder={String(specOf(speculator)?.num_speculative_tokens ?? "")}
-                       value={speculator.tokens ?? ""}
-                       onChange={(e) => update({ speculator: { ...speculator,
-                         tokens: e.target.value ? Number(e.target.value) : undefined } })} />
-                <span className="hint">empty: the catalogue's</span>
-              </label>
-            )}
-          </div>
-        )}
         </>}
       </>)}
 
       {(modes.length > 0 || !!hub?.loras.length) && pane("modes", <>
         <h2>Modes</h2>
         <Modes modes={modes} entries={entry?.entries ?? {}} loras={loras} hub={hub} chosen={draft.modes}
-               onChange={(m) => update({ modes: m })} batch={bounds.at_least.loras ?? 1} moe={moe}
+               onChange={(m) => update({ modes: m })} batch={batchLoras} moe={moe}
                model={model} onHubChange={() => api.hubLoras(model).then(setHub).catch(() => {})}
                family={quantMode === "exact" ? ladders.find((l) => l.name === quant)?.family ?? "" : rule.family} />
-        <div className="row">
-          {loraIds.length > 1 && (
-            <label>LoRAs in one batch
-              <NumberField value={bounds.at_least.loras ?? 1} min={1}
-                           max={Math.min(bounds.at_least.sequences, loraIds.length)}
-                           onChange={(v) => set((b) => { b.at_least.loras = v; return b; })} />
-              <span className="hint">
-                requests for different adapters ({draft.modes.filter(loraOf).map(modeName).join(", ")}) share
-                a batch up to this many;
-                past it they wait their turn. Each costs its own LoRA buffers.
-              </span>
-            </label>
-          )}
-        </div>
+        {loraIds.length > 1 && (
+          <p className="quiet">How many of these adapters one batch may mix is concurrency's, in the priorities.</p>
+        )}
       </>)}
 
       {pane("quality", <>
@@ -886,6 +964,7 @@ export function Guide({ edit = false }: { edit?: boolean }) {
         <p className="quiet">
           The quants it may use: the one hard choice. How good a quant to reach for is the priorities'.
         </p>
+        {quantReading && <p className="quiet"><span className="spinner" aria-hidden />{quantReading}…</p>}
         {model && (
           <QuantRule mode={quantMode} onMode={changeMode} families={quantFamilies} ladders={familyLadders}
                      lines={lines} onLines={(l) => update({ lines: l })}
@@ -942,6 +1021,7 @@ export function Guide({ edit = false }: { edit?: boolean }) {
                       onChange={(items) => update({ priorities: items })}
                       contexts={contextChoices}
                       measures={evals?.available ? ["bpw", "kld", "retention", "confident_errors"] : ["bpw"]}
+                      adapters={draft.modes.filter(loraOf).map(modeName)}
                       quality={{ bits: bitsOffered, defaultBits: defaultBits(params?.total),
                                  members: evals?.available ? evals.checkpoints : undefined,
                                  use: rule.use, family: rule.family }} />
@@ -954,6 +1034,35 @@ export function Guide({ edit = false }: { edit?: boolean }) {
       {pane("advanced", <>
         <h2>Advanced</h2>
         <p className="quiet">Choices with good defaults, for when they matter.</p>
+        {specModels.length > 0 && (
+          <div className="row">
+            <label title={SPECULATOR_HINT}>Speculative decoding
+              <select aria-label="speculative decoding"
+                      value={speculator ? specModels.indexOf(specOf(speculator)!) : draft.chooseSpeculator ? -2 : -1}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        const m = specModels[v];
+                        update({ speculator: m ? { method: m.method, model: m.model } : null,
+                                 chooseSpeculator: v === -2 });
+                      }}>
+                <option value={-2}>chosen by the fit</option>
+                <option value={-1}>none, ever</option>
+                {specModels.map((m, i) => <option key={i} value={i}>{specLabel(m)}</option>)}
+              </select>
+              <span className="hint">{SPECULATOR_HINT}</span>
+            </label>
+            {speculator && (
+              <label>Draft tokens
+                <input type="number" min={1} max={32}
+                       placeholder={String(specOf(speculator)?.num_speculative_tokens ?? "")}
+                       value={speculator.tokens ?? ""}
+                       onChange={(e) => update({ speculator: { ...speculator,
+                         tokens: e.target.value ? Number(e.target.value) : undefined } })} />
+                <span className="hint">empty: the catalogue's</span>
+              </label>
+            )}
+          </div>
+        )}
         <div className="row">
           <label>Never keep a fit with less context than
             <select aria-label="context floor" value={draft.floorContext ?? 0}

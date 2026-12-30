@@ -52,7 +52,7 @@ export function Engines() {
   useEffect(() => {
     api.engines()
       .then((list) => {
-        setEngines(new Map(list.map((e) => [e.id, e])));
+        setEngines(new Map(list.filter((e) => !(e.trial && e.state === "failed")).map((e) => [e.id, e])));
         setUsage(Object.fromEntries(list.filter((e) => e.resources && "vram" in e.resources)
           .map((e) => [e.id, e.resources as unknown as Usage])));
       })
@@ -67,8 +67,10 @@ export function Engines() {
     setEngines((prev) => {
       const next = new Map(prev);
       // Failed, it stays -- apart from what runs -- until dismissed: its reason and its log
-      // are what someone needs to see (an engine dead while serving, 2026-12-14).
-      if (data.state === "stopped") next.delete(id);
+      // are what someone needs to see (an engine dead while serving, 2026-12-14). Not a fit's
+      // trial: a start that would not hold is what a fit is for finding, and its page says
+      // so, log and all -- here, a fit of any size buried what failed in earnest.
+      if (data.state === "stopped" || (data.state === "failed" && data.trial)) next.delete(id);
       // Dismissed, it is "stopping" to the manager: still a failure here until it is gone.
       else if (data.state === "stopping" && prev.get(id)?.state === "failed") return prev;
       else next.set(id, { ...(prev.get(id) ?? {}), ...data } as Engine);
@@ -134,12 +136,17 @@ export function Engines() {
       )}
       {failed.length > 0 && (
         <section className="card failedengines">
-          <h2 className="error">{failed.length === 1 ? "An engine failed" : `${failed.length} engines failed`}</h2>
+          <div className="cardhead">
+            <h2 className="error">{failed.length === 1 ? "An engine failed" : `${failed.length} engines failed`}</h2>
+            {failed.length > 1 && (
+              <button className="add" onClick={() => failed.forEach((e) => stop(e.id))}
+                      title="put every one of these records away: none is running">dismiss all</button>
+            )}
+          </div>
           <ul>
             {failed.map((e) => (
               <li key={e.id}>
                 <span className="mono">{e.id}</span> · {e.intent ?? e.config} · {e.slot}
-                {e.trial ? <span className="tag">fit trial</span> : null}
                 <span className="error"> -- {e.failure_summary ?? (e as { error?: string }).error ?? "failed"}</span>{" "}
                 <a className="quietlink" href={`#/engine/${encodeURIComponent(e.id)}`}>its log →</a>{" "}
                 {/* Not running: nothing to stop, only a record to put away. */}

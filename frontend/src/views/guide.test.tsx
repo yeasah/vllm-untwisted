@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { FakeSource, serve } from "../test-setup";
 import { Guide } from "./Guide";
@@ -356,18 +356,29 @@ describe("guide, modes", () => {
     await waitFor(() => expect(surveyed_.length).toBe(1));
     expect((surveyed_[0] as unknown as { modes: string[] }).modes).toEqual(["mode_fast"]);
     act(() => FakeSource.last!.emit("survey.done", { id: "int_s", state: "done" }));
-    // One adapter: nothing for a batch to mix.
-    expect(screen.queryByText(/^LoRAs in one batch/)).toBeNull();
+    // LoRAs in one batch are concurrency's, in the priorities: one adapter, nothing to mix.
+    const editConcurrency = () => {
+      fireEvent.click(screen.getByText(/· Priorities$/));
+      fireEvent.click(screen.getByLabelText("edit concurrency"));
+      return screen.getByRole("dialog", { name: "Concurrency" });
+    };
+    expect(within(editConcurrency()).queryByLabelText("LoRAs in one batch")).toBeNull();
+    fireEvent.click(within(screen.getByRole("dialog")).getByText("Done"));
+    fireEvent.click(screen.getByText(/· Modes$/));
     fireEvent.click(screen.getByText("Deep", { selector: ".modeitem b" }).closest("label")!.querySelector("input")!);
-    const batch = (await screen.findByText(/^LoRAs in one batch/)).closest("label")!.querySelector("input")!;
+    const batch = within(editConcurrency()).getByLabelText("LoRAs in one batch") as HTMLInputElement;
     expect(batch.max).toBe("2");                            // two adapters, four sequences
     fireEvent.change(batch, { target: { value: "2" } });
+    fireEvent.click(within(screen.getByRole("dialog")).getByText("Done"));
+    fireEvent.click(screen.getByText(/· Modes$/));
     expect(await screen.findByText(/about 1.0 GiB of VRAM for 2 adapters in one batch/)).toBeTruthy();
     fireEvent.change(screen.getByPlaceholderText("e.g. coder"), { target: { value: "coder" } });
     fireEvent.click(screen.getByText("Create it"));
     await waitFor(() => expect(created.length).toBe(1));
-    const made = created[0] as unknown as { modes: unknown; requirements: { at_least: { loras: number } } };
+    const made = created[0] as unknown as { modes: unknown; requirements: {
+      at_least: { loras: number }; priorities: { attribute: string; target?: { loras?: number } }[] } };
     expect(made.modes).toEqual([{ mode: "mode_fast" }, { mode: "mode_deep" }]);
+    expect(made.requirements.priorities.find((p) => p.attribute === "concurrency")!.target!.loras).toBe(2);
     expect(made.requirements.at_least.loras).toBe(2);
   });
 
@@ -616,7 +627,9 @@ describe("guide, keeping and editing", () => {
     fireEvent.change(screen.getByPlaceholderText("e.g. coder"), { target: { value: "coder" } });
     fireEvent.click(screen.getByText("Create it"));
     await waitFor(() => expect(created.length).toBe(1));
-    expect(await screen.findByText(/Created coder/)).toBeTruthy();
+    // Taken to the Models page, where it is listed: no word of it left on the guide.
+    await waitFor(() => expect(window.location.hash).toBe("#/models"));
+    expect(screen.queryByText(/Created coder/)).toBeNull();
     expect((screen.getByPlaceholderText("e.g. coder") as HTMLInputElement).value).toBe("");
     expect(JSON.parse(sessionStorage.getItem("untwisted.guide")!).model).toBe("");
   });
@@ -660,6 +673,139 @@ describe("guide, keeping and editing", () => {
   });
 });
 
+describe("an edit, left with changes unsaved", () => {
+  const intent = { id: "int_c", name: "Coder", handle: "coder", model: "Org/M", modes: [],
+    requirements: { quant: "EXL3", revision: "4.0bpw", at_least: { context: 65536, sequences: 2, kv_reserve: 1, loras: 1 },
+      at_most: { slowdown: 0.2 }, exclude: {}, prefer: ["quality"], features: { tools: true, reasoning: false, vision: false },
+      offload: { gib: 0, families: [] }, select: { by: "bits", family: "exl3", min_bits: 0 } } };
+
+  async function opened() {
+    setup();
+    const patched: Record<string, unknown>[] = [];
+    const previous = globalThis.fetch;
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (path === "/api/intents/int_c" && init?.method === "PATCH") {
+        patched.push(JSON.parse(String(init.body)));
+        return new Response(JSON.stringify({ id: "int_c", handle: "coder2", name: "Coder" }));
+      }
+      return previous(path, init);
+    });
+    const { EditIntent } = await import("./Guide");
+    render(<EditIntent />);
+    act(() => { window.dispatchEvent(new CustomEvent("untwisted:edit-intent", { detail: intent })); });
+    expect(await screen.findByText(/Editing Coder/)).toBeTruthy();
+    // Settled: what the guide reads of the model, in -- none of which is a change of anyone's.
+    await waitFor(() => expect(document.querySelector("section.pane[aria-label=quality] .spinner")).toBeNull());
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    return patched;
+  }
+
+  it("goes without asking when nothing was changed", async () => {
+    const { held } = await import("../leave");
+    await opened();
+    expect(held("#/models", "#/edit")).toBe(false);
+  });
+
+  it("asks, and discards when told", async () => {
+    const { held } = await import("../leave");
+    const patched = await opened();
+    fireEvent.change(screen.getByPlaceholderText("e.g. coder"), { target: { value: "coder2" } });
+    expect(held("#/storage", "#/models")).toBe(false);             // not leaving the edit
+    let asked = false;
+    act(() => { asked = held("#/storage", "#/edit"); });
+    expect(asked).toBe(true);
+    expect(await screen.findByText(/Unsaved changes to Coder/)).toBeTruthy();
+    fireEvent.click(screen.getByText("keep editing"));
+    expect(screen.queryByText(/Unsaved changes/)).toBeNull();
+    expect(screen.getByText(/Editing Coder/)).toBeTruthy();
+    act(() => { held("#/storage", "#/edit"); });
+    fireEvent.click(await screen.findByText("Discard"));
+    expect(window.location.hash).toBe("#/storage");
+    expect(held("#/storage", "#/edit")).toBe(false);               // the leaving itself passes
+    expect(await screen.findByText(/Nothing is being edited/)).toBeTruthy();
+    expect(patched).toEqual([]);
+    window.location.hash = "";
+  });
+
+  it("asks, and saves before going on when told", async () => {
+    const { held } = await import("../leave");
+    const patched = await opened();
+    fireEvent.change(screen.getByPlaceholderText("e.g. coder"), { target: { value: "coder2" } });
+    act(() => { held("#/dashboard", "#/edit"); });
+    fireEvent.click(await screen.findByText("Save"));
+    await waitFor(() => expect(window.location.hash).toBe("#/dashboard"));
+    expect(patched).toHaveLength(1);
+    expect(patched[0]).toMatchObject({ handle: "coder2" });
+    window.location.hash = "";
+  });
+});
+
+describe("an edit of a model whose modes are adapters from the hub", () => {
+  it("keeps the LoRAs a batch mixes while the hub's adapters are still being read", async () => {
+    setup();
+    const hubLora = (mode: string) => ({ repo: `org/${mode}`, name: mode, mode, category: null, downloads: null,
+      likes: null, trending: null, created: null, modified: null, path: null, rank: 16, template: null,
+      template_applied: false, routed_experts: false, embed: false, refused: {} });
+    let answer: (() => void) | null = null;
+    const previous = globalThis.fetch;
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (path === "/api/hub-loras?model=Org%2FM") {
+        await new Promise<void>((r) => { answer = r; });
+        return new Response(JSON.stringify({ available: true, loras: [hubLora("mode_a"), hubLora("mode_b")] }));
+      }
+      return previous(path, init);
+    });
+    const intent = { id: "int_c", name: "Coder", handle: "coder", model: "Org/M",
+      modes: [{ id: "mode_a" }, { id: "mode_b" }],
+      requirements: { quant: "EXL3", revision: "4.0bpw", at_least: { context: 32768, sequences: 4, kv_reserve: 1 },
+        at_most: { slowdown: 0.3 }, exclude: {}, prefer: [], features: {}, offload: { gib: 0, families: [] },
+        priorities: [{ attribute: "concurrency", target: { sequences: 4, kv_reserve: 1, loras: 2 } },
+                     { attribute: "context", best: true }] } };
+    const { EditIntent, draftOf } = await import("./Guide");
+    const { held } = await import("../leave");
+    // The page reloaded part way through the edit: the draft resumed before anything is read.
+    sessionStorage.setItem("untwisted.edit", JSON.stringify(draftOf(intent)));
+    render(<EditIntent />);
+    expect(await screen.findByText(/Editing Coder/)).toBeTruthy();
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    const asked = () => JSON.parse(sessionStorage.getItem("untwisted.edit")!).priorities[0].target;
+    expect(asked()).toEqual({ sequences: 4, kv_reserve: 1, loras: 2 });   // not cut to 1 meanwhile
+    expect(held("#/models", "#/edit")).toBe(false);                       // nor a change of anyone's
+    await act(async () => { answer!(); await new Promise((r) => setTimeout(r, 0)); });
+    expect(asked()).toEqual({ sequences: 4, kv_reserve: 1, loras: 2 });   // two adapters: two it is
+    vi.stubGlobal("fetch", previous);
+    sessionStorage.removeItem("untwisted.edit");
+  });
+});
+
+describe("the quant pane, reading", () => {
+  it("says it is reading the model's quants until they come", async () => {
+    setup();
+    let answer: (() => void) | null = null;
+    const previous = globalThis.fetch;
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (path === "/api/quants?model=Org%2FM") await new Promise<void>((r) => { answer = r; });
+      return previous(path, init);
+    });
+    render(<Guide />);
+    await chooseModel();
+    expect(await screen.findByText(/reading Org\/M's quants/)).toBeTruthy();
+    await act(async () => { answer!(); await new Promise((r) => setTimeout(r, 0)); });
+    await waitFor(() => expect(screen.queryByText(/reading Org\/M's quants/)).toBeNull());
+    vi.stubGlobal("fetch", previous);
+  });
+});
+
+describe("speculative decoding", () => {
+  it("is chosen under Advanced, the fit choosing it until then", async () => {
+    setup({ specModels: [{ method: "mtp", num_speculative_tokens: 3 }] });
+    render(<Guide />);
+    await chooseModel();
+    const pick = await screen.findByLabelText("speculative decoding");
+    expect(pick.closest("section.pane")!.getAttribute("aria-label")).toBe("advanced");
+  });
+});
+
 describe("create and fit", () => {
   it("goes to the fit page, which starts the fit on every slot", async () => {
     const { created } = setup();
@@ -696,7 +842,7 @@ describe("guide, waiting rather than guessing", () => {
     render(<Guide />);
     await chooseModel();
     fireEvent.click(screen.getByText("2 · Use"));
-    expect(await screen.findByText(/reading Org\/M/)).toBeTruthy();
+    expect(await screen.findByText(/^reading Org\/M…$/)).toBeTruthy();
     await act(async () => answer(new Response(JSON.stringify({ summary: {
       architecture: "M", experts: null, experts_per_token: null, max_position_embeddings: 1048576,
       weights_gib: 4, vision_gib: 0 } }))));

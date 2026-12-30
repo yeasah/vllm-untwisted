@@ -78,6 +78,20 @@ export function Storage() {
     }).catch((e) => { if (n === asked.current) setError(e.message); });
   }, []);
   useEffect(load, [load]);
+  // A revision taken out, gone from the page at once: reading the cache again -- the shared
+  // store's sweep with it -- can take a while on a large one, and said it was still there.
+  // What a removal said of payloads it could not collect: its row is gone, so said here.
+  const [note, setNote] = useState<string | null>(null);
+  const removed = (r: CachedRepo, commit: string, said: string | null) => {
+    setNote(said);
+    setListing((l) => l && { ...l, repos: l.repos.flatMap((x) => {
+      if (x.kind !== r.kind || x.repo !== r.repo) return [x];
+      const gone = x.revisions.find((v) => v.commit === commit);
+      const revisions = x.revisions.filter((v) => v.commit !== commit);
+      return revisions.length ? [{ ...x, revisions, bytes: x.bytes - (gone?.own_bytes ?? 0) }] : [];
+    }) });
+    load();
+  };
   useEvents("storage.changed", load);
   useEvents("download.done", load);
   useEvents("download.progress", ({ data }) => setListing((l) => l && {
@@ -103,6 +117,7 @@ export function Storage() {
           A file several revisions share is counted once; what taking one out frees is only what nothing
           else uses.
         </p>
+        {note && <p className="note">{note} <button className="add" onClick={() => setNote(null)}>×</button></p>}
         <SharedStore shared={listing.shared} broken={listing.broken} onCleaned={load} />
         <UpdatesCheck />
         {running.map((d) => (
@@ -154,7 +169,7 @@ export function Storage() {
               <table className="revs">
                 <thead><tr><th>revision</th><th>size</th><th>frees</th><th>came</th><th>used by</th><th /></tr></thead>
                 <tbody>
-                  {r.revisions.map((v) => <RevRow key={v.commit} repo={r} rev={v} onRemoved={load} />)}
+                  {r.revisions.map((v) => <RevRow key={v.commit} repo={r} rev={v} onRemoved={(said) => removed(r, v.commit, said)} />)}
                 </tbody>
               </table>
             )}
@@ -197,11 +212,11 @@ function SharedStore({ shared, broken, onCleaned }: { shared?: Shared | null; br
   );
 }
 
-function RevRow({ repo, rev, onRemoved }: { repo: CachedRepo; rev: Rev; onRemoved: () => void }) {
+function RevRow({ repo, rev, onRemoved }: { repo: CachedRepo; rev: Rev; onRemoved: (note: string | null) => void }) {
   const [asking, setAsking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const remove = () => api.removeStorage(repo.kind, repo.repo, rev.commit)
-    .then((r) => { setAsking(false); if (r?.note) setError(r.note); onRemoved(); })
+    .then((r) => onRemoved(r?.note ?? null))
     .catch((e) => setError(e.message));
   return (
     <tr>
