@@ -3733,31 +3733,46 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
 
     # -- storage: what the hub cache holds ----------------------------------------------------
 
-    def _uses(repo: str, rev) -> tuple[list[str], list[str], list[str]]:
-        """The configurations that would run a revision -- an intent's, linked by hand or
-        kept by a fit -- the live engines running one, and configurations that name it but
-        that nothing runs: kept, but no reason to keep the weights."""
-        names = set(rev.names) | {rev.commit}
+    def _uses_index():
+        """What uses the cache's revisions, read from the store once: `uses(repo, rev)` is
+        then each revision's answer from memory. Read again for every revision, with every
+        fit's record parsed each time, the Storage page took 44 s and held the server for it
+        (the user, 2026-12-30)."""
         store = app.state.store
-
-        def names_it(config) -> bool:
-            if config.option("model") != repo:
-                return False
-            asked = config.option("revision")
-            # Or loads its n-gram tables, from another revision (`ngram_share`).
-            return (asked or "main") in names or config.env.get(ngram_share.ENV) in names
         run = {i.configuration_id for i in store.intents()} | \
             {f.config_id for f in store.fits() if f.config_id}
-        naming = [e for e in store.list() if names_it(e.config)]
-        engines = [e.id for e in app.state.manager.live()
-                   if names_it(e.launched or e.entry.config)]
-        used = [e.name for e in naming if e.id in run]
-        # What a fit rests on and no configuration names -- nothing fits there, measured on
-        # it: a refit with nothing changed measures it again, so it is kept, not litter.
-        for where, revision, label in _evidence():
-            if where == repo and revision in names and label not in used:
-                used.append(label)
-        return used, engines, [e.name for e in naming if e.id not in run]
+        by_repo: dict[str, list] = {}
+        for e in store.list():
+            by_repo.setdefault(e.config.option("model"), []).append(e)
+        live = [(e.id, e.launched or e.entry.config) for e in app.state.manager.live()]
+        evidence = _evidence()
+
+        def uses(repo: str, rev) -> tuple[list[str], list[str], list[str]]:
+            """The configurations that would run a revision -- an intent's, linked by hand
+            or kept by a fit -- the live engines running one, and configurations that name
+            it but that nothing runs: kept, but no reason to keep the weights."""
+            names = set(rev.names) | {rev.commit}
+
+            def names_it(config) -> bool:
+                if config.option("model") != repo:
+                    return False
+                asked = config.option("revision")
+                # Or loads its n-gram tables, from another revision (`ngram_share`).
+                return (asked or "main") in names or config.env.get(ngram_share.ENV) in names
+            naming = [e for e in by_repo.get(repo, ()) if names_it(e.config)]
+            engines = [eid for eid, config in live if names_it(config)]
+            used = [e.name for e in naming if e.id in run]
+            # What a fit rests on and no configuration names -- nothing fits there, measured
+            # on it: a refit with nothing changed measures it again, so it is kept, not litter.
+            for where, revision, label in evidence:
+                if where == repo and revision in names and label not in used:
+                    used.append(label)
+            return used, engines, [e.name for e in naming if e.id not in run]
+        return uses
+
+    def _uses(repo: str, rev) -> tuple[list[str], list[str], list[str]]:
+        """One revision's uses (`_uses_index`)."""
+        return _uses_index()(repo, rev)
 
     def _evidence() -> list[tuple[str, str, str]]:
         """(repo, revision, what to call it) of each fit's evidence that no configuration
@@ -4056,20 +4071,26 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         each revision's size, what only it holds (what removing it frees), when it came,
         and what names or runs it -- and the downloads under way."""
         cache = hub_cache()
-        repos = []
-        for r in storage.scan(cache):
-            doc = r.to_doc()
-            for rev, out in zip(r.revisions, doc["revisions"]):
-                out["used_by"], out["running"], out["unlinked"] = _uses(r.repo, rev)
-            repos.append(doc)
-        try:
-            disk = shutil.disk_usage(cache)
-            free = {"total": disk.total, "free": disk.free}
-        except OSError:
-            free = None
+        uses = _uses_index()
+
+        def read() -> tuple[list, dict | None, dict]:
+            # The disk's, in a worker: a slow walk holds nothing else up.
+            repos = []
+            for r in storage.scan(cache):
+                doc = r.to_doc()
+                for rev, out in zip(r.revisions, doc["revisions"]):
+                    out["used_by"], out["running"], out["unlinked"] = uses(r.repo, rev)
+                repos.append(doc)
+            try:
+                disk = shutil.disk_usage(cache)
+                free = {"total": disk.total, "free": disk.free}
+            except OSError:
+                free = None
+            return repos, free, _broken_out(cache)
+        repos, free, broken = await asyncio.to_thread(read)
         return {"cache": str(cache), "disk": free, "repos": repos,
                 "downloads": [_download_out(j) for j in app.state.downloads.values()],
-                "shared": await _shared(cache), "broken": _broken_out(cache)}
+                "shared": await _shared(cache), "broken": broken}
 
     @api.post("/storage/clean")
     async def clean_storage() -> dict:
