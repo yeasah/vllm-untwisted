@@ -2832,7 +2832,8 @@ def changes(before: dict | None, after: dict | None) -> list[str]:
         if a != b:
             out.append(f"{label}{'none' if a is None else fmt(a)} → "
                        f"{'none' if b is None else fmt(b)}")
-    said(quant(before), quant(after))
+    if quant(before) and quant(after):      # one not known: nothing said of it
+        said(quant(before), quant(after))
     said(before.get("kv_cache_dtype"), after.get("kv_cache_dtype"), "KV ")
     said(before.get("context"), after.get("context"), "context ", k_tokens)
     said(before.get("sequences"), after.get("sequences"), "at once ")
@@ -2840,7 +2841,8 @@ def changes(before: dict | None, after: dict | None) -> list[str]:
 
     def spec(k: dict) -> str:
         s = k.get("speculator")
-        return R.speculator_name(s) if s else "none"
+        # As a requirement names one, or by its name already, as a point's key carries it.
+        return (s.get("name") or R.speculator_name(s)) if s else "none"
     said(spec(before), spec(after), "speculator ")
     p0, p1 = kept_performance(before), kept_performance(after)
     if p0 is not None and p1 is not None and round(p0, 2) != round(p1, 2):

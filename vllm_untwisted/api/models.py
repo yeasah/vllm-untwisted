@@ -447,3 +447,10 @@ class IncompleteIn(BaseModel):
 class HfTokenIn(BaseModel):
     #: A Hugging Face token for downloads; null or empty takes it away.
     token: str | None = None
+
+
+class ListPreviewIn(BaseModel):
+    """A list of priorities, and a context floor, to choose from an intent's fits again by:
+    an edit not yet saved, said against what each slot's fit predicted."""
+    priorities: list[dict]
+    floor_context: int | None = None

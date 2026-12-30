@@ -1248,3 +1248,31 @@ describe("the UI backlog of 2026-12-30", () => {
     vi.stubGlobal("fetch", previous);
   });
 });
+
+describe("an edit not yet saved", () => {
+  it("says against each slot's fit what its list would keep instead, and what needs a refit", async () => {
+    const { Fits } = await import("./Intents");
+    serve("/api/intents/int_1/fits", [{
+      slot: "card0", slot_id: "slot_a", tier: 2, config: "Coder @ card0", config_id: "cfg_1",
+      fitted_at: "now", stale: [], improvable: [], degraded: [], need_tokens: null, measured: null,
+      attempts: [], points: [], compromises: [], items: [] }]);
+    const asked: unknown[] = [];
+    const previous = globalThis.fetch;
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (path === "/api/intents/int_1/fits/preview" && init?.method === "POST") {
+        asked.push(JSON.parse(String(init.body)));
+        return new Response(JSON.stringify([{ slot: "card0", slot_id: "slot_a", choice: null, why: null,
+          beyond: null, changes: ["KV fp8 → auto", "context 256K → 168K"],
+          items: [{ n: 1, item: { attribute: "kv_precision", target: "auto" }, said: "KV auto",
+                    achieved: "auto", achieved_said: "auto KV", met: true, estimated: false }] }]));
+      }
+      return previous(path, init);
+    });
+    const list = [{ attribute: "kv_precision", target: "auto" }, { attribute: "context", best: true }];
+    render(<Fits intent="int_1" draft={{ priorities: list, floor_context: null, otherChanged: true }} />);
+    const line = await screen.findByText(/with your changes: KV fp8 → auto · context 256K → 168K/);
+    expect(line.textContent).toContain("your other changes need a refit to say");
+    expect(asked[0]).toEqual({ priorities: list, floor_context: null });
+    expect(line.closest("details")!.textContent).toContain("auto KV");
+  });
+});

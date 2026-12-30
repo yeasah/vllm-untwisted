@@ -4249,3 +4249,34 @@ async def test_a_fit_takes_the_slot_s_preview_as_its_first_start(box):
     fits = (await c.get("/api/intents/Coder/fits")).json()
     other = next(x for x in fits if x["slot"] == "card1")
     assert "preview" not in other["attempts"][0]["detail"]
+
+
+async def test_an_edit_s_list_is_previewed_against_each_slot_s_fit_without_a_start(box):
+    """Fitted for context first, then asked 16-bit KV before it: each slot's grid chosen
+    from again, no start -- what it would keep, each item met or short, and what changes
+    (the user, 2026-12-30)."""
+    from vllm_untwisted.priorities import Priority
+    c, store, app = box
+    req = store.get_intent("Coder").requirements
+    store.update_intent("Coder", requirements=dataclasses.replace(req, priorities=(
+        Priority("context", 262144), Priority("kv_precision"))))
+    await run_fit(c, app, slot="card0")
+    [f] = (await c.get("/api/intents/Coder/fits")).json()
+    assert f["kept"]["kv_cache_dtype"] == "fp8"
+    runs = len(store.db.execute("SELECT id FROM runs").fetchall())
+    edited = [{"attribute": "context", "target": 32768}, {"attribute": "kv_precision", "target": "auto"},
+              {"attribute": "context", "best": True}]
+    r = await c.post("/api/intents/Coder/fits/preview", json={"priorities": edited})
+    assert r.status_code == 200, r.text
+    [row] = r.json()
+    assert row["choice"]["kv_cache_dtype"] == "auto"
+    assert "KV fp8 → auto" in row["changes"] and any(ch.startswith("context ") for ch in row["changes"])
+    assert [i["met"] for i in row["items"]] == [True, True, None]
+    assert row["beyond"] is None
+    # Past the concurrency it predicted: said, not guessed.
+    more = edited[:1] + [{"attribute": "concurrency", "target": {"sequences": 16}}] + edited[2:]
+    [row] = (await c.post("/api/intents/Coder/fits/preview", json={"priorities": more})).json()
+    assert "no more than" in row["beyond"]
+    bad = await c.post("/api/intents/Coder/fits/preview", json={"priorities": edited[:1]})
+    assert bad.status_code == 422
+    assert len(store.db.execute("SELECT id FROM runs").fetchall()) == runs

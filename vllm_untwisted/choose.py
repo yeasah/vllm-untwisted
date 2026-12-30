@@ -110,7 +110,31 @@ class Point:
                 "kv_tokens": self.kv_tokens, "measured": self.measured,
                 **({"sequences": self.sequences, "kv_reserve": self.reserve}
                    if self.sequences is not None else {}),
-                **({"speedup": self.speedup} if self.speedup is not None else {})}
+                **({"speedup": self.speedup} if self.speedup is not None else {}),
+                # What choosing by a list reads again, of a fit's points (`from_doc`): quality
+                # in its measures, downloaded or not, and short only of a bound.
+                **({"bits": self.bits} if self.bits is not None else {}),
+                **({"scores": self.scores} if self.scores else {}),
+                **({"cached": False} if not self.cached else {}),
+                **({"slow": True} if self.slow else {}),
+                **({"quality_band": self.quality_band} if self.quality_band else {}),
+                **({"quality_higher": False} if not self.quality_higher else {})}
+
+    @classmethod
+    def from_doc(cls, doc: dict) -> Point:
+        """A point as `to_doc` keeps it: a fit's grid, chosen from again by another list."""
+        return cls(kv_cache_dtype=doc["kv_cache_dtype"], context=int(doc["context"]),
+                   feasible=bool(doc["feasible"]), why=doc.get("why"),
+                   token_ms=doc.get("token_ms"), slowdown=doc.get("slowdown"),
+                   vram_share=doc.get("vram_share"), kv_tokens=doc.get("kv_tokens"),
+                   measured=bool(doc.get("measured")), quant=doc.get("quant"),
+                   quality=doc.get("quality"),
+                   quality_band=float(doc.get("quality_band") or 0.0),
+                   quality_higher=bool(doc.get("quality_higher", True)),
+                   cached=bool(doc.get("cached", True)), slow=bool(doc.get("slow")),
+                   bits=doc.get("bits"), scores=doc.get("scores"),
+                   sequences=doc.get("sequences"), reserve=doc.get("kv_reserve"),
+                   speedup=doc.get("speedup"))
 
 
 @dataclass(frozen=True, slots=True)

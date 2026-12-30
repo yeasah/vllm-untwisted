@@ -1,7 +1,7 @@
 // What clients can ask for, what each needs, and what fitting found -- fits fetched when an
 // intent is opened, and again whenever a fit of it finishes.
 import { useCallback, useEffect, useState } from "react";
-import { api, type CatalogueEntry, type Fit, type Intent, type Loras, type FitNeed, type PreviousFit, type QueuedFit } from "../api/client";
+import { api, type CatalogueEntry, type Fit, type FitPreview, type Intent, type Loras, type FitNeed, type PreviousFit, type QueuedFit } from "../api/client";
 import { useEvents } from "../api/events";
 import { Act } from "../components/Act";
 import { RunsAs } from "../components/RunsAs";
@@ -436,8 +436,24 @@ function shortOf(f: Fit): string {
   return short ? `${short} of ${items.filter((m) => m.met !== null).length}` : "";
 }
 
-export function Fits({ intent }: { intent: string }) {
+/** An edit's list not yet saved, to say against each slot's fit (`ListDraft`); and whether
+ * anything else changed, which only a refit can say. */
+export interface ListDraft { priorities: unknown[]; floor_context: number | null; otherChanged: boolean }
+
+export function Fits({ intent, draft }: { intent: string; draft?: ListDraft | null }) {
   const [fits, setFits] = useState<Fit[] | null>(null);
+  // Each slot's fit chosen from again by the edit's list, no start.
+  const [preview, setPreview] = useState<FitPreview[] | null>(null);
+  const draftKey = draft ? JSON.stringify([draft.priorities, draft.floor_context]) : null;
+  useEffect(() => {
+    if (!draft) { setPreview(null); return; }
+    const t = setTimeout(() => {
+      api.previewFits(intent, { priorities: draft.priorities, floor_context: draft.floor_context })
+        .then(setPreview).catch(() => setPreview(null));
+    }, 200);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [intent, draftKey]);
   const load = useCallback(() => {
     api.fits(intent).then(setFits).catch(() => setFits([]));
   }, [intent]);
@@ -465,12 +481,33 @@ export function Fits({ intent }: { intent: string }) {
           {f.unrenderable && <p className="note">out of its reach: {f.unrenderable}</p>}
           {f.config && (f.items ?? []).length > 0 && <ItemsMet items={f.items!} />}
           {f.previous && <SinceLast previous={f.previous} changes={f.changes ?? []} />}
+          {draft && <WithChanges row={preview?.find((p) => p.slot_id === f.slot_id) ?? null}
+                                 otherChanged={draft.otherChanged} />}
           {f.compromises.map((c) => <p key={c.detail} className="note">would fit with {c.detail}</p>)}
           {f.points.length > 0 && <PointGrid points={f.points} />}
           {f.config && f.slot_id && <Preview intent={intent} slot={f.slot_id} />}
         </div>
       ))}
     </>
+  );
+}
+
+/** An edit's list against a slot's fit, before it is saved: what the fit's own grid would
+ * keep instead, in a line, and each item as it would be met, folded. No start: a refit makes
+ * it real, and measures what this only predicts. */
+function WithChanges({ row, otherChanged }: { row: FitPreview | null; otherChanged: boolean }) {
+  return (
+    <details className="withchanges">
+      <summary className="note">
+        with your changes:{" "}
+        {!row ? "working it out…"
+          : row.why ? row.why
+          : row.changes.length ? row.changes.join(" · ") : "the same as it keeps"}
+        {row?.beyond ? ` -- ${row.beyond}` : ""}
+        {otherChanged ? " -- and your other changes need a refit to say" : ""}
+      </summary>
+      {row && row.items.length > 0 && <ItemsMet items={row.items} />}
+    </details>
   );
 }
 

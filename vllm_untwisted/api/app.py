@@ -47,7 +47,7 @@ from vllm_untwisted.adapters import hub_cache, snapshot
 from vllm_untwisted import fingerprint as fp
 from vllm_untwisted.catalogue import load_shipped
 from vllm_untwisted.engine.config import DEFAULT_LAUNCHER
-from vllm_untwisted.api.models import (
+from vllm_untwisted.api.models import (ListPreviewIn, 
     ConfigIn,
     ConfigOut,
     EngineOut,
@@ -2417,15 +2417,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         shown = [p for p in points if choice is None
                  or (p.quant, p.sequences, p.reserve) == (choice.quant, choice.sequences,
                                                          choice.reserve)]
-        kept = None
-        if choice is not None:
-            kept = {"context": choice.context, "sequences": choice.sequences,
-                    "kv_reserve": choice.reserve, "kv_cache_dtype": choice.kv_cache_dtype,
-                    "slowdown": choice.slowdown,
-                    **({"speedup": choice.speedup} if choice.speedup else {}),
-                    "quant": {"revision": (choice.quant or "").partition("@")[2] or None,
-                              "scores": {**(choice.scores or {}),
-                                         **({"bits": choice.bits} if choice.bits else {})}}}
+        kept = _kept_of(choice)
         return {"points": [p.to_doc() for p in shown],
                 "choice": choice.to_doc() if choice else None, "compromises": [],
                 "items": fit.items_met(items, kept, default, refs) if kept else [],
@@ -2496,6 +2488,55 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
             raise HTTPException(404, str(exc).strip("'\"")) from exc
         yaml_, command = fit.runs_as(config)
         return {"slot": found.name, "config_yaml": yaml_, "command": command}
+
+    @api.post("/intents/{ref}/fits/preview")
+    async def preview_fits_by_list(ref: str, body: ListPreviewIn) -> list[dict]:
+        """Each slot's fit chosen from again by another list -- an edit not yet saved -- with
+        no start: its grid as it predicted and measured it, the new choice, each item met or
+        short, and what would change from what it kept. A refit makes it real, and measures
+        what is here only predicted (the user, 2026-12-30)."""
+        from vllm_untwisted import priorities as P
+        store = app.state.store
+        intent = _or_404(store.get_intent(ref), "intent", ref)
+        try:
+            items = P.from_doc(body.priorities)
+            P.check(items)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        use, default, refs = await _list_context(intent, items)
+        floor = P.floor_context(use, body.floor_context)
+        asked = P.concurrency_target(items)
+        slots = {s.id: s for s in app.state.manager.slots()}
+        out = []
+        for f in store.fits(intent.id):
+            points = [choose.Point.from_doc(d) for d in f.doc.get("points") or ()]
+            slot = slots.get(f.slot_id)
+            row = {"slot": slot.name if slot else (f.doc.get("slot") or {}).get("name"),
+                   "slot_id": f.slot_id or None, "choice": None, "items": [], "changes": [],
+                   "why": None, "beyond": None}
+            if not points:
+                row["why"] = "its fit kept no grid to choose from again: a refit says"
+                out.append(row)
+                continue
+            choice = choose.best_by(points, items, floor=floor,
+                                    defaults={"quality": default, "refs": refs})
+            kept = f.doc.get("kept")
+            new = _kept_of(choice)
+            if new is not None and choice.quant is None and kept:
+                # One quant, the one measured: the same as kept, not none.
+                new = {**new, "quant": kept.get("quant"),
+                       **({"speculator": kept["speculator"]} if kept.get("speculator") else {})}
+            most = max((p.sequences or 1 for p in points), default=1)
+            if asked and int(asked["sequences"]) > most:
+                row["beyond"] = (f"its fit predicted no more than {most} at once: past that, a "
+                                 f"refit says")
+            row.update(choice=choice.to_doc() if choice else None,
+                       items=fit.items_met(items, new, default, refs) if new else [],
+                       changes=fit.changes(kept, new),
+                       why=None if choice else f"nothing it predicted holds even {floor:,} "
+                                               f"tokens of context")
+            out.append(row)
+        return out
 
     @api.get("/intents/{ref}/fits")
     async def intent_fits(ref: str) -> list[dict]:
@@ -4406,6 +4447,23 @@ def _candidate_out(c) -> dict:
                 ("weights", e.weights), ("kv", e.kv), ("overhead", e.overhead),
                 ("offloaded", e.offloaded), ("on_disk", e.on_disk), ("needed", e.needed), ("budget", e.budget),
                 ("headroom", e.headroom))}}
+
+
+def _kept_of(choice) -> dict | None:
+    """A chosen point as a fit's kept summary says one (`fit._provides`): what a list's items
+    are judged against, and what `fit.changes` compares -- for a choice not yet made."""
+    if choice is None:
+        return None
+    quant, _, revision = (choice.quant or "").partition("@")
+    revision, _, spec = revision.partition(choose.SPECULATOR_SEP)
+    return {"context": choice.context, "sequences": choice.sequences,
+            "kv_reserve": choice.reserve, "kv_cache_dtype": choice.kv_cache_dtype,
+            "slowdown": choice.slowdown,
+            **({"speedup": choice.speedup} if choice.speedup else {}),
+            **({"speculator": {"name": spec}} if spec else {}),
+            "quant": {"quant": quant or None, "revision": revision or None,
+                      "scores": {**(choice.scores or {}),
+                                 **({"bits": choice.bits} if choice.bits else {})}}}
 
 
 def _previous_out(prev: dict | None, listed, quality_default, quality_refs) -> dict | None:

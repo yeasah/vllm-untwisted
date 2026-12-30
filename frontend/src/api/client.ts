@@ -61,6 +61,17 @@ export interface Fit {
   changes?: string[];
 }
 
+/** A slot's fit chosen from again by another list: the choice, each item, what changes. */
+export interface FitPreview {
+  slot: string;
+  slot_id: string | null;
+  choice: Point | null;
+  items: ItemMet[];
+  changes: string[];
+  why: string | null;
+  beyond: string | null;
+}
+
 export interface PreviousFit {
   fitted_at: string;
   config: string | null;
@@ -711,6 +722,9 @@ export const api = {
   settings: () => call<Settings>("GET", "/api/settings"),
   setSettings: (body: Partial<Settings>) => call<Settings>("PATCH", "/api/settings", body),
   defaultStatus: () => call<{ intent: string | null; why: string | null }>("GET", "/api/settings/default"),
+  /** Each slot's fit chosen from again by another list, no start (an edit not saved). */
+  previewFits: (intent: string, body: { priorities: unknown[]; floor_context: number | null }) =>
+    call<FitPreview[]>("POST", `/api/intents/${encodeURIComponent(intent)}/fits/preview`, body),
   fit: (intent: string, slot: string | null,
         options: { exclude_slots?: string[]; limit?: number | null; confirms?: number | null } = {}) =>
     call<unknown>("POST", `/api/intents/${encodeURIComponent(intent)}/fit`, { slot, ...options }),

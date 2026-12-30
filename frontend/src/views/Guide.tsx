@@ -91,6 +91,7 @@ function chosen(d: Draft): string {
     d.model, d.handle.trim(), d.name.trim(), d.quantMode, exact ? [d.quant, d.revision] : [d.rule, d.lines],
     d.features, d.offloadGib, d.offloadVision, d.bounds, d.pinned, [...d.modes].sort(), d.degraded ?? 0,
     d.minSlotGib ?? 0, d.steadySlowdown ?? 0.02, d.speculator ?? null, !!d.chooseSpeculator,
+    // Last, these two: what a fit's own grid can be chosen from again by (`listDraft`).
     d.priorities ?? null, d.floorContext ?? null,
   ]);
 }
@@ -703,6 +704,19 @@ export function Guide({ edit = false }: { edit?: boolean }) {
   // discard, before going (the user, 2026-12-30). Where it was going, while asked.
   const [leaving, setLeaving] = useState<string | null>(null);
   const dirty = edit && !!draft.editing && !!draft.origin && draft.origin !== chosen(draft);
+  // Of what changed, the list and its floor -- which each slot's fit can say, choosing from
+  // its own grid again -- and anything else, which needs a refit (`chosen`, its last two).
+  const listDraft = (() => {
+    if (!dirty || !draft.origin) return null;
+    const was = JSON.parse(draft.origin) as unknown[];
+    const now = JSON.parse(chosen(draft)) as unknown[];
+    const same = (a: unknown[], b: unknown[]) => JSON.stringify(a) === JSON.stringify(b);
+    if (same(was.slice(-2), now.slice(-2))) return null;
+    // A new handle or name changes nothing measured.
+    const rest = (a: unknown[]) => a.filter((_, i) => i !== 1 && i !== 2 && i < a.length - 2);
+    return { priorities: draft.priorities ?? DEFAULT_PRIORITIES, floor_context: floorContext,
+             otherChanged: !same(rest(was), rest(now)) };
+  })();
   const dirtyNow = useRef(dirty);
   dirtyNow.current = dirty;
   useEffect(() => {
@@ -1176,7 +1190,8 @@ export function Guide({ edit = false }: { edit?: boolean }) {
         <h2>Fit</h2>
         {/* Fitting the intent as saved -- with unsaved changes, saved first -- and what each
             slot's fit found (the user, 2026-12-30). */}
-        {draft.editing && <FitPanel id={draft.editing} saveFirst={dirty ? () => save(true) : null} />}
+        {draft.editing && <FitPanel id={draft.editing} saveFirst={dirty ? () => save(true) : null}
+                                    draft={listDraft} />}
         {/* The intent's own, and kept with it: settled here with or without a survey, which
             only shows what each order would choose. */}
         <details className="preview" open={!draft.editing || !!survey}>

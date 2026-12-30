@@ -12,7 +12,7 @@ import { PointGrid } from "../components/PointGrid";
 import { k, kvLabel, listSaid } from "../names";
 import type { PriorityItem } from "../components/PriorityList";
 import { FIT_NOW } from "./Guide";
-import { Fits, editInGuide, quantOf } from "./Intents";
+import { Fits, editInGuide, quantOf, type ListDraft } from "./Intents";
 
 interface FitEvent { type: string; data: Record<string, unknown> }
 
@@ -43,7 +43,12 @@ export function FitView() {
 
 /** An intent's fitting, in the editor's Fit pane. `saveFirst`: the editor's unsaved
  * changes, saved before the fit starts -- a fit runs on the intent as saved. */
-export function FitPanel({ id, saveFirst }: { id: string; saveFirst?: (() => Promise<unknown>) | null }) {
+export function FitPanel({ id, saveFirst, draft }: {
+  id: string;
+  saveFirst?: (() => Promise<unknown>) | null;
+  /** The editor's list not yet saved, said against each slot's fit (`Fits`). */
+  draft?: ListDraft | null;
+}) {
   // Every arrival, even at the pane already open: "save and fit" of the intent it shows.
   const [arrived, setArrived] = useState(0);
   useEffect(() => {
@@ -236,7 +241,7 @@ export function FitPanel({ id, saveFirst }: { id: string; saveFirst?: (() => Pro
       <section className={`card ${mine ? "inert" : ""}`}>
         <h2>What fitting has found</h2>
         {mine && <p className="note">A fit is under way: this is what the last one found, until it finishes.</p>}
-        <Fits key={refresh} intent={id} />
+        <Fits key={refresh} intent={id} draft={draft} />
       </section>
 
       {intent.model && <LearnedFacts key={`learned-${refresh}`} model={intent.model} />}
