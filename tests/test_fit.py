@@ -4224,3 +4224,28 @@ async def test_throughput_mode_is_the_concurrency_item_s_once_it_is_met(box):
         [f] = (await c.get("/api/intents/Coder/fits")).json()
         conc = next(i for i in f["items"] if i["item"]["attribute"] == "concurrency")
         assert conc["met"] and ("throughput mode" in conc["achieved_said"]) == asked
+
+
+async def test_a_fit_takes_the_slot_s_preview_as_its_first_start(box):
+    """Previewed just before fitting, the same requirements: the preview's start is the
+    fit's base -- not measured again. Another slot, never previewed, starts its own (the
+    user, 2026-12-30)."""
+    c, store, app = box
+    items = [{"attribute": "context", "target": 32768}, {"attribute": "context", "best": True}]
+    sid = await survey(c, app, priorities=items)
+    previewed = app.state.surveys[sid]
+    assert previewed["state"] == "done" and previewed["base_attempt"] is not None
+    store.update_intent("Coder", requirements=Requirements.from_doc(previewed["requirements"]))
+    runs = len(store.db.execute("SELECT id FROM runs").fetchall())
+    await run_fit(c, app, slot="card0")
+    [f] = (await c.get("/api/intents/Coder/fits")).json()
+    first = f["attempts"][0]
+    assert first["detail"].startswith("172,032 tokens of KV cache, 8,192 needed; measured by this slot's preview")
+    assert store.get("Coder @ card0") is not None
+    # One start fewer than a fit makes from nothing: the preview's is not made again.
+    made = len(store.db.execute("SELECT id FROM runs").fetchall()) - runs
+    assert made == len([a for a in f["attempts"] if a["n"] > 0]) - 1
+    await run_fit(c, app, slot="card1")
+    fits = (await c.get("/api/intents/Coder/fits")).json()
+    other = next(x for x in fits if x["slot"] == "card1")
+    assert "preview" not in other["attempts"][0]["detail"]

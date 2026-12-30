@@ -1183,7 +1183,8 @@ export function Guide({ edit = false }: { edit?: boolean }) {
         <p className="quiet">
           What all of the above can be in a slot. One engine start, measured, and every other setting
           predicted from it, so you can see whether it is achievable and what it would get. A fit does
-          the same with more starts, and keeps what holds.
+          the same with more starts, and keeps what holds -- and a fit of this slot within two hours,
+          as previewed, takes the preview's start as its own.
         </p>
         <div className="row">
           <label>Slot

@@ -303,6 +303,10 @@ async def _release_idle_forever(app: FastAPI) -> None:
             keep_default(app)
 
 
+#: How long a survey's base start stands for a fit of the same on the same slot: a preview
+#: made just before fitting is not measured again (the user, 2026-12-30).
+PREVIEW_BASE_S = 2 * 3600.0
+
 #: After a start of the default model failed, how long before another is tried: a start
 #: that fails tends to fail again, and each holds a slot for its length.
 KEEP_RETRY_S = 300.0
@@ -1466,6 +1470,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                 speculation_before, learn_speculation = await _speculation_known(
                     intent.model_id, slot)
                 result = await fit.fit_slot(
+                    measured_base=await _preview_base(intent, slot),
                     speculation_before=speculation_before, learn_speculation=learn_speculation,
                     use=use, quality_default=quality_default, quality_refs=quality_refs,
                     speedup_before=_speedup_before(
@@ -1870,6 +1875,21 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
         say("reading the checkpoint")
         return await _rendered(intent, slot_ref)
 
+    async def _preview_base(intent, slot):
+        """The latest survey of this model on this slot -- on the software and cards it
+        runs on now, within `PREVIEW_BASE_S` -- whose base start a fit may take as its own,
+        and its configuration: None for none (`fit.fit_slot`, `measured_base`)."""
+        scope = await _scope(slot)
+        now = time.monotonic()
+        found = [s for s in app.state.surveys.values()
+                 if s.get("state") == "done" and s.get("base_attempt") is not None
+                 and s.get("model_id") == intent.model_id and s.get("slot_id") == slot.id
+                 and s.get("scope") == scope and now - s.get("done_at", 0) < PREVIEW_BASE_S]
+        if not found:
+            return None
+        latest = max(found, key=lambda s: s["done_at"])
+        return latest["base_attempt"], latest["base_config"]
+
     def _chooses_speculator(req) -> bool:
         """Whether the fit chooses the speculator: asked, by a list -- the bounds' fit has no
         attribute it could raise -- and none chosen by hand."""
@@ -2119,7 +2139,12 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
                               failed=result.failed, variants=result.variants,
                               variant_dtypes=result.variant_dtypes,
                               quants=[o.choice for o in quants or ()],
-                              max_context=max_context)
+                              max_context=max_context,
+                              # Its start, for a fit of the same here to take as its own
+                              # (`_preview_base`): where, on what software, and when.
+                              base_attempt=result.base_attempt,
+                              base_config=result.base_config, slot_id=slot.id,
+                              scope=await _scope(slot), done_at=time.monotonic())
         except asyncio.CancelledError:
             survey.update(state="cancelled")
             raise

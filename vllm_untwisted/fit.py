@@ -355,6 +355,10 @@ class SlotResult:
     compromises: list[dict] = field(default_factory=list)
     #: A survey's base, the dtypes it can predict, and those that failed at its floor.
     base: C.Base | None = None
+    #: The start that measured it, and the configuration it was started from: what a fit
+    #: of the same, soon after, takes as its own base start (`fit_slot`, `measured_base`).
+    base_attempt: Attempt | None = None
+    base_config: EngineConfig | None = None
     dtypes: list[str] = field(default_factory=list)
     failed: dict[str, str] = field(default_factory=dict)
     #: With a quant chosen by a rule: each quant it allows, and the one kept.
@@ -527,6 +531,7 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                    use: str | None = None, quality_default: float | None = None,
                    quality_refs: dict | None = None, speedup_before: float | None = None,
                    speculation_before: dict | None = None,
+                   measured_base: tuple[Attempt, EngineConfig] | None = None,
                    learn_speculation: Callable[[dict], None] | None = None,
                    ) -> SlotResult:
     """Fit an intent to one slot (`docs/design/intents.md`, "Bounds and priorities").
@@ -625,6 +630,18 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         return sequences > R.THROUGHPUT_PAST or bool(
             asked_conc and asked_conc.get("throughput")
             and sequences >= int(asked_conc["sequences"]))
+
+    def borrowed_base(cand: Candidate) -> Attempt | None:
+        """A survey's base start, where it was of this candidate exactly -- the same
+        quant, options and environment -- and held: else None, and the candidate started."""
+        if measured_base is None or survey:
+            return None
+        got, config = measured_base
+        if got.outcome != FITS or got.quant != rep_key:
+            return None
+        if (config.options, config.env) != (cand.config.options, cand.config.env):
+            return None
+        return got
 
     # What a start measuring a base must hold: by a list, only the floor, at one request --
     # concurrency is an item like any other, predicted from the base, not a bound it must
@@ -1548,6 +1565,16 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                     result.attempts.append(note)
                     _publish_attempt(publish, intent, slot, note, of)
                     continue
+                if (borrowed := borrowed_base(cand)) is not None:
+                    # Measured by this slot's preview, of this very configuration: its
+                    # start, not another (the user, 2026-12-30). Not kept itself -- the
+                    # preview kept no configuration -- so a point chosen at it is started.
+                    n += 1
+                    attempt = replace(borrowed, n=n, config_id=None,
+                                      detail=f"{borrowed.detail}; measured by this slot's preview")
+                    result.attempts.append(attempt)
+                    base = (attempt, cand, None, await estimate(attempt))
+                    break
                 n += 1
                 attempt = Attempt(n, dtype, round(offloaded / GiB, 2), context=req.context,
                                   quant=rep_key)
@@ -1557,6 +1584,8 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                     return result
                 if attempt.outcome == FITS:
                     base = (attempt, cand, cid, await estimate(attempt))
+                    # As it was judged, before what the fit goes on to say of it.
+                    result.base_attempt, result.base_config = replace(attempt), cand.config
                     gain = probed_gain(attempt, base[3]) or gain
                     break
                 if attempt.outcome == SHORT:
@@ -1712,9 +1741,13 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
         if est is not None:
             attempt.detail += (f"; decode ~{of_base(est.slowdown, req.max_slowdown)} of base, "
                                f"estimated" + over(attempt))
-        points = _replace(points, C.measured(here, feasible=missed is None, why=missed,
-                                             estimate=est))
-        started = {here.key: (attempt, cand.config.name, cand.config, cid, req)}
+        measured_here = C.measured(here, feasible=missed is None, why=missed, estimate=est)
+        if cid is None:
+            # A preview's start: what it measured stands, but nothing of it can be kept --
+            # chosen, it is started as any prediction is.
+            measured_here = replace(measured_here, measured=False)
+        points = _replace(points, measured_here)
+        started = {here.key: (attempt, cand.config.name, cand.config, cid, req)} if cid else {}
         # Quants predicted from a second base, one measured offloading (`offloading_base`).
         offloaded: set[str] = set()
         if not survey and grid.experts is None:
