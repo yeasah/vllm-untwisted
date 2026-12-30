@@ -107,7 +107,7 @@ def identity() -> dict:
     """The stack, as `probe.py` reports an engine's, and the card it ran on."""
     probe = runpy.run_path(str(Path(__file__).resolve().parent.parent / "probe.py"))
     out = {"python": platform.python_version()}
-    out |= probe["packages"](["vllm", "vllm-exl3-plugin", "torch", "flashinfer-python"])
+    out |= probe["packages"](["vllm", "vllm-exl3-plugin", "manifold-kv", "torch", "flashinfer-python"])
     import torch
 
     props = torch.cuda.get_device_properties(0)

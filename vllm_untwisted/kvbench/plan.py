@@ -259,7 +259,19 @@ def laguna(stack: str = "v035") -> list[Cell]:
                   + [Cell(stack, LAGUNA_XS, kv, "speed", v) for kv, v in arms + fp8])
 
 
-PLANS = {"manifold": manifold, "reference": reference, "gate": gate, "qkbal": qkbal,
+def mkvplug(stack: str = "mkv035") -> list[Cell]:
+    """ManifoldKV as its author's out-of-tree plugin (riceharvest/manifold-kv), on the fork's
+    0.35 with nothing patched -- the form it would be carried in. `auto` beside it, which must
+    match `v035`'s item for item (the plugin touches nothing but its own dtypes); the three
+    presets on GSM8K and on 32K needles with CUDA graphs on, as served (2-bit lost 2.6-3.4 to
+    graphs on the PR's 0.30 branch, whose store path differs); capacity and speed."""
+    q, graphs = [QWEN3_4B], (("eager", False),)
+    return _order(cells(stack, q, ("auto",) + MANIFOLD, ["gsm8k-0.7k"])
+                  + cells(stack, q, ("auto",) + MANIFOLD, ["niah-32k"], graphs)
+                  + cells(stack, q, MANIFOLD, ["capacity", "speed"]))
+
+
+PLANS = {"manifold": manifold, "mkvplug": mkvplug, "reference": reference, "gate": gate, "qkbal": qkbal,
          "qkrep": qkrep, "laguna": laguna}
 
 

@@ -153,6 +153,32 @@ changed it), and its 0.35 figures are the ones to read.
 - Plain 2b2b is s4d's quality or a little worse; its only gain is a few percent of decode at
   head_dim 256 (Speed).
 
+## ManifoldKV as a plugin
+
+Its author published the backend as an out-of-tree vLLM plugin (riceharvest/manifold-kv,
+c7664d6) in answer to the questions here: dtypes, backends, platform routing and its Q/K
+preconditioning registered through `vllm.general_plugins` on an unpatched vLLM. Measured on the
+fork's 0.35 with the plugin added and nothing else (an overlay venv; plan `mkvplug`, stack
+`mkv035`), Qwen3-4B bf16, against `auto` on the same stack:
+
+| | GSM8K 0.7K | needles 32K, CUDA graphs | tokens at 0.95, 16K | decode at 32K, against fp8 |
+|---|---|---|---|---|
+| manifold_4b4b | -1.6 (17/9) | +1.3 (67/87) | 3.57x | 1.01 |
+| manifold_s4d_2b2b | **-53.8** | **-33.8** | 6.57x | 1.10 |
+| manifold_2b2b | **-61.6** | **-39.1** | 6.57x | 1.01 |
+
+- **It touches nothing else**: `auto` with the plugin installed matches `auto` without it on
+  all 500 GSM8K items.
+- **4b4b carries over whole** -- the PR branch's quality, capacity and speed, decode now at
+  fp8's pace at depth -- with no vLLM patch.
+- **2-bit collapses.** The fork has no `extra_blocks_per_req`, so the plugin takes its fallback
+  for every request -- recent tokens quantized as stored, no BlockPool tail to hold them -- and
+  4b4b tolerates that where 2-bit does not. Not prefix caching (off: 39%) nor batching (one
+  sequence: 42%). The PR branch's 2-bit loss under CUDA graphs, where its store path also
+  changes (Open questions), is likely the same effect at a smaller scale: 2-bit quality
+  depends on the store path, 4-bit's does not. For the author; 2-bit would need the tail --
+  the PR's core patch carried in the fork, or a fallback that holds the recent tokens.
+
 ## Boundary layers: one layer's K channel, visible in the weights
 
 The plugin found that turboquant's boundary protection is layer 0 or nothing on Qwen3-4B
@@ -269,11 +295,15 @@ one. The facts price it: turboquant 0.525 bytes an element with no layer native,
 16-bit layers counted where they stay (`facts.protected_layers`); nvfp4 0.5625, its real
 size, FlashInfer's workspace priced apart as it already was.
 
-**ManifoldKV's own rebalancing is off target on Qwen3.5-family models.** Their QK norms are
-Gemma-style, the gain held as `1 + weight`, and `attach_manifold_qk_norm_weights` reads
-`weight` as the gain: on Ornith-1.5-9B it attaches to all 8 attention layers with factors from
-zero-centred values. Still exact (Q and K take reciprocal factors), but not the flattening it
-means; Ornith's ManifoldKV figures carry it, and the PR's author should hear of it.
+**ManifoldKV's own rebalancing was wrong on Qwen3.5-family models, and could drop K channels.**
+Their QK norms are Gemma-style, the gain held as `1 + weight`, and
+`attach_manifold_qk_norm_weights` read `weight` as the gain -- and gives a channel whose pair
+reads as ~0 a factor of 0 (`torch.where(bar_gk > 1e-8, 1/d_q, 0)`), so near-zero raw weights
+zeroed K channels outright, not merely rebalanced the wrong ones. Its NeoX-only pairing missed
+interleaved RoPE besides. Reported to its author, who confirmed and fixed both
+(pr/manifold-kv-upstream 133b3d7342, and the out-of-tree plugin, riceharvest/manifold-kv,
+probing each norm's effective gain). Ornith's ManifoldKV figures here were measured with the
+bug; its 32K needles saturate, so they could not show it.
 
 ## Open questions
 
