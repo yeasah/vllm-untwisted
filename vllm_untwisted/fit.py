@@ -1843,6 +1843,12 @@ async def fit_slot(*, store: Store, manager, intent: Intent, slot: Slot,
                 chosen.detail += (f"; decode {cest.token_ms:.1f} ms a token, ~"
                                   f"{of_base(cest.slowdown, req.max_slowdown)} of base"
                                   + over(chosen))
+            # The decode model's miss, where it was measured: every other prediction of the
+            # grid corrected by it before the next choice -- not a sibling started with the
+            # same error (Laguna-S on single: tq4 predicted 49%, measured 46%, then nvfp4 at
+            # the same context predicted 52%, measured 45%; the user, 2026-12-30).
+            if cest is not None and grid.experts is not None and not chosen.speculating:
+                points = corrected(points, top.slowdown, cest.slowdown)
             points = _replace(points, C.measured(top, feasible=why is None, why=why,
                                                  estimate=cest))
             if chosen.outcome == SHORT and not chosen.tokens and not chosen.could_hold:
@@ -2758,6 +2764,26 @@ def keep(store: Store, intent: Intent, result: SlotResult, *,
 
 #: The LoRA rank an intent's modes need, when that cannot be known without a download.
 UNKNOWN = object()
+
+
+#: How far one measurement may move the grid's predictions: a factor on their slowdown.
+CORRECTION_LIMITS = (0.5, 2.0)
+
+
+def corrected(points: list[C.Point], predicted: float | None,
+              measured: float | None) -> list[C.Point]:
+    """The grid's predictions not measured, corrected by one that was: each slowdown -- the
+    share of decode spent on experts outside VRAM, which is where the decode model errs --
+    scaled by measured over predicted, within `CORRECTION_LIMITS`. A point with few misses
+    moves little; one with many, much. Nothing where there was no slowdown to miss."""
+    if not predicted or measured is None or predicted < 0.02:
+        return points
+    lo, hi = CORRECTION_LIMITS
+    factor = min(max(measured / predicted, lo), hi)
+    if abs(factor - 1.0) < 0.02:
+        return points
+    return [replace(p, slowdown=min(p.slowdown * factor, 0.99))
+            if not p.measured and p.slowdown is not None else p for p in points]
 
 
 def probed_gain(attempt: Attempt, est: D.Estimate | None,

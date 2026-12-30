@@ -4280,3 +4280,22 @@ async def test_an_edit_s_list_is_previewed_against_each_slot_s_fit_without_a_sta
     bad = await c.post("/api/intents/Coder/fits/preview", json={"priorities": edited[:1]})
     assert bad.status_code == 422
     assert len(store.db.execute("SELECT id FROM runs").fetchall()) == runs
+
+
+def test_a_measured_miss_corrects_the_grid_s_other_predictions():
+    """Laguna-S on single: tq4 at 464K predicted 49%, measured 46% -- then nvfp4 at the same
+    context predicted 52%, measured 45%, and no shorter context that met the 50% asked was
+    tried (2026-12-30). Each slowdown scaled by the miss: a point with few misses moves
+    little, the measured not at all."""
+    from vllm_untwisted import choose as C
+    near = C.Point("nvfp4", 464896, True, slowdown=0.48)
+    short = C.Point("turboquant_4bit_nc", 262144, True, slowdown=0.10)
+    held = C.Point("auto", 24576, True, slowdown=0.29, measured=True)
+    got = fit.corrected([near, short, held], 0.4892, 0.5412)
+    assert got[0].slowdown == pytest.approx(0.48 * 0.5412 / 0.4892)
+    assert got[1].slowdown == pytest.approx(0.1106, abs=1e-3)
+    assert got[2] is held
+    # Better than predicted: corrected the other way; a hair either way, left be.
+    assert fit.corrected([near], 0.437, 0.383)[0].slowdown < 0.48
+    assert fit.corrected([near], 0.50, 0.505) == [near]
+    assert fit.corrected([near], 0.01, 0.30) == [near]           # nothing to miss
