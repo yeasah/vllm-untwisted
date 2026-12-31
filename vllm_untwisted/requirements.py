@@ -29,18 +29,23 @@ from dataclasses import asdict, dataclass, field
 #: Parameter families an intent may allow to be offloaded to host RAM.
 OFFLOADABLE = ("experts", "vision")
 
-#: KV types, most precise first: what the renderer tries, and what may be excluded
-#: (docs/kv-formats.md). ManifoldKV's 4b4b measures bf16's equal on every instrument, fp8's
-#: too, at 3.6x a 16-bit cache's tokens: tied with fp8 on precision, so the next priority --
-#: context, speed -- decides between them. Not with bf16, the unquantized reference, which two
-#: models' evidence does not reach. turboquant holds retrieval within a point where nvfp4 loses
-#: 2.5-7: the accurate 4-bit cache, nvfp4 the fast one.
-KV_DTYPES = ("auto", "fp8", "manifold_4b4b", "turboquant_4bit_nc", "nvfp4")
+#: KV types, most precise first: what the renderer tries, and what may be excluded. Ordered by
+#: KL from 16-bit on two models (Qwen3-4B bf16, Ornith-1.5-9B EXL3) beside task scores, which
+#: saturate near the top (docs/kv-formats.md, "KL from 16-bit"): ManifoldKV's 5b5b closest to
+#: 16-bit -- about twice the divergence another attention kernel leaves, so not a tie with it;
+#: fp8, int8 and ManifoldKV's 4b4b level (fp8's place on a model with a large K outlier
+#: aside); turboquant; nvfp4, worst where K has an outlier channel; ManifoldKV's 2b2b, the
+#: capacity rung. Not its 3-bit or asymmetric presets: too little between rungs to be worth a
+#: fit's points, and the asymmetric ones fall apart on Ornith (the user, 2026-12-31).
+KV_DTYPES = ("auto", "manifold_5b5b_fp16", "fp8", "int8_per_token_head", "manifold_4b4b",
+             "turboquant_4bit_nc", "nvfp4", "manifold_2b2b")
 #: Precision, which is not size or speed: higher is more precise, and equal is a tie.
-PRECISION = {"auto": 3, "fp8": 2, "manifold_4b4b": 2, "turboquant_4bit_nc": 1, "nvfp4": 0}
+PRECISION = {"auto": 5, "manifold_5b5b_fp16": 4, "fp8": 3, "int8_per_token_head": 3,
+             "manifold_4b4b": 3, "turboquant_4bit_nc": 2, "nvfp4": 1, "manifold_2b2b": 0}
 #: KV types an engine has only with a plugin installed, by the package that brings them
 #: (`probe`'s `pkg.<name>`): not offered where it is absent.
-PLUGIN_KV = {"manifold_4b4b": "manifold-kv"}
+PLUGIN_KV = {"manifold_5b5b_fp16": "manifold-kv", "manifold_4b4b": "manifold-kv",
+             "manifold_2b2b": "manifold-kv"}
 
 #: What may be ruled out, and the values each may take.
 EXCLUDABLE = {"kv_cache_dtype": KV_DTYPES}

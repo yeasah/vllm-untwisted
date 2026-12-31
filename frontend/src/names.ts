@@ -4,12 +4,16 @@ import { itemSaid, type PriorityItem } from "./components/PriorityList";
 // Most precise first, as the server orders them: ManifoldKV's 4-bit cache measures 16-bit's
 // equal at 3.6x the tokens; turboquant the accurate older 4-bit cache, nvfp4 the fast one
 // (docs/kv-formats.md).
-export const KV_DTYPES = ["auto", "fp8", "manifold_4b4b", "turboquant_4bit_nc", "nvfp4"] as const;
+export const KV_DTYPES = ["auto", "manifold_5b5b_fp16", "fp8", "int8_per_token_head", "manifold_4b4b",
+  "turboquant_4bit_nc", "nvfp4", "manifold_2b2b"] as const;
 
 const LABELS: Record<string, string> = {
   auto: "16-bit (model's own)",
   fp8: "8-bit fp8",
+  manifold_5b5b_fp16: "5-bit ManifoldKV",
+  int8_per_token_head: "8-bit int8",
   manifold_4b4b: "4-bit ManifoldKV",
+  manifold_2b2b: "2-bit ManifoldKV",
   nvfp4: "4-bit nvfp4",
   turboquant_4bit_nc: "4-bit turboquant",
 };

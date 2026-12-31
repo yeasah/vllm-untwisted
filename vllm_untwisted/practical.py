@@ -33,7 +33,8 @@ RUNGS = (4, 6, 8, 10, 12, 16, 20, 24, 32, 48, 64, 80, 96, 128)
 #: What a card of N GB leaves an engine, about: the driver and the desktop take the rest.
 CARD_KEEPS_GIB = 0.5
 #: KV types, smallest first: the smallest allowed is taken.
-KV_ORDER = ("turboquant_4bit_nc", "manifold_4b4b", "nvfp4", "fp8", "auto")
+KV_ORDER = ("manifold_2b2b", "turboquant_4bit_nc", "manifold_4b4b", "nvfp4", "manifold_5b5b_fp16",
+            "fp8", "int8_per_token_head", "auto")
 
 
 @dataclass(frozen=True)

@@ -141,8 +141,8 @@ def out_of_reach(candidates: Sequence[Candidate], what: str = "") -> str | None:
 #: KV types never rendered with a speculator: turboquant with one gave dramatically wrong
 #: output, a correctness fault, banned until it is understood (the user, 2026-12-23).
 SPECULATOR_BANNED_KV = ("turboquant_4bit_nc",
-                        # Not shown wrong: its speculative path is untested here.
-                        "manifold_4b4b")
+                        # Not shown wrong: their speculative path is untested here.
+                        "manifold_5b5b_fp16", "manifold_4b4b", "manifold_2b2b")
 
 #: turboquant's skip layers with protection given up: the fork rebalances Q/K norms instead
 #: (`probe.QK_BALANCE`).
@@ -378,6 +378,9 @@ def _beside(dtype: str, earlier: list[Candidate]) -> str:
     better = [d for d in fitting if PRECISION[d] > PRECISION[dtype]]
     if better:
         return f"less precise than {better[0]}, which also fits"
+    tied = [d for d in fitting if PRECISION[d] == PRECISION[dtype]]
+    if tied:
+        return f"as precise as {tied[0]}, which also fits"
     return "nothing more precise fits by the estimate"
 
 

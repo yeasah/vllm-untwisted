@@ -147,8 +147,8 @@ def test_fit_follows_its_own_progress_from_the_first_trial(tmp_path, capsys, mon
     capsys.readouterr()
     assert run(tmp_path, "fit", "Long") == 0
     out = capsys.readouterr().out
-    assert "#1/4 KV auto: starting" in out
-    assert "#1/4 KV auto: short" in out and "kept Long @ card0" in out
+    assert "#1/5 KV auto: starting" in out
+    assert "#1/5 KV auto: short" in out and "kept Long @ card0" in out
     assert run(tmp_path, "fit", "Long", "--show") == 0
     assert "fp8: 344,064 tokens of KV cache" in capsys.readouterr().out
 

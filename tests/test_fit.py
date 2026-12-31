@@ -223,9 +223,9 @@ async def test_a_backend_that_refuses_a_dtype_moves_on(box, monkeypatch):
     c, store, app = box
     monkeypatch.setenv("FAKE_REFUSE_DTYPE", "fp8")
     events = await run_fit(c, app, slot="card0")
-    # The next most precise: turboquant, before nvfp4 (docs/kv-formats.md).
+    # The next most precise: int8, fp8's equal (docs/kv-formats.md).
     assert attempts(events)[:3] == [("auto", "short"), ("fp8", "failed"),
-                                    ("turboquant_4bit_nc", "fits")]
+                                    ("int8_per_token_head", "fits")]
 
 
 async def test_nothing_fitting_is_kept_as_a_finding(box, monkeypatch, kv_free):
@@ -703,7 +703,7 @@ async def test_a_dtype_refused_at_the_floor_is_not_tried_longer(box, monkeypatch
         req, prefer=("kv_precision", "context")))
     await run_fit(c, app, slot="card0")
     [f] = (await c.get("/api/intents/Coder/fits")).json()
-    assert [a["kv_cache_dtype"] for a in f["attempts"] if a["choice"]] == ["turboquant_4bit_nc"]
+    assert [a["kv_cache_dtype"] for a in f["attempts"] if a["choice"]] == ["int8_per_token_head"]
     assert not any(p["feasible"] for p in f["points"] if p["kv_cache_dtype"] == "fp8")
 
 
@@ -797,7 +797,7 @@ async def test_a_survey_of_an_expert_cache_moves_with_the_ceiling(trading, kv_fr
     assert r.json()["choice"]["kv_cache_dtype"] == "turboquant_4bit_nc"
     r = await c.post(f"/api/surveys/{sid}/evaluate",
                      json={"at_least": {"context": 200_000}, "at_most": {"slowdown": 0.25},
-                           "exclude": {"kv_cache_dtype": ["fp8"]}})
+                           "exclude": {"kv_cache_dtype": ["fp8", "int8_per_token_head"]}})
     assert r.json()["choice"]["kv_cache_dtype"] == "turboquant_4bit_nc"    # the more precise
 
 
@@ -4200,7 +4200,7 @@ async def test_a_rule_whose_every_type_is_refused_says_so_and_does_not_fail(choo
     """Every KV type refused on the first quant: the next quant has nothing it may start,
     and a fit said "list index out of range" (LFM3-1.7B on single, 2026-12-28)."""
     c, store, app = choosing
-    monkeypatch.setenv("FAKE_REFUSE_DTYPE", "auto,fp8,turboquant_4bit_nc,nvfp4")
+    monkeypatch.setenv("FAKE_REFUSE_DTYPE", "auto,fp8,int8_per_token_head,turboquant_4bit_nc,nvfp4")
     by_bits(store, context=32768, prefer=("quality",), min_bits=3.0)
     events = await run_fit(c, app, slot="card0")
     [done] = [e for e in events if e.type == "fit.done"]

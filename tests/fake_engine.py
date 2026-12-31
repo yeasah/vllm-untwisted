@@ -56,7 +56,8 @@ REPLIES = 0
 #: Replies streaming now.
 ACTIVE = 0
 #: Tokens of KV per token of `auto`'s, by cache dtype: what a smaller cache buys.
-KV_SCALE = {"auto": 1.0, "fp8": 2.0, "nvfp4": 3.6, "turboquant_4bit_nc": 3.6}
+KV_SCALE = {"auto": 1.0, "fp8": 2.0, "nvfp4": 3.6, "turboquant_4bit_nc": 3.6,
+            "int8_per_token_head": 1.94}
 
 
 #: With an expert cache: how fast it decodes, and the hit rate it reports (`expert_cache`).

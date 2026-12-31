@@ -70,11 +70,12 @@ def test_the_most_precise_kv_that_fits_comes_first():
     f = facts(weights=9.0, layers=32)
     cands = R.render("n", req(context=65536), MODEL, QUANT, f, CARD, TWO)
     assert [c.config.option("kv_cache_dtype") for c in cands] == \
-        ["fp8", "turboquant_4bit_nc", "nvfp4", None]
-    assert [c.fits for c in cands] == [True, True, True, False]
+        ["fp8", "int8_per_token_head", "turboquant_4bit_nc", "nvfp4", None]
+    assert [c.fits for c in cands] == [True, True, True, True, False]
     assert "nothing more precise fits" in cands[0].notes[0]
-    assert "less precise than fp8, which also fits" in cands[1].notes[0]
-    assert "less precise than fp8" in cands[2].notes[0]
+    assert "as precise as fp8, which also fits" in cands[1].notes[0]
+    assert "less precise than fp8, which also fits" in cands[2].notes[0]
+    assert "less precise than fp8" in cands[3].notes[0]
 
 
 def test_turboquant_is_the_more_precise_4bit_cache():

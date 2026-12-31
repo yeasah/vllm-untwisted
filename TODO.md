@@ -871,14 +871,25 @@ Every KV format's quality, capacity and speed measured by this appliance's instr
 prices (`facts.KV_DTYPE_BYTES`, `facts.kv_decode_time`) are measurements rather than the
 plugin's older quality-only grid, and a bump that breaks one says which.
 
-It unblocks the ladder's next rungs: int8 (the only quantized cache found to run on sm_75
-besides ManifoldKV), ManifoldKV's 2-bit presets (holding since a00f55d), and its other
-presets (4b2b, 3b3b, 5b5b, ...) -- every
-format kept that is not worse on every axis, since what a card or a model refuses is learned
-per format.
+It keeps the ladder honest across bumps, and covers the cards and stacks not yet measured:
+sm_75, whose kernels differ, and a drafter with ManifoldKV, still banned.
 
 Approach: `gate` as the bump check, asserting each rung's measured ratios against the
 constants within a tolerance -- the candidate because the constants are what the ladder
-actually assumes; a `turing` plan for sm_75, whose kernels differ from those measured; then
-int8 and ManifoldKV's 2-bit presets into `KV_DTYPES`, `PRECISION` and the facts; and the
-speculation sweep re-run now that ManifoldKV keeps CUDA graphs under a drafter. Evidence: [docs/kv-formats.md](docs/kv-formats.md).
+actually assumes; a `turing` plan for sm_75; and the speculation sweep re-run now that
+ManifoldKV keeps CUDA graphs under a drafter, which would lift the ban. Evidence: [docs/kv-formats.md](docs/kv-formats.md).
+
+## `kv-outliers` -- A model's K outlier as an input to its KV ladder
+
+A model whose K has an outlier channel costs fp8 and nvfp4 several times their usual
+divergence (Qwen3-4B: fp8 3.4x and nvfp4 5x their KL on Ornith), where ManifoldKV and
+turboquant, which rotate or normalize K first, move at most 2.5x; the ladder's precision is one order for
+every model. With it, a fit on such a model would rank fp8 and nvfp4 below where they sit.
+
+Approach: read each attention layer's `k_norm` gains in the facts probe (no engine start;
+the weights say it -- max/median gain 22.6 on Qwen3-4B, 2.8 on Laguna), and above a
+threshold demote fp8 and nvfp4 in `PRECISION` for that model -- the candidate because the
+gains already predicted where turboquant's boundary protection mattered; rebalancing does not
+mitigate it (fp8 KL -11%). Needs Ornith's gains, and KL on more models with and without an
+outlier, to set the threshold and the demotion.
+Evidence: [docs/kv-formats.md](docs/kv-formats.md), "ManifoldKV's presets, and KL from 16-bit".

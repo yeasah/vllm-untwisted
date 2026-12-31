@@ -25,7 +25,8 @@ ATTRIBUTES = ("context", "quality", "performance", "concurrency", "kv_precision"
 QUALITY_MEASURES = ("bpw", "kld", "retention", "confident_errors")
 LOWER_IS_BETTER = ("kld", "confident_errors")
 #: KV types, most precise first (`requirements.KV_DTYPES`); ties by `requirements.PRECISION`.
-KV_LADDER = ("auto", "fp8", "manifold_4b4b", "turboquant_4bit_nc", "nvfp4")
+KV_LADDER = ("auto", "manifold_5b5b_fp16", "fp8", "int8_per_token_head", "manifold_4b4b",
+             "turboquant_4bit_nc", "nvfp4", "manifold_2b2b")
 #: A quality target worked out when fitting: without evals, a bit rate that shrinks as the
 #: model grows (`practical.Params`); with them, the best KLD there is at that rate.
 DEFAULT_QUALITY = "default"

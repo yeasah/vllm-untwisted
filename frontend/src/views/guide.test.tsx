@@ -94,7 +94,8 @@ describe("guide", () => {
     fireEvent.click(screen.getAllByText("96%")[0]);           // nvfp4 at 64K, 96% of base
     expect(await screen.findByText(/Chosen by hand: 4-bit nvfp4 at 64K/)).toBeTruthy();
     await waitFor(() => expect(asked.at(-1)!.at_least.context).toBe(65536));
-    expect(asked.at(-1)!.exclude.kv_cache_dtype).toEqual(["auto", "fp8", "manifold_4b4b", "turboquant_4bit_nc"]);
+    expect(asked.at(-1)!.exclude.kv_cache_dtype).toEqual(["auto", "manifold_5b5b_fp16", "fp8", "int8_per_token_head", "manifold_4b4b",
+      "turboquant_4bit_nc", "manifold_2b2b"]);
     // The list's floor raised to the cell's context, as the bounds' was.
     expect(asked.at(-1)!.floor_context).toBe(65536);
     fireEvent.click(screen.getByText("unpin"));
