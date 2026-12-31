@@ -281,6 +281,10 @@ def kld(docs: list[dict]) -> list[str]:
         if base is None:
             lines += ["  (no 16-bit cell in this setting: nothing to compare against)", ""]
             continue
+        if not all((Path(d["_dir"]) / d["result"]["sidecar"]).exists() for d in cells):
+            # The logprobs are kept beside a run's cells, not in the repository's copy of them.
+            lines += ["  (logprobs not beside these cells: `run kld` writes them)", ""]
+            continue
 
         def side(d):
             with np.load(Path(d["_dir"]) / d["result"]["sidecar"]) as z:

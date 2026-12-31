@@ -24,6 +24,13 @@ One cell is one engine start under the interpreter of the stack being measured
   held against the budget.
 - **Speed**: prefill throughput and decode time a step at depth, one sequence and four, CUDA
   graphs on.
+- **KL from 16-bit** (`kld-24k`): eight 24K-token windows of wikitext prefilled, and vLLM's
+  top-16 prompt logprobs read at every 8th position past 2048 -- 21,000 positions with
+  context behind them -- against `auto`'s on the same stack: KL over `auto`'s top 16 and a
+  tail bucket, the change in the actual token's NLL, and how often the top token is the same.
+  Prefix caching off, so each format prefills itself. The task instruments saturate near the
+  top of the ladder; this does not, and it resolves formats they cannot tell apart. Logprobs
+  go beside the cell as `<cell>.npz`.
 
 **vLLM's own formats are measured on 0.35 (the fork) as well as on the manifold branch's
 0.30** (the `reference` plan). Capacity, speed and quality agree between the two for every one
@@ -228,7 +235,86 @@ between them, which 4b4b's 3.6x usually wins; below 16-bit, the unquantized refe
 two models' evidence does not reach.
 Offered only where the engines have the plugin (`requirements.PLUGIN_KV`), not with a
 speculator until its speculative path is measured; 0.547 bytes an element, decode 1.05x fp8's.
-The 2-bit presets stay off the ladder until they hold.
+Joined by 5b5b and 2b2b on a00f55d (next section).
+
+## ManifoldKV's presets, and KL from 16-bit
+
+Which of the plugin's other presets join the ladder, and where (stack `mkv5`, a00f55d; plan
+`mkvladder` for the task instruments, `kld` for KL). On Qwen3-4B bf16, against `auto` on the
+same stack -- GSM8K 0.7K, needles at 32K under CUDA graphs, tokens at the capacity budget,
+decode a step at 32K:
+
+| | GSM8K | needles | tokens | x 16-bit | decode |
+|---|---|---|---|---|---|
+| 5b5b_fp16 | -0.2 | +0.9 | 123,392 | 2.98x | 28.9 ms |
+| 5b4b_fp16 | -0.2 | +0.7 | 136,064 | | 29.3 |
+| 4b4b | **-3.6** (27/9) | +0.8 | 151,616 | 3.66x | 26.6 |
+| 4b3b | -2.0 | **+1.6** | 171,200 | | 29.1 |
+| 4b_s4d2b | -0.8 | +0.9 | 191,744 | | 33.9 |
+| 4b2b | -2.4 | +1.5 | 191,744 | | 31.1 |
+| 3b3b | **-4.4** | -1.7 | 196,608 | | 29.3 |
+| 3b2b | -2.2 | -0.8 | 225,088 | | 31.7 |
+| s4d_2b2b | **-5.6** | | 272,448 | | 31.9 |
+| 2b2b | **-6.8** | | 272,448 | 6.73x | 27.1 |
+
+- **The 1-bit presets do not serve**: vLLM's `CacheConfig` refuses them (1b1b, 2b1b).
+- **Needles cannot separate the 4-bit-K presets**, and 500 GSM8K items barely can -- hence KL.
+- **Only 4b4b and 2b2b have fast decode paths**; every other preset costs 9-27% of decode at
+  32K against them, s4d most. Prefill is the same for all (2,510-2,570 tok/s at 32K).
+- **4b4b reads -3.6 on GSM8K on a00f55d** (p=0.004), where c7664d6 read -1.6 and the PR branch
+  0.0, though its KL, needles and top-1 agreement are where its bits put it. For the author.
+
+KL from 16-bit (x1e-3, with its spread over the eight windows), two models -- Qwen3-4B bf16,
+whose layer-0 K has an outlier channel (the k_norm gain spread 22.6, Boundary layers), and
+Ornith-1.5-9B at 4.00bpw EXL3, a real catalog quant, hybrid with 8 attention layers of 32:
+
+| | Qwen3-4B | dNLL | Ornith | dNLL |
+|---|---|---|---|---|
+| `auto` on another kernel (floor) | 0.79 | +0.8 | 0.88-0.97 | +0.5 |
+| manifold_5b4b_fp16 | 1.23 | +0.8 | 2.64 | +2.7 |
+| manifold_5b5b_fp16 | 1.45 | +0.6 | 1.75 | -0.2 |
+| manifold_4b4b | 1.95 | -0.7 | 3.28 | +2.7 |
+| manifold_4b3b | 2.57 | +3.6 | 5.65 | +0.7 |
+| int8_per_token_head | 2.89 | +1.2 | **1.11** | +0.9 |
+| manifold_3b3b | 5.76 | +6.6 | 7.27 | +0.6 |
+| manifold_4b_s4d2b | 5.81 | +10.6 | 14.69 | +7.6 |
+| turboquant_4bit_nc | 6.22 | +9.1 | 6.85 | -9.0 |
+| manifold_4b2b | 7.01 | +13.7 | 15.85 | +2.7 |
+| manifold_3b2b | 9.94 | +16.2 | 18.33 | +5.8 |
+| fp8 | **12.45** | -10.2 | 3.62 | +3.6 |
+| fp8, Q/K rebalanced | 11.09 | +2.5 | 3.76 | +4.5 |
+| fp8 on Triton | 20.16 | -4.5 | 4.74 | +4.3 |
+| manifold_s4d_2b2b | 20.37 | +18.5 | 21.52 | +7.9 |
+| manifold_2b2b | 25.59 | +26.3 | 23.65 | +5.2 |
+| nvfp4 | **50.27** | +41.4 | 9.87 | +4.8 |
+| nvfp4, Q/K rebalanced | 46.29 | +20.4 | 12.13 | +1.2 |
+
+- **The floor is real and not zero**: `auto` on FlashInfer against `auto` on Triton differ by
+  ~0.8e-3 -- kernel arithmetic alone. 5b5b is about twice it, so near 16-bit but not 16-bit.
+- **The ordering holds across the two models but for the formats an outlier hurts.** fp8 and
+  nvfp4 move furthest: fp8 3.4x and nvfp4 5x worse on Qwen3-4B than on Ornith, where no
+  ManifoldKV preset or turboquant -- which rotate or normalize K before quantizing -- differs
+  by more than 2.5x either way, and int8, scaled per token and head, 2.6x (fp8 and nvfp4 scale
+  per tensor or per 16-element block). int8 sits at the floor on Ornith.
+- **fp8's negative dNLL on Qwen3-4B is the outlier**: rebalancing Q/K removes it (-10.2 to
+  +2.5) and shaves KL by a tenth -- the error is the outlier's, but the rebalancing cannot buy
+  back much of it. nvfp4 likewise: its dNLL halves, its KL barely moves.
+- **Asymmetric and s4d presets fall apart on Ornith** (4b2b 15.9, s4d 14.7, against 4b4b 3.3):
+  2-bit V costs more there than its K bits buy; the 3-bit presets sit between rungs.
+
+**The ladder from it** (`requirements.KV_DTYPES`, `PRECISION`; 2026-12-31): `auto`; 5b5b;
+fp8 = int8 = 4b4b; turboquant; nvfp4; 2b2b. Precision only -- a fit whose first priority is
+speed or context reorders by the facts (`KV_DTYPE_BYTES`: 5b5b 0.672, int8 1.031, 2b2b
+0.297 bytes an element; decode against fp8 1.09, 1.05, 1.03; int8's real cost, Triton's
+prefill at 0.58x 16-bit's at 32K, is not priced). Not the 3-bit, asymmetric or s4d presets:
+too little between rungs to be worth a fit's trial points, when a fit has context, sequences
+and weights to trade as well (the user's call), and the asymmetric ones lose on Ornith what
+they gain on Qwen. fp8 keeps its tie despite Qwen3-4B: on a model without an outlier it is
+4b4b's equal, and what an outlier costs is a property of the model (TODO `kv-outliers`).
+5b5b and 2b2b are plugin-gated and speculator-banned as 4b4b is.
+
+**Data**: the cells are in data/kv-formats/ as `mkv5__*`; the `.npz` logprobs they were read
+from are not (74 MB) -- KL is regenerated by `run kld`, which writes them.
 
 ## Gemma 4: a KV cache Triton cannot read
 

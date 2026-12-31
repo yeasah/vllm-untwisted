@@ -299,14 +299,25 @@ def mkvladder(stack: str = "mkv5") -> list[Cell]:
 
 def kldplan(stack: str = "mkv5") -> list[Cell]:
     """KL from 16-bit for every format the ladder has or might: vLLM's, and all of
-    ManifoldKV's servable presets -- the resolving power task scores lack near the top."""
+    ManifoldKV's servable presets -- the resolving power task scores lack near the top. On
+    Qwen3-4B bf16, and on Ornith-1.5-9B as served (EXL3 4.00bpw): weight quantization has
+    moved formats' standings before. Beside them, 16-bit on other kernels (the floor kernels
+    alone leave), fp8 off FlashInfer, and the FlashInfer formats with Q/K rebalancing --
+    whether layer 0's outlier K channel is part of fp8's divergence, which e4m3's relative
+    error says it should not be."""
     every = ("auto", "fp8", "int8_per_token_head", "turboquant_4bit_nc", "nvfp4", *MANIFOLD,
              *MANIFOLD_LADDER)
-    floor = [Cell(stack, QWEN3_4B, kv, "kld-24k", (("attention_backend", b),))
-             for kv, b in (("auto", "TRITON_ATTN"), ("auto", "FLASHINFER"), ("fp8", "TRITON_ATTN"))]
-    # 16-bit on other kernels: how far kernels alone move the distributions -- the floor a
-    # format at 16-bit's quality cannot go below; fp8 apart from FlashInfer, which carries it.
-    return cells(stack, [QWEN3_4B], every, ["kld-24k"]) + floor
+    extra = [("auto", (("attention_backend", "TRITON_ATTN"),)),
+             ("auto", (("attention_backend", "FLASHINFER"),)),
+             ("fp8", (("attention_backend", "TRITON_ATTN"),)),
+             ("fp8", (("qk_balance", True),)),
+             ("fp8", (("qk_balance", True), ("attention_backend", "TRITON_ATTN"))),
+             ("nvfp4", (("qk_balance", True),))]
+    out = []
+    for m in (QWEN3_4B, ORNITH_9B):
+        out += cells(stack, [m], every, ["kld-24k"])
+        out += [Cell(stack, m, kv, "kld-24k", v) for kv, v in extra]
+    return out
 
 
 PLANS = {"manifold": manifold, "mkvplug": mkvplug, "mkvladder": mkvladder, "kld": kldplan, "reference": reference, "gate": gate, "qkbal": qkbal,

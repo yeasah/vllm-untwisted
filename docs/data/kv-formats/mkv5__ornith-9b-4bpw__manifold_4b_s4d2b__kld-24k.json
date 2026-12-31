@@ -1,0 +1,67 @@
+{
+ "schema": 1,
+ "request": {
+  "model": "yeasah/Ornith-1.5-9B-exl3",
+  "revision": "4.00bpw",
+  "kv": "manifold_4b_s4d2b",
+  "instrument": "kld",
+  "ctx": 24576,
+  "windows": 8,
+  "topk": 16,
+  "stride": 8,
+  "skip": 2048,
+  "max_model_len": 24832,
+  "prefix_caching": false,
+  "util": 0.9,
+  "engine": {
+   "language_model_only": true,
+   "max_num_seqs": 1,
+   "max_num_batched_tokens": 1024
+  }
+ },
+ "identity": {
+  "python": "3.12.16",
+  "pkg.vllm": "0.35.1.dev26+g05344f95f.precompiled",
+  "pkg.vllm.commit": "a67e021082fea08bc13d1e3c7c41ef4b4d9fad77",
+  "pkg.vllm-exl3-plugin": "0.0.1",
+  "pkg.vllm-exl3-plugin.commit": "acd74665f01c30eb194d9f3c200b6c2dca6645ef",
+  "pkg.manifold-kv": "5.0.0",
+  "pkg.torch": "2.14.0",
+  "pkg.flashinfer-python": "0.7.6.post1",
+  "pkg.manifold-kv.sources": "54f67ceac605",
+  "gpu": "NVIDIA GeForce RTX 5060 Ti",
+  "gpu.capability": "12.0",
+  "gpu.total_gib": 15.537
+ },
+ "resolved": {
+  "kv_cache_dtype": "manifold_4b_s4d2b",
+  "native_layers": [],
+  "block_size": 2560,
+  "num_gpu_blocks": 549,
+  "max_model_len": 24832,
+  "max_num_batched_tokens": 1024,
+  "max_num_seqs": 1,
+  "eager": true,
+  "weights_gib": 3.98,
+  "kv_gib_estimate": 9.64,
+  "consumed_gib": 4.22,
+  "activation_gib": 0.12,
+  "cudagraph_gib": 0.0,
+  "kv_tokens": 1048674,
+  "kv_gib": 8.89,
+  "backend": "GDN_ATTN+MANIFOLD_4B_S4D2B",
+  "backend_layers": {
+   "GDN_ATTN": 24,
+   "MANIFOLD_4B_S4D2B": 8
+  }
+ },
+ "result": {
+  "windows": 8,
+  "ctx": 24576,
+  "positions": 2816,
+  "topk": 16,
+  "nll": 2.1037521362304688,
+  "sidecar": "mkv5__ornith-9b-4bpw__manifold_4b_s4d2b__kld-24k.npz"
+ },
+ "seconds": 135.41579174995422
+}

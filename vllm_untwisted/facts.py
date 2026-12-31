@@ -35,7 +35,11 @@ KV_DTYPE_BYTES = {"auto": 2.0, "bfloat16": 2.0, "fp8": 1.0, "fp8_e4m3": 1.0,
                   "fp8_e5m2": 1.0, "turboquant_4bit_nc": 0.525, "nvfp4": 0.5625,
                   # ManifoldKV 4b4b: 140 bytes a head a token, K and V, at head_dim 128 (276 at
                   # 256); 3.66x 16-bit's tokens a GiB of cache, measured.
-                  "manifold_4b4b": 0.547}
+                  "manifold_4b4b": 0.547,
+                  # 172 and 76 bytes a head a token at head_dim 128; int8 a byte an element and
+                  # a scale a head a token (1.94x 16-bit's tokens a GiB, measured).
+                  "manifold_5b5b_fp16": 0.672, "manifold_2b2b": 0.297,
+                  "int8_per_token_head": 1.031}
 
 #: Layers turboquant keeps 16-bit at each end of a dense model -- none on a hybrid, the fork's
 #: rule (`TurboQuantConfig.get_boundary_skip_layers`) -- unless protection is given up for
@@ -48,7 +52,10 @@ TQ_BOUNDARY = 2
 #: grouped kernel turboquant falls to ~0.5x by 128K; that is the software's, not priced here.
 #: ManifoldKV 4b4b 1.01-1.09 of fp8 to 32K on Qwen3-4B, 0.96-1.17 to 128K on Ornith-1.5-9B
 #: (docs/kv-formats.md, "Speed").
-KV_DECODE_TIME = {"turboquant_4bit_nc": 1.25, "manifold_4b4b": 1.05}
+#: Its 5b5b 1.09, 2b2b 1.03, and int8 1.05 at 32K on Qwen3-4B (int8's real cost is prefill,
+#: Triton's: 0.58x 16-bit's at 32K, not priced here).
+KV_DECODE_TIME = {"turboquant_4bit_nc": 1.25, "manifold_4b4b": 1.05, "manifold_5b5b_fp16": 1.09,
+                  "manifold_2b2b": 1.03, "int8_per_token_head": 1.05}
 
 
 def kv_decode_time(dtype: str) -> float:
@@ -170,30 +177,23 @@ def layer_bytes(facts: dict, dtype: str = "auto") -> tuple[float, float]:
     return 2 * full_kv * full_head * per, 2 * kv_heads * head * per
 
 
-#: KV types whose backend dequantizes a continuation's whole cached context into bf16
-#: scratch, reserved at startup for `max_model_len` (`manifold_kv`'s `_reserve_workspace`:
-#: K and V, a buffer each per head shape, every layer of the shape sharing it).
+#: KV types whose backend keeps a bf16 scratch beside its cache, for a continuation's cached
+#: context: ManifoldKV's (`manifold_kv`'s `_reserve_workspace`).
 SCRATCH_KV_PREFIXES = ("manifold_",)
-#: The plugin's allocation granule for it, tokens: at least one, rounded up to whole ones.
-SCRATCH_GRANULE = 8192
+#: Its size, a rank: one flat slab, its default cap, reserved during the profile run so the
+#: cache is sized after it -- whatever the context (manifold-kv 764632b on; pinned a00f55d).
+#: Until then it was a bf16 K and V of the whole context, 2 GiB on Laguna-S at 1M; on a00f55d
+#: Qwen3-4B's 4b4b cache is the same 151,616 tokens at 8K as at 32K (2026-12-31).
+SCRATCH_SLAB_BYTES = 16 * 2**20
 
 
 def kv_scratch_bytes(facts: dict, dtype: str, context: int, degree: int = 1) -> float:
-    """What a KV type's backend reserves beside its cache, a rank, at `context`: for
-    ManifoldKV, a bf16 K and V of the whole context at each head shape its layers have --
-    4 bytes x context x KV heads (a rank's) x head size. Not a fixed workspace: learned as
-    one, Laguna-S's 1M context priced it 2.03 GiB at every length, where it is 2 KB a token
-    (the user, 2026-12-30). 0 for any other type, and for MLA, whose latent it does not take."""
+    """What a KV type's backend reserves beside its cache, a rank, at `context`: ManifoldKV's
+    dequantization slab, flat at any length (`SCRATCH_SLAB_BYTES`). 0 for any other type, and
+    for MLA, whose latent it does not take."""
     if not dtype.startswith(SCRATCH_KV_PREFIXES) or mla(facts) or context <= 0:
         return 0.0
-    c = text_config(facts)
-    head = int(c.get("head_dim") or (c.get("hidden_size", 0) // max(c.get("num_attention_heads", 1), 1)))
-    kv_heads = int(c.get("num_key_value_heads") or c.get("num_attention_heads") or 0)
-    shapes = {(int(c.get("num_global_key_value_heads") or kv_heads), int(c.get("global_head_dim") or head))}
-    if layer_kinds(facts)["sliding"]:
-        shapes.add((kv_heads, head))
-    tokens = -(-max(context, SCRATCH_GRANULE) // SCRATCH_GRANULE) * SCRATCH_GRANULE
-    return float(sum(4 * tokens * max(h // max(degree, 1), 1) * d for h, d in shapes))
+    return float(SCRATCH_SLAB_BYTES)
 
 
 def qk_norm(facts: dict) -> bool:
