@@ -197,7 +197,30 @@ NaN guards and sink-map sizing besides), stack `mkv2`, same plan:
   0.22 GiB is not accounted for here. 4b4b, which did not need the ring, pays it too. So the
   ladder stays on c7664d6 until the ring is confined to what needs it.
 
-**Adopted: 4b4b** (2026-12-29). The plugin is in the engines' environment, pinned to the commit
+**Through its author's next commits, to the pin** (stacks `mkv3`-`mkv5`; Qwen3-4B, against
+c7664d6 where paired):
+
+| | 71801e4 | 764632b | a00f55d |
+|---|---|---|---|
+| 4b4b tokens at budget | 153,536 | 151,616 | **151,616** (c7664d6 151,616) |
+| 4b4b decode 4K / 16K / 32K | 22.0 / 24.3 / 27.4 ms | 22.0 / 25.3 / 29.6 | **21.6 / 23.8 / 26.6** (c7664d6 21.9 / 24.0 / 26.8) |
+| 4b4b prefill 16K / 32K | 1,957 / 935 tok/s | 3,600 / 2,542 | **3,536 / 2,513** (c7664d6 3,675 / 2,627) |
+| 4b4b at gpu_memory_utilization 1.0 | runs | **OOM** in prefill | **runs** |
+| 4b4b needles 32K, graphs, against c7664d6 | | +0.06 (68/69) | **-0.4** (74/67, p=0.61) |
+| s4d_2b2b needles 32K, graphs, against bf16 | -1.9 | -2.8 | |
+| gemma-4-12B, no flag | refused | **routes to ManifoldKV**, GSM8K 98% | |
+
+- 71801e4's zero-scratch prefill was 2-3x slower at depth, and its scratch alternative did not
+  reserve its slab (OOM); 764632b restored bounded-slab FA2 prefill, reserved during
+  profile_run, but left a 64 MiB 4b4b prefill transient unreserved; a00f55d reserves it.
+- 4b4b's GSM8K 0.7K reads -2.0 against c7664d6 on the same items on 764632b and a00f55d alike
+  (19/9, p=0.09): not significant, and its retrieval is c7664d6's.
+- Gemma 4: the plugin now routes `manifold_*` past vLLM's forced Triton itself, so the fork's
+  hook change ("Gemma 4") is not needed for it.
+
+**Pinned at a00f55d** (2026-12-31), in `~/.venv` and the serve image's `MANIFOLD_KV_COMMIT`.
+
+**Adopted: 4b4b** (2026-12-29). The plugin is in the engines' environment, pinned to a commit
 measured here (the serve image's `MANIFOLD_KV_COMMIT`, recorded in its manifest), and
 `manifold_4b4b` is on the ladder (`requirements.KV_DTYPES`) tied with fp8 on precision (2026-12-30):
 level with it on every instrument here, so the next priority -- context, speed -- decides
@@ -226,9 +249,10 @@ turboquant are refused there. Measured on gemma-4-12B EXL3 5.00bpw (2026-12-30):
 - **FlashAttention's varlen kernel takes head size 256 at most**, and two backends call it on
   512-wide layers: turboquant's own prefill, and ManifoldKV c7664d6's continuation prefill.
   Past selection both crash at their first prefill -- worse for a fit than a refusal at start.
-  ManifoldKV's later commits prefill without it; the hook fix lands with a pin bump past it.
-  turboquant on Gemma 4 is left there (2026-12-30): with nvfp4 and ManifoldKV, one more 4-bit
-  format is not worth the work.
+  ManifoldKV's later commits prefill without it and route `manifold_*` past the forced Triton
+  in the plugin, so ManifoldKV needs no hook change (pinned a00f55d). turboquant on Gemma 4 is
+  left there (2026-12-30): with nvfp4 and ManifoldKV, one more 4-bit format is not worth the
+  work.
 
 ## Boundary layers: one layer's K channel, visible in the weights
 

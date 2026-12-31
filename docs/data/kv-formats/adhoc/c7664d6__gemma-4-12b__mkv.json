@@ -1,0 +1,56 @@
+{
+ "schema": 1,
+ "request": {
+  "model": "yeasah/gemma-4-12B-it-exl3",
+  "revision": "5.00bpw",
+  "instrument": "gsm8k",
+  "n": 100,
+  "shots": 5,
+  "chat": true,
+  "max_model_len": 4096,
+  "util": 0.95,
+  "kv": "manifold_4b4b",
+  "engine": {
+   "language_model_only": true,
+   "max_num_seqs": 64,
+   "attention_backend": "MANIFOLD_4B4B"
+  }
+ },
+ "identity": {
+  "python": "3.12.16",
+  "pkg.vllm": "0.35.1.dev26+g05344f95f.precompiled",
+  "pkg.vllm.commit": "a67e021082fea08bc13d1e3c7c41ef4b4d9fad77",
+  "pkg.vllm-exl3-plugin": "0.0.1",
+  "pkg.vllm-exl3-plugin.commit": "c0c3ff538adbc1ef3b512b3580673961bf26ca05",
+  "pkg.manifold-kv": "2.0.0",
+  "pkg.torch": "2.14.0",
+  "pkg.flashinfer-python": "0.7.6.post1",
+  "pkg.manifold-kv.sources": "20d8e6a1cefc",
+  "gpu": "NVIDIA GeForce RTX 5060 Ti",
+  "gpu.capability": "12.0",
+  "gpu.total_gib": 15.537
+ },
+ "resolved": {
+  "kv_cache_dtype": "manifold_4b4b",
+  "native_layers": [],
+  "block_size": 64,
+  "num_gpu_blocks": 3917,
+  "max_model_len": 4096,
+  "max_num_batched_tokens": 8192,
+  "max_num_seqs": 64,
+  "eager": true,
+  "weights_gib": 7.54,
+  "kv_gib_estimate": 5.55,
+  "consumed_gib": 8.04,
+  "activation_gib": 1.17,
+  "cudagraph_gib": 0.0,
+  "kv_tokens": 41244,
+  "kv_gib": 4.12,
+  "backend": "MANIFOLD_4B4B",
+  "backend_layers": {
+   "MANIFOLD_4B4B": 48
+  }
+ },
+ "error": "RuntimeError: mha_varlen_fwd, /workspace/.deps/vllm-flash-attn-src/csrc/flash_attn/flash_api.cpp:659, FlashAttention forward only supports head dimension at most 256",
+ "seconds": 64.91929602622986
+}

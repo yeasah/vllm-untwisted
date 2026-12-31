@@ -1,0 +1,35 @@
+{
+ "schema": 1,
+ "request": {
+  "model": "yeasah/gemma-4-12B-it-exl3",
+  "revision": "5.00bpw",
+  "instrument": "gsm8k",
+  "n": 100,
+  "shots": 5,
+  "chat": true,
+  "max_model_len": 4096,
+  "util": 0.95,
+  "kv": "turboquant_4bit_nc",
+  "engine": {
+   "language_model_only": true,
+   "max_num_seqs": 64,
+   "attention_backend": "TURBOQUANT"
+  }
+ },
+ "identity": {
+  "python": "3.12.16",
+  "pkg.vllm": "0.35.1.dev26+g05344f95f.precompiled",
+  "pkg.vllm.commit": "a67e021082fea08bc13d1e3c7c41ef4b4d9fad77",
+  "pkg.vllm-exl3-plugin": "0.0.1",
+  "pkg.vllm-exl3-plugin.commit": "c0c3ff538adbc1ef3b512b3580673961bf26ca05",
+  "pkg.manifold-kv": "2.0.0",
+  "pkg.torch": "2.14.0",
+  "pkg.flashinfer-python": "0.7.6.post1",
+  "pkg.manifold-kv.sources": "20d8e6a1cefc",
+  "gpu": "NVIDIA GeForce RTX 5060 Ti",
+  "gpu.capability": "12.0",
+  "gpu.total_gib": 15.537
+ },
+ "error": "ValueError: Selected backend AttentionBackendEnum.TURBOQUANT is not valid for this configuration. Reason: ['kv_cache_dtype not supported', 'sliding window not supported']",
+ "seconds": 10.6951744556427
+}

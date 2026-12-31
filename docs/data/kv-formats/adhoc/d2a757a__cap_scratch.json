@@ -1,0 +1,51 @@
+{
+ "schema": 1,
+ "request": {
+  "model": "Qwen/Qwen3-4B",
+  "kv": "manifold_4b4b",
+  "instrument": "capacity",
+  "eager": false,
+  "util": 0.95,
+  "max_model_len": 16384,
+  "engine": {
+   "max_num_seqs": 8
+  }
+ },
+ "identity": {
+  "python": "3.12.16",
+  "pkg.vllm": "0.35.1.dev26+g05344f95f.precompiled",
+  "pkg.vllm.commit": "a67e021082fea08bc13d1e3c7c41ef4b4d9fad77",
+  "pkg.vllm-exl3-plugin": "0.0.1",
+  "pkg.vllm-exl3-plugin.commit": "c0c3ff538adbc1ef3b512b3580673961bf26ca05",
+  "pkg.manifold-kv": "5.0.0",
+  "pkg.torch": "2.14.0",
+  "pkg.flashinfer-python": "0.7.6.post1",
+  "pkg.manifold-kv.sources": "18edd41e4b20",
+  "gpu": "NVIDIA GeForce RTX 5060 Ti",
+  "gpu.capability": "12.0",
+  "gpu.total_gib": 15.537
+ },
+ "resolved": {
+  "kv_cache_dtype": "manifold_4b4b",
+  "native_layers": [],
+  "block_size": 64,
+  "num_gpu_blocks": 2399,
+  "max_model_len": 16384,
+  "max_num_batched_tokens": 8192,
+  "max_num_seqs": 8,
+  "eager": false,
+  "weights_gib": 7.5,
+  "kv_gib_estimate": 6.58,
+  "consumed_gib": 7.59,
+  "activation_gib": 0.58,
+  "cudagraph_gib": 0.07,
+  "kv_tokens": 153536,
+  "kv_gib": 5.77,
+  "backend": "MANIFOLD_4B4B",
+  "backend_layers": {
+   "MANIFOLD_4B4B": 36
+  }
+ },
+ "error": "OutOfMemoryError: CUDA out of memory. Tried to allocate 64.00 MiB. GPU 0 has a total capacity of 15.54 GiB of which 948.81 MiB is free. Including non-PyTorch memory, this process has 14.60 GiB memory in use. 8.58 GiB allowed; Of the allocated memory 8.48 GiB is allocated by PyTorch, with 3.00 MiB allocated in private pools (e.g., CUDA Graphs), and 91.20 MiB is reserved by PyTorch but unallocated.",
+ "seconds": 21.007208585739136
+}

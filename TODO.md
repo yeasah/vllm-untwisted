@@ -872,13 +872,13 @@ prices (`facts.KV_DTYPE_BYTES`, `facts.kv_decode_time`) are measurements rather 
 plugin's older quality-only grid, and a bump that breaks one says which.
 
 It unblocks the ladder's next rungs: int8 (the only quantized cache found to run on sm_75
-besides ManifoldKV), ManifoldKV's 2-bit presets once they hold on a vLLM without its tail
-blocks, and its other presets (4b2b, 3b3b, ...) once their author has had his say -- every
+besides ManifoldKV), ManifoldKV's 2-bit presets (holding since a00f55d), and its other
+presets (4b2b, 3b3b, 5b5b, ...) -- every
 format kept that is not worse on every axis, since what a card or a model refuses is learned
 per format.
 
 Approach: `gate` as the bump check, asserting each rung's measured ratios against the
 constants within a tolerance -- the candidate because the constants are what the ladder
 actually assumes; a `turing` plan for sm_75, whose kernels differ from those measured; then
-int8 into `KV_DTYPES`, `PRECISION` and the facts; and, with ManifoldKV's next pin, the fork's
-Gemma 4 hook forcing Triton only where Triton reads the cache (docs/kv-formats.md, "Gemma 4"). Evidence: [docs/kv-formats.md](docs/kv-formats.md).
+int8 and ManifoldKV's 2-bit presets into `KV_DTYPES`, `PRECISION` and the facts; and the
+speculation sweep re-run now that ManifoldKV keeps CUDA graphs under a drafter. Evidence: [docs/kv-formats.md](docs/kv-formats.md).
