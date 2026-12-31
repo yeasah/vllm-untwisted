@@ -35,6 +35,7 @@ def load(directory: Path) -> list[dict]:
             continue
         if isinstance(doc, dict) and "request" in doc:
             doc["_file"] = p.name
+            doc["_dir"] = str(p.parent)
             out.append(doc)
     return out
 
@@ -75,7 +76,7 @@ def mcnemar(a: list[int], b: list[int]) -> tuple[int, int, float]:
 #: instrument, the schedule, eager or graphs -- must match.
 CACHE_KEYS = ("kv", "native_layers", "qk_balance")
 #: Engine options that are the cache's too: pairing ignores them, a row names them.
-CACHE_ENGINE_KEYS = ("kv_cache_dtype_skip_layers",)
+CACHE_ENGINE_KEYS = ("kv_cache_dtype_skip_layers", "attention_backend")
 
 
 def _setting(req: dict) -> str:
@@ -94,8 +95,9 @@ def _cache(req: dict) -> str:
     if req.get("qk_balance"):
         bits.append("qk" + ("" if req["qk_balance"] is True else f"/{req['qk_balance']}"))
     for k in CACHE_ENGINE_KEYS:
-        if (req.get("engine") or {}).get(k) is not None:
-            bits.append(" ".join(map(str, req["engine"][k])))
+        v = (req.get("engine") or {}).get(k)
+        if v is not None:
+            bits.append(" ".join(map(str, v)) if isinstance(v, (list, tuple)) else str(v))
     return req["kv"] + (f" ({', '.join(bits)})" if bits else "")
 
 
@@ -113,6 +115,8 @@ def _variant(req: dict) -> str:
 def _instrument(req: dict) -> str:
     if req["instrument"] == "gsm8k":
         return f"GSM8K {req.get('shots', 5)}-shot"
+    if req["instrument"] == "kld":
+        return f"KL from 16-bit, {req.get('windows', 8)}x{req['ctx'] // 1024}K of wikitext"
     if req["instrument"] == "niah":
         return f"needles {req.get('needles', 16)}x @{req['ctx'] // 1024}K"
     return req["instrument"]
@@ -239,6 +243,64 @@ def speed(docs: list[dict]) -> list[str]:
     return lines
 
 
+def kld_against(ref: dict, got: dict) -> dict:
+    """A format's next-token distributions against 16-bit's, at the same positions of the same
+    text (`runner.kld`): mean KL(16-bit || format) a position, its NLL on the text less 16-bit's,
+    and how often the top token is the same -- each a mean over windows, with the windows'
+    standard error. KL is over 16-bit's top k and one tail bucket for the rest; a token of
+    16-bit's top k outside the format's is given the format's least kept logprob, which
+    overstates q there and understates KL a little, alike for every format."""
+    import numpy as np
+    p_ids, p_lp = ref["ids"], ref["logprobs"].astype(np.float64)
+    q_ids, q_lp = got["ids"], got["logprobs"].astype(np.float64)
+    match = p_ids[..., :, None] == q_ids[..., None, :]
+    q_at_p = np.where(match, q_lp[..., None, :], -np.inf).max(-1)
+    floor = np.where(np.isfinite(q_lp), q_lp, np.inf).min(-1, keepdims=True)
+    q_at_p = np.where(np.isfinite(q_at_p), q_at_p, floor)
+    pp, qq = np.exp(p_lp), np.exp(q_at_p)
+    p_tail = np.clip(1 - pp.sum(-1), 1e-9, 1)
+    q_tail = np.clip(1 - qq.sum(-1), 1e-9, 1)
+    kl = (pp * (p_lp - q_at_p)).sum(-1) + p_tail * (np.log(p_tail) - np.log(q_tail))
+    dnll = ref["actual"].astype(np.float64) - got["actual"].astype(np.float64)
+    top1 = (p_ids[..., 0] == q_ids[..., 0]).astype(np.float64)
+
+    def mean_se(x):
+        per = x.mean(-1)
+        return float(per.mean()), float(per.std(ddof=1) / np.sqrt(len(per))) if len(per) > 1 else 0.0
+    return {"kl": mean_se(kl), "dnll": mean_se(dnll), "top1": mean_se(top1)}
+
+
+def kld(docs: list[dict]) -> list[str]:
+    """KL divergence from 16-bit, by format, smallest first: what orders formats too close to
+    16-bit for task scores to tell apart."""
+    import numpy as np
+    lines = []
+    for _, cells in sorted(groups(docs, ("kld",)).items(), key=lambda kv: _title(kv[1][0])):
+        base = next((d for d in cells if d["request"]["kv"] == "auto" and _plain(d["request"])), None)
+        lines.append(_title(cells[0]))
+        if base is None:
+            lines += ["  (no 16-bit cell in this setting: nothing to compare against)", ""]
+            continue
+
+        def side(d):
+            with np.load(Path(d["_dir"]) / d["result"]["sidecar"]) as z:
+                return {k: z[k] for k in z.files}
+        ref = side(base)
+        rows = []
+        for d in cells:
+            if d is base:
+                continue
+            m = kld_against(ref, side(d))
+            rows.append((m["kl"][0], _cache(d["request"]), m))
+        lines.append(f"  {'kv':36} {'KL x1e-3':>16} {'dNLL x1e-3':>16} {'top-1 same':>14}")
+        for _, name, m in sorted(rows, key=lambda r: r[0]):
+            kl, dn, t1 = m["kl"], m["dnll"], m["top1"]
+            lines.append(f"  {name:36} {kl[0] * 1e3:8.2f} +-{kl[1] * 1e3:5.2f} "
+                         f"{dn[0] * 1e3:+8.2f} +-{dn[1] * 1e3:5.2f} {t1[0]:9.2%} +-{t1[1]:.2%}")
+        lines.append("")
+    return lines
+
+
 def failures(docs: list[dict]) -> list[str]:
     bad = [d for d in docs if "error" in d]
     if not bad:
@@ -266,5 +328,6 @@ def report(directory: Path, ignore: tuple[str, ...] = ()) -> str:
     global IGNORED
     IGNORED = tuple(ignore)
     docs = load(directory)
-    sections = (stacks(docs), quality(docs), capacity(docs), speed(docs), failures(docs))
+    sections = (stacks(docs), quality(docs), kld(docs), capacity(docs), speed(docs),
+                failures(docs))
     return "\n".join(line for s in sections for line in s).rstrip() + "\n"

@@ -263,3 +263,23 @@ def test_a_sweep_with_no_worker_wide_enough_says_so(opts):
     wide = dataclasses.replace(P.QWEN3_4B, name="wide", engine={"tensor_parallel_size": 2})
     with pytest.raises(ValueError, match="no worker has as many"):
         S.sweep(P.cells("s", [wide], ["auto"], ["gsm8k-0.7k"]), opts, say=lambda s: None)
+
+
+def test_kl_from_16_bit_over_its_top_k_and_a_tail():
+    """Identical distributions: no divergence, every top token the same. A known shift: the
+    KL worked by hand. A token of 16-bit's top k outside the format's takes the format's least
+    kept logprob."""
+    import numpy as np
+    lp = np.log(np.array([[[0.6, 0.3]]]))           # one window, one position, top 2; tail 0.1
+    ref = {"ids": np.array([[[5, 7]]]), "logprobs": lp, "actual": np.array([[-0.5]])}
+    same = R.kld_against(ref, ref)
+    assert same["kl"][0] == pytest.approx(0, abs=1e-12) and same["top1"][0] == 1.0
+    q = {"ids": np.array([[[5, 7]]]), "logprobs": np.log(np.array([[[0.5, 0.4]]])),
+         "actual": np.array([[-0.7]])}
+    want = 0.6 * np.log(0.6 / 0.5) + 0.3 * np.log(0.3 / 0.4) + 0.1 * np.log(0.1 / 0.1)
+    got = R.kld_against(ref, q)
+    assert got["kl"][0] == pytest.approx(want) and got["dnll"][0] == pytest.approx(0.2)
+    missing = {"ids": np.array([[[5, 9]]]), "logprobs": np.log(np.array([[[0.6, 0.2]]])),
+               "actual": np.array([[-0.5]])}
+    m = R.kld_against(ref, missing)            # token 7 not kept: q(7) taken as 0.2
+    assert m["kl"][0] == pytest.approx(0.3 * np.log(0.3 / 0.2) + 0.1 * np.log(0.1 / 0.2))

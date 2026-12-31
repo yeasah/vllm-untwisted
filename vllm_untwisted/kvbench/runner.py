@@ -350,6 +350,53 @@ def niah(req: dict, llm) -> dict:
             "prompt_tokens": len(tok.encode(prompts[0]))}
 
 
+def kld(req: dict, llm, outp: Path) -> dict:
+    """Each position's next-token distribution over a fixed long text, for KL divergence from
+    16-bit's (`report.kld`): where task scores saturate -- a format all but lossless scores as
+    16-bit does on GSM8K and needles alike -- the distributions still differ, and by how much
+    is what orders the formats near the top.
+
+    `n` windows of `ctx` tokens of wikitext-103, the same in every cell; prefilled in chunks
+    of the engine's `max_num_batched_tokens`, so nearly every position attends to history
+    already in the cache, as a long prompt is served. From every `stride`th position past
+    `skip`, its top-`k` logprobs and the actual next token's, kept beside the result as
+    `<result>.npz` -- too many numbers for the JSON, and needed only against 16-bit's.
+    """
+    import numpy as np
+    from datasets import load_dataset
+    from vllm import SamplingParams
+
+    ctx, n = int(req["ctx"]), int(req.get("windows", 8))
+    k, stride, skip = int(req.get("topk", 16)), int(req.get("stride", 8)), int(req.get("skip", 2048))
+    tok = llm.get_tokenizer()
+    ds = load_dataset("Salesforce/wikitext", "wikitext-103-raw-v1", split="train")
+    stream: list[int] = []
+    i = 0
+    while len(stream) < n * ctx:
+        stream += tok.encode(ds[i]["text"], add_special_tokens=False) if ds[i]["text"].strip() else []
+        i += 1
+    windows = [stream[w * ctx:(w + 1) * ctx] for w in range(n)]
+    outs = llm.generate([{"prompt_token_ids": w} for w in windows],
+                        SamplingParams(max_tokens=1, prompt_logprobs=k, temperature=0),
+                        use_tqdm=False)
+    positions = list(range(skip, ctx, stride))
+    ids = np.zeros((n, len(positions), k), dtype=np.int32)
+    lps = np.full((n, len(positions), k), -np.inf, dtype=np.float32)
+    actual = np.zeros((n, len(positions)), dtype=np.float32)
+    for w, (o, win) in enumerate(zip(outs, windows, strict=True)):
+        for j, pos in enumerate(positions):
+            got = o.prompt_logprobs[pos]          # this position's distribution, over token pos
+            actual[w, j] = got[win[pos]].logprob
+            top = sorted(got.items(), key=lambda kv: kv[1].rank or 0)[:k]
+            for c, (t, lp) in enumerate(top):
+                ids[w, j, c], lps[w, j, c] = t, lp.logprob
+    side = outp.with_suffix(".npz")
+    np.savez_compressed(side, ids=ids, logprobs=lps, actual=actual,
+                        positions=np.asarray(positions, dtype=np.int32))
+    return {"windows": n, "ctx": ctx, "positions": len(positions), "topk": k,
+            "nll": float(-actual.mean()), "sidecar": side.name}
+
+
 def _ids(rng: random.Random, vocab: int, n: int) -> list[int]:
     return [rng.randrange(1000, vocab - 1000) for _ in range(n)]
 
@@ -460,6 +507,8 @@ def main(argv: list[str]) -> None:
             doc["result"] = niah(req, llm)
         elif which == "capacity":
             doc["result"] = capacity(req, llm)
+        elif which == "kld":
+            doc["result"] = kld(req, llm, outp)
         elif which == "speed":
             doc["result"] = speed(req, llm, resolved.get("kv_tokens"))
         else:

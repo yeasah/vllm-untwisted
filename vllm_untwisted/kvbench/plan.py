@@ -91,10 +91,17 @@ INSTRUMENTS: dict[str, dict] = {
     "gsm8k-33k": {"instrument": "gsm8k", "shots": 175, "n": 500, "max_model_len": 34000},
     "niah-32k": {"instrument": "niah", "ctx": 32768, "trials": 100, "needles": 16,
                  "max_model_len": 33280},
+    # KL from 16-bit over 8 windows of 24K tokens (`runner.kld`): prefill only, prefix caching
+    # off (a cached prefix computes no logprobs), chunks of 1024 so nearly every position reads
+    # its history from the cache, and room left beside the cache for a chunk's vocab-wide
+    # logprobs, which the profile does not see.
+    "kld-24k": {"instrument": "kld", "ctx": 24576, "windows": 8, "topk": 16, "stride": 8,
+                "skip": 2048, "max_model_len": 24832, "prefix_caching": False, "util": 0.9,
+                "engine": {"max_num_seqs": 1, "max_num_batched_tokens": 1024}},
 }
 #: Variants that are engine options rather than the runner's.
-ENGINE_VARIANTS = ("max_num_seqs", "kv_cache_dtype_skip_layers")
-QUALITY = tuple(k for k, v in INSTRUMENTS.items() if v["instrument"] in ("gsm8k", "niah"))
+ENGINE_VARIANTS = ("max_num_seqs", "kv_cache_dtype_skip_layers", "attention_backend")
+QUALITY = tuple(k for k, v in INSTRUMENTS.items() if v["instrument"] in ("gsm8k", "niah", "kld"))
 
 
 @dataclass(frozen=True)
@@ -119,8 +126,9 @@ class Cell:
 
     def request(self) -> dict:
         m, spec = self.model, dict(INSTRUMENTS[self.instrument])
+        own_engine = spec.pop("engine", {})
         req = {"model": m.model, "revision": m.revision, "kv": self.kv, **spec}
-        engine = dict(m.engine)
+        engine = {**m.engine, **own_engine}
         if self.instrument in m.seqs:
             engine["max_num_seqs"] = m.seqs[self.instrument]
         if spec["instrument"] == "speed":
@@ -133,7 +141,7 @@ class Cell:
         else:
             # The whole card, as the plugin's sweeps ran: vLLM's default of 0.9 leaves
             # Qwen3-4B too little 16-bit cache for one sequence at 32K.
-            req["util"] = 1.0
+            req.setdefault("util", 1.0)
         for k, v in self.variant:
             if k in ENGINE_VARIANTS:
                 engine[k] = v
@@ -271,7 +279,37 @@ def mkvplug(stack: str = "mkv035") -> list[Cell]:
                   + cells(stack, q, MANIFOLD, ["capacity", "speed"]))
 
 
-PLANS = {"manifold": manifold, "mkvplug": mkvplug, "reference": reference, "gate": gate, "qkbal": qkbal,
+#: ManifoldKV's other presets (a00f55d): the recommended 4b_s4d2b; the asymmetric modes,
+#: three of them at one size (108 bytes a head a token at head_dim 128: 4b2b, 4b_s4d2b, 3b3b)
+#: so asymmetry and S4D are measured at equal cost; the step between and below; the 5-bit top.
+#: The 1-bit pair has no backend of its own in the plugin: whether it starts at all.
+MANIFOLD_LADDER = ("manifold_4b_s4d2b", "manifold_4b2b", "manifold_3b3b", "manifold_4b3b",
+                   "manifold_3b2b", "manifold_5b4b_fp16", "manifold_5b5b_fp16")
+MANIFOLD_1BIT = ("manifold_1b1b", "manifold_2b1b")
+
+
+def mkvladder(stack: str = "mkv5") -> list[Cell]:
+    """Which of ManifoldKV's presets earn a rung, and where (docs/kv-formats.md). On the
+    pinned plugin's stack, so `auto` and 4b4b pair with what `mkvplug` measured there."""
+    q, graphs = [QWEN3_4B], (("eager", False),)
+    return _order(cells(stack, q, MANIFOLD_LADDER, ["capacity", "speed", "gsm8k-0.7k"])
+                  + cells(stack, q, MANIFOLD_LADDER, ["niah-32k"], graphs)
+                  + cells(stack, q, MANIFOLD_1BIT, ["gsm8k-0.7k"]))
+
+
+def kldplan(stack: str = "mkv5") -> list[Cell]:
+    """KL from 16-bit for every format the ladder has or might: vLLM's, and all of
+    ManifoldKV's servable presets -- the resolving power task scores lack near the top."""
+    every = ("auto", "fp8", "int8_per_token_head", "turboquant_4bit_nc", "nvfp4", *MANIFOLD,
+             *MANIFOLD_LADDER)
+    floor = [Cell(stack, QWEN3_4B, kv, "kld-24k", (("attention_backend", b),))
+             for kv, b in (("auto", "TRITON_ATTN"), ("auto", "FLASHINFER"), ("fp8", "TRITON_ATTN"))]
+    # 16-bit on other kernels: how far kernels alone move the distributions -- the floor a
+    # format at 16-bit's quality cannot go below; fp8 apart from FlashInfer, which carries it.
+    return cells(stack, [QWEN3_4B], every, ["kld-24k"]) + floor
+
+
+PLANS = {"manifold": manifold, "mkvplug": mkvplug, "mkvladder": mkvladder, "kld": kldplan, "reference": reference, "gate": gate, "qkbal": qkbal,
          "qkrep": qkrep, "laguna": laguna}
 
 
