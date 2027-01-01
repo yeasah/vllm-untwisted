@@ -141,11 +141,11 @@ def out_of_reach(candidates: Sequence[Candidate], what: str = "") -> str | None:
 #: KV types never rendered with a speculator: turboquant with one gave dramatically wrong
 #: output, a correctness fault, banned until it is understood (the user, 2026-12-23).
 SPECULATOR_BANNED_KV = ("turboquant_4bit_nc",)
-#: KV types rendered with a speculator of these methods only. ManifoldKV is correct under every
+#: KV types rendered with a speculator of these methods only. GigaKV is correct under every
 #: speculator that starts, but only its model's own head keeps its capacity: a drafter's own
 #: cache needs another dtype and backend set apart (its backend refuses their non-causal
 #: attention), and beside a hybrid's state pages costs 3-4x the tokens whatever the drafter's
-#: dtype (docs/kv-formats.md, "ManifoldKV under speculation"; the user, 2027-01-01).
+#: dtype (docs/kv-formats.md, "GigaKV under speculation"; the user, 2027-01-01).
 SPECULATOR_KV_METHODS = {"manifold_5b5b_fp16": ("mtp",), "manifold_4b4b": ("mtp",),
                          "manifold_2b2b": ("mtp",)}
 
@@ -319,7 +319,7 @@ def render(name: str, req: Requirements, model: CatalogueEntry, quant: Catalogue
                                    dtype) * reserve
         if degree > 1 and F.kv_replicated(facts):
             kv *= degree            # an MLA latent is every rank's whole, not its share
-        # Beside the cache, what its backend reserves for the whole context: ManifoldKV's
+        # Beside the cache, what its backend reserves for the whole context: GigaKV's
         # bf16 scratch, every rank's own (`facts.kv_scratch_bytes`).
         beside = overhead + F.kv_scratch_bytes(facts, dtype, req.context, max(degree, 1)) * max(degree, 1)
         short = weights + kv + beside - budget

@@ -2124,7 +2124,7 @@ def backend_costs(attempts: list[Attempt], known: dict[str, float] | None = None
             # FlashInfer's 0.76 GiB (the user, 2026-12-18).
             total = sum(m[k] for k in MEMORY_FACTS if k != "peak_activation_gib")
             # And what its backend reserved for the context, which grows with it and is
-            # priced apart (`scratch`): the gap left is the workspace alone -- ManifoldKV's
+            # priced apart (`scratch`): the gap left is the workspace alone -- GigaKV's
             # 0.04-0.06 GiB, not the 2.03 its scratch at 1M came to (2026-12-30).
             if scratch is not None and a.context:
                 total += scratch(a.kv_cache_dtype, a.context)

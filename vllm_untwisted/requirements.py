@@ -31,10 +31,10 @@ OFFLOADABLE = ("experts", "vision")
 
 #: KV types, most precise first: what the renderer tries, and what may be excluded. Ordered by
 #: KL from 16-bit on two models (Qwen3-4B bf16, Ornith-1.5-9B EXL3) beside task scores, which
-#: saturate near the top (docs/kv-formats.md, "KL from 16-bit"): ManifoldKV's 5b5b closest to
+#: saturate near the top (docs/kv-formats.md, "KL from 16-bit"): GigaKV's 5b5b closest to
 #: 16-bit -- about twice the divergence another attention kernel leaves, so not a tie with it;
-#: fp8, int8 and ManifoldKV's 4b4b level (fp8's place on a model with a large K outlier
-#: aside); turboquant; nvfp4, worst where K has an outlier channel; ManifoldKV's 2b2b, the
+#: fp8, int8 and GigaKV's 4b4b level (fp8's place on a model with a large K outlier
+#: aside); turboquant; nvfp4, worst where K has an outlier channel; GigaKV's 2b2b, the
 #: capacity rung. Not its 3-bit or asymmetric presets: too little between rungs to be worth a
 #: fit's points, and the asymmetric ones fall apart on Ornith (the user, 2026-12-31).
 KV_DTYPES = ("auto", "manifold_5b5b_fp16", "fp8", "int8_per_token_head", "manifold_4b4b",
@@ -44,8 +44,11 @@ PRECISION = {"auto": 5, "manifold_5b5b_fp16": 4, "fp8": 3, "int8_per_token_head"
              "manifold_4b4b": 3, "turboquant_4bit_nc": 2, "nvfp4": 1, "manifold_2b2b": 0}
 #: KV types an engine has only with a plugin installed, by the package that brings them
 #: (`probe`'s `pkg.<name>`): not offered where it is absent.
-PLUGIN_KV = {"manifold_5b5b_fp16": "manifold-kv", "manifold_4b4b": "manifold-kv",
-             "manifold_2b2b": "manifold-kv"}
+PLUGIN_KV = {"manifold_5b5b_fp16": "gigakv", "manifold_4b4b": "gigakv",
+             "manifold_2b2b": "gigakv"}
+#: GigaKV's types keep the names they had as ManifoldKV: its pinned commit (23a5bef) renamed
+#: the package, and its `giga_*` dtypes came after it, with a 4-bit decode 12-22% slower at
+#: depth (docs/kv-formats.md, "GigaKV"; the user, 2027-01-01).
 
 #: What may be ruled out, and the values each may take.
 EXCLUDABLE = {"kv_cache_dtype": KV_DTYPES}

@@ -279,8 +279,8 @@ async def cmd_catalogue(client: httpx.AsyncClient, args) -> int:
 
 
 #: KV types in a column's width.
-KV_SHORT = {"turboquant_4bit_nc": "tq4", "manifold_4b4b": "mkv4", "manifold_5b5b_fp16": "mkv5",
-            "manifold_2b2b": "mkv2", "int8_per_token_head": "int8", "nvfp4": "nvfp4", "fp8": "fp8",
+KV_SHORT = {"turboquant_4bit_nc": "tq4", "manifold_4b4b": "gkv4", "manifold_5b5b_fp16": "gkv5",
+            "manifold_2b2b": "gkv2", "int8_per_token_head": "int8", "nvfp4": "nvfp4", "fp8": "fp8",
             "auto": "16-bit"}
 
 

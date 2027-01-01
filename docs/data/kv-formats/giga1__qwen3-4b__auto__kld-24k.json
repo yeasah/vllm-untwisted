@@ -1,0 +1,67 @@
+{
+ "schema": 1,
+ "request": {
+  "model": "Qwen/Qwen3-4B",
+  "revision": "main",
+  "kv": "auto",
+  "instrument": "kld",
+  "ctx": 24576,
+  "windows": 8,
+  "topk": 16,
+  "stride": 8,
+  "skip": 2048,
+  "max_model_len": 24832,
+  "prefix_caching": false,
+  "util": 0.9,
+  "engine": {
+   "max_num_seqs": 1,
+   "max_num_batched_tokens": 1024
+  }
+ },
+ "identity": {
+  "python": "3.12.16",
+  "pkg.vllm": "0.35.1.dev26+g05344f95f.precompiled",
+  "pkg.vllm.commit": "a67e021082fea08bc13d1e3c7c41ef4b4d9fad77",
+  "pkg.vllm-exl3-plugin": "0.0.1",
+  "pkg.vllm-exl3-plugin.commit": "b2388470d0cf07fc15b3e4246a3ccd8e3caa5b17",
+  "pkg.vllm-exl3-plugin.dirty": "76dd01367492",
+  "pkg.gigakv": "0.5.2",
+  "pkg.manifold-kv": "5.0.0",
+  "pkg.torch": "2.14.0",
+  "pkg.flashinfer-python": "0.7.6.post1",
+  "pkg.gigakv.sources": "ce697f4aab5a",
+  "gpu": "NVIDIA GeForce RTX 5060 Ti",
+  "gpu.capability": "12.0",
+  "gpu.total_gib": 15.537
+ },
+ "resolved": {
+  "kv_cache_dtype": "auto",
+  "native_layers": [],
+  "block_size": 64,
+  "num_gpu_blocks": 640,
+  "max_model_len": 24832,
+  "max_num_batched_tokens": 1024,
+  "max_num_seqs": 1,
+  "eager": true,
+  "weights_gib": 7.5,
+  "kv_gib_estimate": 6.34,
+  "consumed_gib": 7.57,
+  "activation_gib": 0.07,
+  "cudagraph_gib": 0.0,
+  "kv_tokens": 40960,
+  "kv_gib": 5.62,
+  "backend": "FLASH_ATTN",
+  "backend_layers": {
+   "FLASH_ATTN": 36
+  }
+ },
+ "result": {
+  "windows": 8,
+  "ctx": 24576,
+  "positions": 2816,
+  "topk": 16,
+  "nll": 2.420222520828247,
+  "sidecar": "giga1__qwen3-4b__auto__kld-24k.npz"
+ },
+ "seconds": 93.15916109085083
+}

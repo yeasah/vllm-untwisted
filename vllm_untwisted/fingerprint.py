@@ -41,7 +41,7 @@ from vllm_untwisted import probe
 
 #: Packages in the *engine's* environment whose version can change a measurement. The
 #: forks first, since those are the ones that move without a release.
-ENGINE_PACKAGES = ("vllm", "vllm-exl3-plugin", "vllm-gguf-plugin", "manifold-kv",
+ENGINE_PACKAGES = ("vllm", "vllm-exl3-plugin", "vllm-gguf-plugin", "gigakv", "manifold-kv",
                    "vllm-virtualkv-plugin", "exllamav3", "torch")
 
 #: Where the plugin's serve image records the commits it was built from.

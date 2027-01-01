@@ -218,7 +218,7 @@ def test_concurrency_says_its_loras_in_a_batch_and_throughput_mode():
 
 
 def test_kv_types_of_one_precision_tie_and_the_next_item_decides():
-    """ManifoldKV 4b4b ties fp8 on precision (`requirements.PRECISION`): with KV precision
+    """GigaKV 4b4b ties fp8 on precision (`requirements.PRECISION`): with KV precision
     first and context next, the one that holds more context wins, either way round, and
     asking for one is not "more" than the other."""
     from vllm_untwisted.choose import best_by

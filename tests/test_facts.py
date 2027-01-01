@@ -408,8 +408,8 @@ def test_a_drafter_s_layers_are_in_the_sliding_shape():
     assert head[0] == base[0] + F.layer_bytes(gemma)[0] and head[1] == base[1]
 
 
-def test_manifold_s_scratch_is_one_flat_slab_at_any_context():
-    """ManifoldKV keeps one capped bf16 slab beside its cache, reserved in the profile run:
+def test_gigakv_s_scratch_is_one_flat_slab_at_any_context():
+    """GigaKV keeps one capped bf16 slab beside its cache, reserved in the profile run:
     on the pinned plugin (a00f55d) Qwen3-4B's 4b4b cache is the same at 8K as at 32K -- where
     the plugin before it took a bf16 K and V of the whole context, 2 GiB on Laguna-S at 1M.
     None for another type."""

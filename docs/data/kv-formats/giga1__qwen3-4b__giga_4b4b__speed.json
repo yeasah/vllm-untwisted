@@ -1,0 +1,106 @@
+{
+ "schema": 1,
+ "request": {
+  "model": "Qwen/Qwen3-4B",
+  "revision": "main",
+  "kv": "giga_4b4b",
+  "instrument": "speed",
+  "eager": false,
+  "batches": [
+   1,
+   4
+  ],
+  "decode": 256,
+  "depths": [
+   4096,
+   16384,
+   32768
+  ],
+  "max_model_len": 33280,
+  "util": 1.0,
+  "engine": {}
+ },
+ "identity": {
+  "python": "3.12.16",
+  "pkg.vllm": "0.35.1.dev26+g05344f95f.precompiled",
+  "pkg.vllm.commit": "a67e021082fea08bc13d1e3c7c41ef4b4d9fad77",
+  "pkg.vllm-exl3-plugin": "0.0.1",
+  "pkg.vllm-exl3-plugin.commit": "b2388470d0cf07fc15b3e4246a3ccd8e3caa5b17",
+  "pkg.gigakv": "0.5.2",
+  "pkg.manifold-kv": "5.0.0",
+  "pkg.torch": "2.14.0",
+  "pkg.flashinfer-python": "0.7.6.post1",
+  "pkg.gigakv.sources": "ce697f4aab5a",
+  "gpu": "NVIDIA GeForce RTX 5060 Ti",
+  "gpu.capability": "12.0",
+  "gpu.total_gib": 15.537
+ },
+ "resolved": {
+  "kv_cache_dtype": "giga_4b4b",
+  "native_layers": [],
+  "block_size": 64,
+  "num_gpu_blocks": 2428,
+  "max_model_len": 33280,
+  "max_num_batched_tokens": 8192,
+  "max_num_seqs": 256,
+  "eager": false,
+  "weights_gib": 7.5,
+  "kv_gib_estimate": 7.18,
+  "consumed_gib": 7.77,
+  "activation_gib": 0.58,
+  "cudagraph_gib": 0.44,
+  "kv_tokens": 155392,
+  "kv_gib": 5.84,
+  "backend": "GIGA_4B4B",
+  "backend_layers": {
+   "GIGA_4B4B": 36
+  }
+ },
+ "result": {
+  "rows": [
+   {
+    "depth": 4096,
+    "batch": 1,
+    "prefill_tok_s": 5283.64478228427,
+    "decode_ms_per_step": 22.23423030864069,
+    "decode_tok_s": 44.97569675759718
+   },
+   {
+    "depth": 4096,
+    "batch": 4,
+    "prefill_tok_s": 5105.567914047995,
+    "decode_ms_per_step": 26.306937832032418,
+    "decode_tok_s": 152.0511442851944
+   },
+   {
+    "depth": 16384,
+    "batch": 1,
+    "prefill_tok_s": 3538.145439060863,
+    "decode_ms_per_step": 25.776807210831976,
+    "decode_tok_s": 38.794564114200234
+   },
+   {
+    "depth": 16384,
+    "batch": 4,
+    "prefill_tok_s": 3538.070063374544,
+    "decode_ms_per_step": 39.5696138632502,
+    "decode_tok_s": 101.08766827555404
+   },
+   {
+    "depth": 32768,
+    "batch": 1,
+    "prefill_tok_s": 2492.3812196730555,
+    "decode_ms_per_step": 30.021910152299824,
+    "decode_tok_s": 33.3090064864975
+   },
+   {
+    "depth": 32768,
+    "batch": 4,
+    "prefill_tok_s": 2478.2210482951727,
+    "decode_ms_per_step": 57.78185587109874,
+    "decode_tok_s": 69.22588310287755
+   }
+  ]
+ },
+ "seconds": 226.78744196891785
+}

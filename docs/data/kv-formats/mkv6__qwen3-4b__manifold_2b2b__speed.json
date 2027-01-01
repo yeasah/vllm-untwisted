@@ -1,0 +1,101 @@
+{
+ "schema": 1,
+ "request": {
+  "model": "Qwen/Qwen3-4B",
+  "revision": "main",
+  "kv": "manifold_2b2b",
+  "instrument": "speed",
+  "eager": false,
+  "batches": [
+   1,
+   4
+  ],
+  "decode": 256,
+  "depths": [
+   4096,
+   16384,
+   32768
+  ],
+  "max_model_len": 33280,
+  "util": 1.0,
+  "engine": {}
+ },
+ "identity": {
+  "python": "3.12.16",
+  "pkg.vllm": "0.35.1.dev26+g05344f95f.precompiled",
+  "pkg.vllm.commit": "a67e021082fea08bc13d1e3c7c41ef4b4d9fad77",
+  "pkg.vllm-exl3-plugin": "0.0.1",
+  "pkg.vllm-exl3-plugin.commit": "b2388470d0cf07fc15b3e4246a3ccd8e3caa5b17",
+  "pkg.manifold-kv": "5.0.0",
+  "pkg.torch": "2.14.0",
+  "pkg.flashinfer-python": "0.7.6.post1",
+  "pkg.manifold-kv.sources": "9b7c7c005ed1",
+  "gpu": "NVIDIA GeForce RTX 5060 Ti",
+  "gpu.capability": "12.0",
+  "gpu.total_gib": 15.537
+ },
+ "resolved": {
+  "kv_cache_dtype": "manifold_2b2b",
+  "native_layers": [],
+  "block_size": 64,
+  "num_gpu_blocks": 754,
+  "max_model_len": 33280,
+  "max_num_batched_tokens": 8192,
+  "max_num_seqs": 256,
+  "eager": false,
+  "weights_gib": 7.5,
+  "kv_gib_estimate": 7.18,
+  "consumed_gib": 7.77,
+  "activation_gib": 0.58,
+  "cudagraph_gib": 0.46,
+  "kv_tokens": 48256,
+  "kv_gib": 0.98,
+  "backend": "MANIFOLD_2B2B",
+  "backend_layers": {
+   "MANIFOLD_2B2B": 36
+  }
+ },
+ "result": {
+  "rows": [
+   {
+    "depth": 4096,
+    "batch": 1,
+    "prefill_tok_s": 5278.531332173533,
+    "decode_ms_per_step": 22.219773433562295,
+    "decode_tok_s": 45.00495934353364
+   },
+   {
+    "depth": 4096,
+    "batch": 4,
+    "prefill_tok_s": 5224.115816870789,
+    "decode_ms_per_step": 25.309797511908982,
+    "decode_tok_s": 158.04156465961
+   },
+   {
+    "depth": 16384,
+    "batch": 1,
+    "prefill_tok_s": 3614.737737792272,
+    "decode_ms_per_step": 24.650558898429153,
+    "decode_tok_s": 40.56703152737541
+   },
+   {
+    "depth": 16384,
+    "batch": 4,
+    "skipped": "needs 66816 KV tokens"
+   },
+   {
+    "depth": 32768,
+    "batch": 1,
+    "prefill_tok_s": 2558.3401848722033,
+    "decode_ms_per_step": 27.626757625057508,
+    "decode_tok_s": 36.196792022129976
+   },
+   {
+    "depth": 32768,
+    "batch": 4,
+    "skipped": "needs 132352 KV tokens"
+   }
+  ]
+ },
+ "seconds": 108.37103414535522
+}

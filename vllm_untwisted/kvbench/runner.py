@@ -107,10 +107,13 @@ def identity() -> dict:
     """The stack, as `probe.py` reports an engine's, and the card it ran on."""
     probe = runpy.run_path(str(Path(__file__).resolve().parent.parent / "probe.py"))
     out = {"python": platform.python_version()}
-    out |= probe["packages"](["vllm", "vllm-exl3-plugin", "manifold-kv", "torch", "flashinfer-python"])
-    # A plain install's version says nothing of its commit -- manifold-kv is 2.0.0 at every
-    # commit -- so its installed sources are hashed: two builds of it are two stacks.
-    out |= _source_hash("manifold_kv", "pkg.manifold-kv.sources")
+    out |= probe["packages"](["vllm", "vllm-exl3-plugin", "gigakv", "manifold-kv", "torch",
+                              "flashinfer-python"])
+    # A plain install's version says nothing of its commit -- manifold-kv was 2.0.0 at every
+    # commit -- so its installed sources are hashed: two builds of it are two stacks. GigaKV
+    # is its renamed successor (2027-01-01), whose `manifold_kv` is a shim of it.
+    out |= _source_hash("gigakv", "pkg.gigakv.sources") or \
+        _source_hash("manifold_kv", "pkg.manifold-kv.sources")
     import torch
 
     props = torch.cuda.get_device_properties(0)

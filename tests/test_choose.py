@@ -517,7 +517,7 @@ def test_a_quant_s_weights_are_spread_over_the_cards_its_base_ran_across():
 
 
 def test_a_point_is_charged_its_backend_s_scratch_at_its_own_context():
-    """ManifoldKV's scratch grows with the context: at 1M it takes 2 GiB that at 32K it does
+    """GigaKV's scratch grows with the context: at 1M it takes 2 GiB that at 32K it does
     not -- a resident model's tokens fewer by it, not by a fixed figure at every length."""
     from dataclasses import replace
     from vllm_untwisted import choose as C

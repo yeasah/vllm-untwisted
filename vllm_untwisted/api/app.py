@@ -1927,7 +1927,7 @@ def create_app(store: Store | None = None, manager: Manager | None = None, *,
 
     def _kv_scratch(checkpoint):
         """What a KV type's backend reserves beside its cache, bytes, by type, context and
-        ranks: ManifoldKV's scratch (`facts.kv_scratch_bytes`). None without headers."""
+        ranks: GigaKV's scratch (`facts.kv_scratch_bytes`). None without headers."""
         if not checkpoint:
             return None
         return lambda dtype, context, degree: facts.kv_scratch_bytes(checkpoint, dtype, context, degree)

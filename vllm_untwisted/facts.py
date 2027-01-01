@@ -33,7 +33,7 @@ from vllm_untwisted.adapters import hub_cache
 #: which counted both twice once they were priced.
 KV_DTYPE_BYTES = {"auto": 2.0, "bfloat16": 2.0, "fp8": 1.0, "fp8_e4m3": 1.0,
                   "fp8_e5m2": 1.0, "turboquant_4bit_nc": 0.525, "nvfp4": 0.5625,
-                  # ManifoldKV 4b4b: 140 bytes a head a token, K and V, at head_dim 128 (276 at
+                  # GigaKV 4b4b: 140 bytes a head a token, K and V, at head_dim 128 (276 at
                   # 256); 3.66x 16-bit's tokens a GiB of cache, measured.
                   "manifold_4b4b": 0.547,
                   # 172 and 76 bytes a head a token at head_dim 128; int8 a byte an element and
@@ -50,7 +50,7 @@ TQ_BOUNDARY = 2
 #: any depth with the grouped decode kernel (vllm#68834), nvfp4 and bf16 about fp8's
 #: (the plugin's docs/kv-formats.md, Ornith-1.5-9B on a 5060 Ti, 2026-12-17). Without the
 #: grouped kernel turboquant falls to ~0.5x by 128K; that is the software's, not priced here.
-#: ManifoldKV 4b4b 1.01-1.09 of fp8 to 32K on Qwen3-4B, 0.96-1.17 to 128K on Ornith-1.5-9B
+#: GigaKV 4b4b 1.01-1.09 of fp8 to 32K on Qwen3-4B, 0.96-1.17 to 128K on Ornith-1.5-9B
 #: (docs/kv-formats.md, "Speed").
 #: Its 5b5b 1.09, 2b2b 1.03, and int8 1.05 at 32K on Qwen3-4B (int8's real cost is prefill,
 #: Triton's: 0.58x 16-bit's at 32K, not priced here).
@@ -178,17 +178,17 @@ def layer_bytes(facts: dict, dtype: str = "auto") -> tuple[float, float]:
 
 
 #: KV types whose backend keeps a bf16 scratch beside its cache, for a continuation's cached
-#: context: ManifoldKV's (`manifold_kv`'s `_reserve_workspace`).
+#: context: GigaKV's (`gigakv`'s `_reserve_workspace`).
 SCRATCH_KV_PREFIXES = ("manifold_",)
 #: Its size, a rank: one flat slab, its default cap, reserved during the profile run so the
-#: cache is sized after it -- whatever the context (manifold-kv 764632b on; pinned a00f55d).
+#: cache is sized after it -- whatever the context (manifold-kv 764632b on).
 #: Until then it was a bf16 K and V of the whole context, 2 GiB on Laguna-S at 1M; on a00f55d
 #: Qwen3-4B's 4b4b cache is the same 151,616 tokens at 8K as at 32K (2026-12-31).
 SCRATCH_SLAB_BYTES = 16 * 2**20
 
 
 def kv_scratch_bytes(facts: dict, dtype: str, context: int, degree: int = 1) -> float:
-    """What a KV type's backend reserves beside its cache, a rank, at `context`: ManifoldKV's
+    """What a KV type's backend reserves beside its cache, a rank, at `context`: GigaKV's
     dequantization slab, flat at any length (`SCRATCH_SLAB_BYTES`). 0 for any other type, and
     for MLA, whose latent it does not take."""
     if not dtype.startswith(SCRATCH_KV_PREFIXES) or mla(facts) or context <= 0:

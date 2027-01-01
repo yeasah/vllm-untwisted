@@ -434,12 +434,12 @@ def test_turboquant_is_never_rendered_with_a_speculator():
     assert "turboquant_4bit_nc" not in dtypes(speculator={"method": "mtp"})
 
 
-def test_manifold_kv_is_rendered_with_a_model_s_own_head_only():
+def test_gigakv_is_rendered_with_a_model_s_own_head_only():
     """Correct under every speculator, but a drafter's own cache needs another dtype beside it
     and costs a hybrid its capacity: MTP only (the user, 2027-01-01)."""
     dtypes = lambda **kw: [c.config.option("kv_cache_dtype") or "auto" for c in  # noqa: E731
                            R.render("n", req(**kw), SPECULATING, QUANT, facts(), CARD, TWO,
-                                    plugins=("manifold-kv",))]
+                                    plugins=("gigakv",))]
     assert "manifold_4b4b" in dtypes(speculator={"method": "mtp"})
     eagle = dtypes(speculator={"method": "eagle", "model": "org/s-eagle"})
     assert not any(d.startswith("manifold_") for d in eagle) and "fp8" in eagle
@@ -609,11 +609,11 @@ def test_turboquant_s_sliding_layers_and_boundary_are_priced_at_16_bit():
 
 
 def test_a_plugin_s_kv_type_is_offered_only_where_its_plugin_is():
-    """ManifoldKV 4b4b comes with its plugin (`requirements.PLUGIN_KV`): offered where the
-    engines have `manifold-kv`, not elsewhere -- a start would only be refused."""
+    """GigaKV 4b4b comes with its plugin (`requirements.PLUGIN_KV`): offered where the
+    engines have `gigakv`, not elsewhere -- a start would only be refused."""
     def kvs(**kw):
         return set(_by_kv(R.render("n", req(), MODEL, QUANT, facts(), CARD, TWO, **kw)))
-    assert "manifold_4b4b" in kvs(plugins=("manifold-kv",))
+    assert "manifold_4b4b" in kvs(plugins=("gigakv",))
     assert "manifold_4b4b" not in kvs()
-    c = _by_kv(R.render("n", req(), MODEL, QUANT, facts(), CARD, TWO, plugins=("manifold-kv",)))
+    c = _by_kv(R.render("n", req(), MODEL, QUANT, facts(), CARD, TWO, plugins=("gigakv",)))
     assert c["manifold_4b4b"].config.option("kv_cache_dtype_skip_layers") is None

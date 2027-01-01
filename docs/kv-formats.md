@@ -225,10 +225,11 @@ c7664d6 where paired):
 - Gemma 4: the plugin now routes `manifold_*` past vLLM's forced Triton itself, so the fork's
   hook change ("Gemma 4") is not needed for it.
 
-**Pinned at a00f55d** (2026-12-31), in `~/.venv` and the serve image's `MANIFOLD_KV_COMMIT`.
+**Pinned at a00f55d** (2026-12-31), in `~/.venv` and the serve image's `MANIFOLD_KV_COMMIT`;
+since 2027-01-01 at GigaKV 23a5bef, the same code as d2d4f61 renamed ("GigaKV").
 
 **Adopted: 4b4b** (2026-12-29). The plugin is in the engines' environment, pinned to a commit
-measured here (the serve image's `MANIFOLD_KV_COMMIT`, recorded in its manifest), and
+measured here (the serve image's `GIGAKV_COMMIT`, recorded in its manifest), and
 `manifold_4b4b` is on the ladder (`requirements.KV_DTYPES`) tied with fp8 on precision (2026-12-30):
 level with it on every instrument here, so the next priority -- context, speed -- decides
 between them, which 4b4b's 3.6x usually wins; below 16-bit, the unquantized reference, which
@@ -372,6 +373,58 @@ tell apart.
 
 Results: [data/kv-formats/spec-sweep/](data/kv-formats/spec-sweep/), a sweep's results a file,
 named `<model>__<kv>__<pass>`, and each start's KV tokens from its log in `kv-tokens.json`.
+
+## GigaKV: d2d4f61, and the rename
+
+Its author's answer to "ManifoldKV under speculation" (riceharvest/manifold-kv d2d4f61,
+2027-01-01): the 4b4b GSM8K loss traced to three bugs (P=16 anchor-page DC state never reset
+on partial prefill or decode, decode and verify rotations downgraded to bf16, a dual-band DC
+attached unasked), the Gemma 4 hook replaced by an allowlisted enum unpickler, the hybrid page
+alignment capped, the spec-decode tail ring replaced, and FlashInfer fed each drafter group its
+own dtype. Then the project was renamed GigaKV (riceharvest/gigakv) for a name collision, with
+a `manifold_kv` shim. Stack `mkv6` is d2d4f61 in the overlay venv, against `mkv5` (a00f55d);
+Qwen3-4B bf16 unless marked:
+
+| | a00f55d | d2d4f61 |
+|---|---|---|
+| 4b4b GSM8K 0.7K, against bf16 | **-3.6** (27/9) | -2.2 (23/12, p=0.09) |
+| 4b4b needles 32K, graphs | 88.3% | 87.6% |
+| 4b4b KL x1e-3, Qwen3-4B / Ornith | 1.95 / 3.28 | 1.91 / 3.18 |
+| 5b5b KL, Qwen3-4B / Ornith | 1.45 / 1.75 | **1.08** / 1.99 |
+| 2b2b needles 32K, graphs | 82.6% | **79.0%** (138/81, p~1e-4) |
+| s4d_2b2b needles 32K, graphs | 85.1% | 85.3% |
+| tokens 4b4b / 2b2b | 151,616 / 272,448 | 151,616 / 268,992 |
+| decode at 32K 4b4b / 2b2b / 5b5b | 26.6 / 27.1 / 28.9 ms | 26.9 / 27.6 / 29.3 ms |
+
+The spec grid again (`d2__*` in data/kv-formats/spec-sweep/), against a00f55d's and fp8's:
+
+- **Gemma 4 starts under `vllm serve`** (gemma-4-12B 201,565 tokens, fp8 157,062).
+- **Qwen3.8-27B's MTP is fp8's equal again** at every width: third position 0.06-0.13, speedup
+  1.09-1.39x; MTP keeps 1.4-1.9x fp8's tokens on every model.
+- **A separate drafter on a GDN hybrid now costs nothing -- and gains nothing**: DFlash on
+  Qwen3.5-2B 129,225-131,072 tokens at any width, fp8 130,441; on Ornith 61,701-68,769, fp8
+  68,769. DFlash starts as rendered (its drafter defaults to `auto`), an fp8 drafter on
+  FlashInfer, and Qwen3.5-2B's collapse at depth is gone (1.67-1.98). A causal DSpark drafter
+  is the one that gains: Qwen3.5-2B 221,866-258,147 tokens, fp8 138,960. On Gemma, DFlash
+  holds less than on fp8 (64-66K, fp8 92K).
+- **Open, for its author**: 2b2b's needles above; Gemma's draft assistant, which shares its
+  target's KV and so passes `key=None` (`vllm_attn_backend.py:4317`); non-causal DSpark
+  drafters (MiniCPM5-2B, LFM3), which find no backend, the `auto` default being DFlash's alone.
+
+**GigaKV's head (012eae6, stack `giga1`) is not taken.** Its `giga_*` dtypes came with
+025e862, which also moved 4- and 5-bit to new FP8-E4M3 codebooks. Against d2d4f61: 4b4b's
+GSM8K level with bf16 (+0.6; 25 gained, 11 lost against d2d4f61), 2b2b's needles 81.6%, 5b5b
+identical item for item, MTP and Gemma as d2d4f61 -- but **4b4b decodes 12-22% slower at depth**
+(30.0 ms a step at 32K, 69 tok/s at 4 sequences, against 26.9 and 89), as slow as 5b5b, and
+2b2b 7%. 4b4b's case is the balance of speed, quality and density, and 5b5b is the quality
+rung: 4b4b at 5b5b's speed loses its place beside it (the user, 2027-01-01). For its author.
+
+**Pinned at GigaKV 23a5bef** (2027-01-01): the rename of d2d4f61 and nothing else -- every
+module equal to d2d4f61's but for the name, and GSM8K item for item, capacity and speed as
+`mkv6` (stack `g0`). In `~/.venv` and the serve image's `GIGAKV_COMMIT`. Its dtypes are still
+`manifold_*`, so the ladder keeps those names; the package is `gigakv` (`requirements.PLUGIN_KV`),
+the label GigaKV. MTP only beside it, and 2b2b kept despite its needles: nothing else is that
+small (the user, 2027-01-01).
 
 ## Gemma 4: a KV cache Triton cannot read
 
@@ -547,7 +600,10 @@ bug; its 32K needles saturate, so they could not show it.
 Every cell is in [data/kv-formats/](data/kv-formats/), one JSON a cell, named as its plan names
 it -- `<stack>__<model>__<kv>__<instrument>[+variant]` -- with the request, the stack's
 identity, what the engine resolved, the per-item results and a few sample outputs. `m030` is
-vllm#72859's branch (0.30), `v035` the fork. `plugin-tool/` holds the three `auto` GSM8K runs on
+vllm#72859's branch (0.30), `v035` the fork; `mkv035`-`mkv6` the fork with ManifoldKV's plugin at
+c7664d6, 3196d3e, 71801e4, 764632b, a00f55d and d2d4f61, `giga1` GigaKV 012eae6 and `g0` 23a5bef.
+`spec-sweep/` holds the speculation sweeps: a00f55d's unprefixed, `d2__` d2d4f61's, `g1__`
+GigaKV 012eae6's. `plugin-tool/` holds the three `auto` GSM8K runs on
 0.30 made with the plugin's `gsm8k_kv.py`, which pair with the user's archive of that tool's runs
 (the plugin's `tools/results/`) for the cross-stack drift figures.
 

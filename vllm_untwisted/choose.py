@@ -183,7 +183,7 @@ class Base:
     #: speculator's drafter adds its own layers' (`Variant.kv_ratio`).
     kv_scale: float = 1.0
     #: What a KV type's backend reserves beside its cache at a context, GiB, a rank -- not a
-    #: fixed workspace, which `backend` is: ManifoldKV's scratch (`facts.kv_scratch_bytes`).
+    #: fixed workspace, which `backend` is: GigaKV's scratch (`facts.kv_scratch_bytes`).
     scratch: Callable[[str, int], float] | None = None
 
 

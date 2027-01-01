@@ -320,7 +320,23 @@ def kldplan(stack: str = "mkv5") -> list[Cell]:
     return out
 
 
-PLANS = {"manifold": manifold, "mkvplug": mkvplug, "mkvladder": mkvladder, "kld": kldplan, "reference": reference, "gate": gate, "qkbal": qkbal,
+#: GigaKV, ManifoldKV renamed (riceharvest/gigakv, 2027-01-01), whose `giga_*` dtypes came
+#: with new 4- and 5-bit codebooks: the presets `mkvplug` measured, and 5b5b -- each
+#: rung's, then -- beside `auto` on the pinned stack, and KL for the rungs on both models.
+GIGA = ("giga_4b4b", "giga_s4d_2b2b", "giga_2b2b")
+
+
+def gigaplan(stack: str = "giga1") -> list[Cell]:
+    q, graphs = [QWEN3_4B], (("eager", False),)
+    top = GIGA + ("giga_5b5b",)
+    return _order(cells(stack, q, ("auto",) + top, ["gsm8k-0.7k"])
+                  + cells(stack, q, ("auto",) + top, ["niah-32k"], graphs)
+                  + cells(stack, q, top, ["capacity", "speed"])
+                  + cells(stack, [QWEN3_4B, ORNITH_9B],
+                          ("auto", "giga_5b5b", "giga_4b4b", "giga_2b2b"), ["kld-24k"]))
+
+
+PLANS = {"giga": gigaplan, "manifold": manifold, "mkvplug": mkvplug, "mkvladder": mkvladder, "kld": kldplan, "reference": reference, "gate": gate, "qkbal": qkbal,
          "qkrep": qkrep, "laguna": laguna}
 
 

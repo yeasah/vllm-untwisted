@@ -144,11 +144,11 @@ def test_turboquant_s_boundary_layers_are_priced_unless_the_engine_rebalances():
 
 
 def test_a_plugin_s_kv_type_is_priced_only_where_its_plugin_is():
-    """ManifoldKV 4b4b, 0.547 bytes an element: between rebalanced turboquant and nvfp4, and
+    """GigaKV 4b4b, 0.547 bytes an element: between rebalanced turboquant and nvfp4, and
     priced only on a box whose engines have its plugin."""
     qk = {**facts(weights=12.0), "qk_norm": True}
     def kv(**params):
         return P.work_out("d", 16, [("4.0bpw", qk)], None, None, LINK,
                           P.Params(min_kv="manifold_4b4b", **params)).kv
-    assert kv(plugins=("manifold-kv",)) == "manifold_4b4b"
+    assert kv(plugins=("gigakv",)) == "manifold_4b4b"
     assert kv() == "nvfp4"

@@ -4303,7 +4303,7 @@ def test_a_measured_miss_corrects_the_grid_s_other_predictions():
 
 
 def test_a_backend_s_scratch_is_priced_apart_from_its_workspace():
-    """Laguna-S on dual: 16-bit at 24K came to 15.04 GiB of memory accounted, ManifoldKV at
+    """Laguna-S on dual: 16-bit at 24K came to 15.04 GiB of memory accounted, GigaKV at
     1M to 13.01 -- learned as 2.03 GiB of backend, and charged at every length, where 1.9 of
     it is a bf16 scratch of the whole context (2026-12-30). The scratch taken out, what is
     left is the backend's own: a few hundredths."""
