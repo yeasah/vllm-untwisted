@@ -872,12 +872,13 @@ prices (`facts.KV_DTYPE_BYTES`, `facts.kv_decode_time`) are measurements rather 
 plugin's older quality-only grid, and a bump that breaks one says which.
 
 It keeps the ladder honest across bumps, and covers the cards and stacks not yet measured:
-sm_75, whose kernels differ, and a drafter with ManifoldKV, still banned.
+sm_75, whose kernels differ, and ManifoldKV beside a separate drafter (MTP only today).
 
 Approach: `gate` as the bump check, asserting each rung's measured ratios against the
 constants within a tolerance -- the candidate because the constants are what the ladder
-actually assumes; a `turing` plan for sm_75; and the speculation sweep re-run now that
-ManifoldKV keeps CUDA graphs under a drafter, which would lift the ban. Evidence: [docs/kv-formats.md](docs/kv-formats.md).
+actually assumes; a `turing` plan for sm_75; and ManifoldKV's separate drafters re-swept
+when its author answers the GDN-hybrid page-size cost, rendering the drafter's own dtype and
+backend if they then pay. Evidence: [docs/kv-formats.md](docs/kv-formats.md).
 
 ## `kv-outliers` -- A model's K outlier as an input to its KV ladder
 

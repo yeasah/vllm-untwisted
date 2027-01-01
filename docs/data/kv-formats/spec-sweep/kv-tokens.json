@@ -1,0 +1,198 @@
+{
+ "LFM3-1.7B__fp8__all": {
+  "dspark-rasyosef-LFM3-1.7B-DSpark": 278735,
+  "none": 409655
+ },
+ "LFM3-1.7B__manifold_4b4b__all": {
+  "dspark-rasyosef-LFM3-1.7B-DSpark": null,
+  "none": 875821
+ },
+ "LFM3-1.7B__manifold_4b4b__dspark-kvauto": {
+  "dspark-rasyosef-LFM3-1.7B-DSpark": 174372,
+  "none": 877432
+ },
+ "LFM3-1.7B__manifold_4b4b__dspark-kvfp8": {
+  "dspark-rasyosef-LFM3-1.7B-DSpark": null,
+  "none": 877432
+ },
+ "LFM3-1.7B__manifold_4b4b__dspark-kvfp8-triton": {
+  "dspark-rasyosef-LFM3-1.7B-DSpark": 350305,
+  "none": 877432
+ },
+ "MiniCPM5-2B__fp8__all": {
+  "dspark-openbmb-MiniCPM5-2B-DSpark": 143360,
+  "none": 225280
+ },
+ "MiniCPM5-2B__manifold_4b4b__all": {
+  "dspark-openbmb-MiniCPM5-2B-DSpark": null,
+  "none": 479296
+ },
+ "MiniCPM5-2B__manifold_4b4b__dspark-kvauto": {
+  "dspark-openbmb-MiniCPM5-2B-DSpark": 272384,
+  "none": 479296
+ },
+ "Ornith-1.5-9B__fp8__all": {
+  "dflash-ornith-ai-Ornith-1.5-9B-DFlash": 68769,
+  "mtp-its-own-head-": 240459,
+  "none": 393216
+ },
+ "Ornith-1.5-9B__manifold_2b2b__all": {
+  "dflash-ornith-ai-Ornith-1.5-9B-DFlash": null,
+  "mtp-its-own-head-": 397490,
+  "none": 775899
+ },
+ "Ornith-1.5-9B__manifold_4b4b__all": {
+  "dflash-ornith-ai-Ornith-1.5-9B-DFlash": null,
+  "mtp-its-own-head-": 341543,
+  "none": 596195
+ },
+ "Ornith-1.5-9B__manifold_4b4b__dflash-kvauto": {
+  "dflash-ornith-ai-Ornith-1.5-9B-DFlash": 19756,
+  "none": 596195
+ },
+ "Ornith-1.5-9B__manifold_4b4b__dflash-kvfp8": {
+  "dflash-ornith-ai-Ornith-1.5-9B-DFlash": null,
+  "none": 596195
+ },
+ "Ornith-1.5-9B__manifold_4b4b__dflash-kvfp8-triton": {
+  "dflash-ornith-ai-Ornith-1.5-9B-DFlash": 19911,
+  "none": 596195
+ },
+ "Ornith-1.5-9B__manifold_5b5b_fp16__all": {
+  "dflash-ornith-ai-Ornith-1.5-9B-DFlash": null,
+  "mtp-its-own-head-": 317147,
+  "none": 540672
+ },
+ "Ornith-1.5-9B__nvfp4__mtp": {
+  "mtp-its-own-head-": 305227,
+  "none": 549774
+ },
+ "Qwen3.5-2B__auto__dflash": {
+  "dflash-rasyosef-Qwen3.5-2B-DFlash2": 129456,
+  "none": 347082
+ },
+ "Qwen3.5-2B__fp8__all": {
+  "dflash-rasyosef-Qwen3.5-2B-DFlash2": 130441,
+  "dspark-rasyosef-Qwen3.5-2B-DSpark-v2": 138960,
+  "mtp-its-own-head-": 256682,
+  "none": 478412
+ },
+ "Qwen3.5-2B__fp8__dflash-kvauto": {
+  "dflash-rasyosef-Qwen3.5-2B-DFlash2": 101282,
+  "none": 478412
+ },
+ "Qwen3.5-2B__manifold_2b2b__all": {
+  "dflash-rasyosef-Qwen3.5-2B-DFlash2": null,
+  "dspark-rasyosef-Qwen3.5-2B-DSpark-v2": 215859,
+  "mtp-its-own-head-": 482259,
+  "none": 1004105
+ },
+ "Qwen3.5-2B__manifold_4b4b__all": {
+  "dflash-rasyosef-Qwen3.5-2B-DFlash2": null,
+  "dspark-rasyosef-Qwen3.5-2B-DSpark-v2": 123699,
+  "mtp-its-own-head-": 428504,
+  "none": 787342
+ },
+ "Qwen3.5-2B__manifold_4b4b__dflash-kvauto": {
+  "dflash-rasyosef-Qwen3.5-2B-DFlash2": 40090,
+  "none": 787342
+ },
+ "Qwen3.5-2B__manifold_4b4b__dflash-kvfp8": {
+  "dflash-rasyosef-Qwen3.5-2B-DFlash2": null,
+  "none": 787342
+ },
+ "Qwen3.5-2B__manifold_4b4b__dflash-kvfp8-triton": {
+  "dflash-rasyosef-Qwen3.5-2B-DFlash2": 40264,
+  "none": 787342
+ },
+ "Qwen3.5-2B__manifold_4b4b__dspark-kvauto": {
+  "dspark-rasyosef-Qwen3.5-2B-DSpark-v2": 36651,
+  "none": 787342
+ },
+ "Qwen3.5-2B__manifold_4b4b__dspark-kvfp8": {
+  "dspark-rasyosef-Qwen3.5-2B-DSpark-v2": null,
+  "none": 787342
+ },
+ "Qwen3.5-2B__manifold_5b5b_fp16__all": {
+  "dflash-rasyosef-Qwen3.5-2B-DFlash2": null,
+  "dspark-rasyosef-Qwen3.5-2B-DSpark-v2": 84020,
+  "mtp-its-own-head-": 397897,
+  "none": 713523
+ },
+ "Qwen3.5-2B__nvfp4__mtp": {
+  "mtp-its-own-head-": 324039,
+  "none": 669013
+ },
+ "Qwen3.8-27B__fp8__all": {
+  "dflash-z-lab-Qwen3.8-27B-DFlash2": null,
+  "mtp-its-own-head-": 59886,
+  "none": 104038
+ },
+ "Qwen3.8-27B__manifold_2b2b__mtp": {
+  "mtp-its-own-head-": 95963,
+  "none": 177703
+ },
+ "Qwen3.8-27B__manifold_4b4b__all": {
+  "dflash-z-lab-Qwen3.8-27B-DFlash2": null,
+  "mtp-its-own-head-": 83285,
+  "none": 154009
+ },
+ "Qwen3.8-27B__manifold_4b4b__dflash-kvauto": {
+  "dflash-z-lab-Qwen3.8-27B-DFlash2": null,
+  "none": 154009
+ },
+ "Qwen3.8-27B__manifold_4b4b__dflash-kvfp8": {
+  "dflash-z-lab-Qwen3.8-27B-DFlash2": null,
+  "none": 154009
+ },
+ "Qwen3.8-27B__manifold_4b4b__dflash-kvfp8-triton": {
+  "dflash-z-lab-Qwen3.8-27B-DFlash2": null,
+  "none": 154009
+ },
+ "Qwen3.8-27B__manifold_5b5b_fp16__mtp": {
+  "mtp-its-own-head-": 80609,
+  "none": 146432
+ },
+ "Qwen3.8-27B__nvfp4__mtp": {
+  "mtp-its-own-head-": 70997,
+  "none": 139810
+ },
+ "gemma-4-12B__fp8__all": {
+  "dflash-z-lab-gemma4-12B-it-DFlash": 92392,
+  "draft-google-gemma-4-12B-it-assistant": 136661,
+  "none": 157062
+ },
+ "gemma-4-12B__manifold_2b2b__all": {
+  "dflash-z-lab-gemma4-12B-it-DFlash": null,
+  "draft-google-gemma-4-12B-it-assistant": null,
+  "none": null
+ },
+ "gemma-4-12B__manifold_4b4b__all": {
+  "dflash-z-lab-gemma4-12B-it-DFlash": null,
+  "draft-google-gemma-4-12B-it-assistant": null,
+  "none": null
+ },
+ "gemma-4-12B__manifold_4b4b__dflash-kvauto": {
+  "dflash-z-lab-gemma4-12B-it-DFlash": null,
+  "none": null
+ },
+ "gemma-4-12B__manifold_5b5b_fp16__all": {
+  "dflash-z-lab-gemma4-12B-it-DFlash": null,
+  "draft-google-gemma-4-12B-it-assistant": null,
+  "none": null
+ },
+ "gemma-4-26B__fp8__all": {
+  "dflash-z-lab-gemma-4-26B-A4B-it-DFlash": 61601,
+  "draft-google-gemma-4-26B-A4B-it-assistant": 117792,
+  "none": 151236
+ },
+ "gemma-4-26B__manifold_4b4b__all": {
+  "dflash-z-lab-gemma-4-26B-A4B-it-DFlash": null,
+  "draft-google-gemma-4-26B-A4B-it-assistant": null,
+  "none": null
+ },
+ "gemma-4-26B__manifold_4b4b__dflash-kvauto": {
+  "dflash-z-lab-gemma-4-26B-A4B-it-DFlash": null,
+  "none": null
+ }
+}

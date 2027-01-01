@@ -434,6 +434,17 @@ def test_turboquant_is_never_rendered_with_a_speculator():
     assert "turboquant_4bit_nc" not in dtypes(speculator={"method": "mtp"})
 
 
+def test_manifold_kv_is_rendered_with_a_model_s_own_head_only():
+    """Correct under every speculator, but a drafter's own cache needs another dtype beside it
+    and costs a hybrid its capacity: MTP only (the user, 2027-01-01)."""
+    dtypes = lambda **kw: [c.config.option("kv_cache_dtype") or "auto" for c in  # noqa: E731
+                           R.render("n", req(**kw), SPECULATING, QUANT, facts(), CARD, TWO,
+                                    plugins=("manifold-kv",))]
+    assert "manifold_4b4b" in dtypes(speculator={"method": "mtp"})
+    eagle = dtypes(speculator={"method": "eagle", "model": "org/s-eagle"})
+    assert not any(d.startswith("manifold_") for d in eagle) and "fp8" in eagle
+
+
 def test_a_speculator_the_catalogue_no_longer_lists_is_unrenderable():
     with pytest.raises(R.Unrenderable, match="no longer lists"):
         best(model=SPECULATING, speculator={"method": "dflash", "model": "gone/drafter"})

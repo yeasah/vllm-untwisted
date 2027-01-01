@@ -1,0 +1,23 @@
+[
+ {
+  "model": "google/gemma-4-12B-it",
+  "speculator": "none",
+  "config": null,
+  "state": "failed",
+  "error": "ValueError: 'manifold_kv.vllm_attn_backend.Manifold4B4BBackend' is not a valid AttentionBackendEnum",
+  "experts_resident": true
+ },
+ {
+  "model": "google/gemma-4-12B-it",
+  "speculator": "dflash z-lab/gemma4-12B-it-DFlash",
+  "config": {
+   "model": "z-lab/gemma4-12B-it-DFlash",
+   "method": "dflash",
+   "num_speculative_tokens": 15,
+   "kv_cache_dtype": "auto"
+  },
+  "state": "failed",
+  "error": "ValueError: 'manifold_kv.vllm_attn_backend.Manifold4B4BBackend' is not a valid AttentionBackendEnum",
+  "experts_resident": true
+ }
+]

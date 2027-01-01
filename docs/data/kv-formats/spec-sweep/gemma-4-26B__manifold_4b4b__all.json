@@ -1,0 +1,33 @@
+[
+ {
+  "model": "google/gemma-4-26B-A4B-it",
+  "speculator": "none",
+  "config": null,
+  "state": "failed",
+  "error": "ValueError: 'manifold_kv.vllm_attn_backend.Manifold4B4BBackend' is not a valid AttentionBackendEnum",
+  "experts_resident": true
+ },
+ {
+  "model": "google/gemma-4-26B-A4B-it",
+  "speculator": "draft google/gemma-4-26B-A4B-it-assistant",
+  "config": {
+   "model": "google/gemma-4-26B-A4B-it-assistant",
+   "num_speculative_tokens": 4
+  },
+  "state": "failed",
+  "error": "ValueError: 'manifold_kv.vllm_attn_backend.Manifold4B4BBackend' is not a valid AttentionBackendEnum",
+  "experts_resident": true
+ },
+ {
+  "model": "google/gemma-4-26B-A4B-it",
+  "speculator": "dflash z-lab/gemma-4-26B-A4B-it-DFlash",
+  "config": {
+   "model": "z-lab/gemma-4-26B-A4B-it-DFlash",
+   "method": "dflash",
+   "num_speculative_tokens": 15
+  },
+  "state": "failed",
+  "error": "ValueError: 'manifold_kv.vllm_attn_backend.Manifold4B4BBackend' is not a valid AttentionBackendEnum",
+  "experts_resident": true
+ }
+]
