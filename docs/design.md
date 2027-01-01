@@ -63,3 +63,7 @@ ones made for a reason survive contact with the first refactor.
   - Why the appliance, and not the harness
   - The loop in the router
   - The search backend, and network safety
+- [The MCP proxy: tools configured once, for every harness](design/mcp.md)
+  - The protocol made this easier in July
+  - Tools pinned, toolsets, and the tool count as a budget
+  - Credentials, both ways

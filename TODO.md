@@ -959,3 +959,17 @@ state. SearXNG as the bundled backend, in its own container behind an egress pro
 public addresses only; off unless turned on, and a key scope of its own. Messages first, after
 capturing what Claude Code actually sends. Follows `document-input`, on the `inputs` branch.
 See [docs/design/tools.md](docs/design/tools.md).
+
+## `mcp-proxy` -- MCP servers configured once, in the appliance, for every harness
+
+One MCP endpoint aggregating the remote servers an administrator configures, filtered by API
+key, so a harness is set up for MCP once and every later change -- a server moved, a token
+rotated, a tool added or withdrawn -- is made in one place and reaches harnesses by
+list-changed notification. stdio servers out of scope.
+
+**Candidate approach:** built into the router rather than adopting a gateway, since keys,
+users, pins and the UI already exist; dual-era on both sides (the 2026-07-28 stateless spec
+and the 2025 session-based one); tools pinned by definition hash and withheld on drift until
+approved, against rug pulls and for prefix stability; toolsets as the unit a key is given;
+MRTR state sealed; upstream credentials the appliance's own, never the client's key. First:
+tools only, static credentials. On its own branch, `mcp`. See [docs/design/mcp.md](docs/design/mcp.md).
