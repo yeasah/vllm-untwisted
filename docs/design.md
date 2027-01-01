@@ -59,3 +59,7 @@ ones made for a reason survive contact with the first refactor.
   - Audio; video, and the media store
   - Documents: the converter, in a container of its own
   - Prefix-stable request transformation
+- [Hosted tools: web search and fetch from the appliance](design/tools.md)
+  - Why the appliance, and not the harness
+  - The loop in the router
+  - The search backend, and network safety

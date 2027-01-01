@@ -944,3 +944,18 @@ router enforces -- and in development a child process in its own venv. Docling b
 the permissive, layout-aware, CPU-first one; its and its models' licenses to be confirmed at
 the pinned release. Waits on `request-transforms`. See
 [docs/design/inputs.md](docs/design/inputs.md).
+
+## `hosted-tools` -- Web search answered as the cloud APIs' hosted tool
+
+A harness that declares hosted web search -- a Messages server tool, Responses' `web_search` --
+gets it from the appliance with no setup, rather than losing it on a local endpoint or being
+configured per harness through MCP. Unblocks search for Claude Code and Codex on local models.
+
+**Candidate approach:** the router runs the tool loop for requests that declare one -- the
+declaration rendered as a fixed, versioned function, the model's calls to it executed and the
+engine asked again, each search shown in the API's own form -- with results carried in
+Messages history as sealed, self-contained `encrypted_content`, never a reference to stored
+state. SearXNG as the bundled backend, in its own container behind an egress proxy that reaches
+public addresses only; off unless turned on, and a key scope of its own. Messages first, after
+capturing what Claude Code actually sends. Follows `document-input`, on the `inputs` branch.
+See [docs/design/tools.md](docs/design/tools.md).
