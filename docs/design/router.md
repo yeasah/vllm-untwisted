@@ -186,8 +186,12 @@ renderer accepts a template as an argument there too); `prompt_embeds` (torch
 deserialization, the route to more than one remote-code CVE); `kv_transfer_params` (it
 can name other hosts); `mm_processor_kwargs` and `media_io_kwargs` (a configuration is
 fitted with these set, and a client raising `max_pixels` turns a fitted engine into a
-mid-session OOM). Removed fields are named in an `x-untwisted-scrubbed` response header
-rather than silently. The engine is sent the router's own serialization of what it
+mid-session OOM); and any `uuid` in a request's content, which vLLM takes as a media item's
+cache identity in place of its content's hash -- with it, another request's image can be
+named without being sent (2027-01-01, `docs/design/inputs.md`). Content parts carrying
+serialized tensors (`image_embeds`, `audio_embeds`, `video_embeds`, `prompt_embeds`) or
+`image_pil` refuse the request outright. Removed fields are named in an
+`x-untwisted-scrubbed` response header rather than silently. The engine is sent the router's own serialization of what it
 checked, never the bytes as received, so a duplicated key or a parser disagreement
 cannot carry a field past the check; a body that is not a JSON object is refused.
 

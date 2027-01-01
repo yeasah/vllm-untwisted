@@ -894,3 +894,53 @@ gains already predicted where turboquant's boundary protection mattered; rebalan
 mitigate it (fp8 KL -11%). Needs Ornith's gains, and KL on more models with and without an
 outlier, to set the threshold and the demotion.
 Evidence: [docs/kv-formats.md](docs/kv-formats.md), "ManifoldKV's presets, and KL from 16-bit".
+
+## `audio-input` -- Modalities as features, each with its bound; audio first
+
+Each modality a checkpoint's towers take, served with a bound of its own, sized by the
+largest item of any of them -- which is what vLLM's profiler reserves for. Unblocks audio on
+Gemma 4 12B, and is the structure video needs.
+
+**Candidate approach:** one entry per modality in `Requirements` in place of `vision` and
+`max_pixels`; modality read from the part census, not the processor (Gemma 4 26B and 31B
+claim audio and have no tower); a row per modality in the Use pane marking the dominant one;
+`supports_audio_input` and `input_modalities`. Then measure the reservation with audio on and
+off. Waits on the KV work's edits to `render.py` and `requirements.py`, and its GPUs. See
+[docs/design/inputs.md](docs/design/inputs.md).
+
+## `video-input` -- Video bounded by frames and frame size, in the shapes clients send
+
+Video on every vision model in the catalogue but Mistral-Small-4, with its tokens held to a
+fitted bound. Unblocks video for clients that send `file` parts, which vLLM does not parse.
+
+**Candidate approach:** `num_frames` through the engine's `media_io_kwargs` and each video
+processor's own size limit (`inputs.video_limit`); the router translating `file` parts by MIME
+type, and a content-addressed media store serving large inline items to engines as `file://`
+under `--allowed-local-media-path` -- inline rather than URLs because vLLM takes `data:` video
+already, and the store only because conversations resend it. Both built as the first
+transforms of `request-transforms`. See [docs/design/inputs.md](docs/design/inputs.md).
+
+## `request-transforms` -- Rewrites of request content that render the same prompt every turn
+
+A router mechanism for named, versioned, content-memoized rewrites of content parts, applied
+to the whole conversation on every request. Unblocks documents without losing the prefix cache
+on every turn, and the part translation and media store before them.
+
+**Candidate approach:** transforms pure in the part's bytes, their version and options;
+memoized on the router's side by content hash, kept long enough that eviction is the only way
+a prefix changes; an upgrade a new version, with old entries still served; failing closed with
+a refusal, never a placeholder; listed in `x-untwisted-applied`. The candidate because the mode
+rewrite is already stable by being pure, and this extends that to rewrites that are not cheap
+or not quite deterministic. See [docs/design/inputs.md](docs/design/inputs.md).
+
+## `document-input` -- PDFs and office documents as text, converted out of process
+
+Documents accepted in the three APIs' document parts and given to any model as Markdown, so
+`supports_pdf_input` is true wherever the pipeline is enabled.
+
+**Candidate approach:** Docling's CPU service in an adjacent compose container -- no egress,
+no secrets, no state, read-only and capability-less, with page, byte and time limits the
+router enforces -- and in development a child process in its own venv. Docling because it is
+the permissive, layout-aware, CPU-first one; its and its models' licenses to be confirmed at
+the pinned release. Waits on `request-transforms`. See
+[docs/design/inputs.md](docs/design/inputs.md).

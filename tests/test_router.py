@@ -17,7 +17,7 @@ import pytest
 from vllm_untwisted.api.serve import running_server
 from vllm_untwisted.engine import EngineConfig, Supervisor
 from vllm_untwisted.manager import Manager
-from vllm_untwisted.router import Router
+from vllm_untwisted.router import Router, scrub
 from vllm_untwisted.store import Store
 
 FAKE = str(Path(__file__).parent / "fake_engine.py")
@@ -176,6 +176,58 @@ async def test_a_duplicated_key_cannot_carry_a_field_past_the_scrub(manager, end
                             headers={"content-type": "application/json"})
     assert r.status_code == 200
     assert "chat_template" not in bodies(events)[-1]
+
+
+async def test_a_client_cannot_name_cached_media_by_uuid(manager, endpoint, events):
+    """vLLM takes a media part's uuid as its cache identity in place of its content's hash,
+    and with one given needs no media at all -- so another request's uuid would be served
+    that request's image. Removed wherever it is, media still sent."""
+    await manager.start("fake")
+    image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBO"},
+             "uuid": "theirs"}
+    bare = {"type": "image_url", "image_url": None, "uuid": "theirs"}
+    nested = {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBO",
+                                                 "uuid": "theirs"}}
+    r = await endpoint.post("/v1/chat/completions", json=chat(messages=[
+        {"role": "user", "content": [{"type": "text", "text": "what is this?"}, image]},
+        {"role": "user", "content": [bare, nested]}]))
+    assert r.status_code == 200
+    seen = bodies(events)[-1]
+    assert "uuid" not in json.dumps(seen["messages"])
+    assert seen["messages"][0]["content"][1]["image_url"]["url"].startswith("data:image/png")
+    assert r.headers["x-untwisted-scrubbed"] == "content.uuid"
+
+
+def test_a_responses_input_loses_its_uuids_too():
+    doc, removed = scrub(json.dumps({"model": "a-model", "input": [
+        {"role": "user", "content": [{"type": "input_image", "image_url": "data:,",
+                                      "uuid": "theirs"}]}]}).encode())
+    assert removed == ["content.uuid"]
+    assert doc["input"][0]["content"][0] == {"type": "input_image", "image_url": "data:,"}
+
+
+async def test_content_without_a_uuid_is_not_reported_scrubbed(manager, endpoint, events):
+    await manager.start("fake")
+    r = await endpoint.post("/v1/chat/completions", json=chat(messages=[
+        {"role": "user", "content": [{"type": "text", "text": "hi"}]}]))
+    assert r.status_code == 200
+    assert "x-untwisted-scrubbed" not in r.headers
+
+
+@pytest.mark.parametrize("part", [
+    {"type": "image_embeds", "image_embeds": "gASVAAAA"},
+    {"type": "prompt_embeds", "data": "gASVAAAA"},
+    {"audio_embeds": "gASVAAAA"},  # no type: vLLM reads a part by its keys
+    {"type": "image_pil", "image_pil": None},
+])
+async def test_serialized_tensor_parts_are_refused(manager, endpoint, events, part):
+    await manager.start("fake")
+    r = await endpoint.post("/v1/chat/completions", json=chat(messages=[
+        {"role": "user", "content": [part]}]))
+    assert r.status_code == 400
+    assert r.json()["error"]["code"] == "invalid_body"
+    assert "not accepted" in r.json()["error"]["message"]
+    assert not await recorded(events, "request /v1/chat/completions", within=0.3)
 
 
 @pytest.mark.parametrize("raw", [b"not json", b"[1, 2]", b'"a string"'])

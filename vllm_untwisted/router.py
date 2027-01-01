@@ -101,6 +101,15 @@ SCRUBBED = {
 #: both today; removing them here does not depend on every code path keeping that check.
 SCRUBBED_TEMPLATE_KWARGS = frozenset({"chat_template", "tokenize"})
 
+#: Where a request's content parts are: chat and Messages `messages`, Responses `input`.
+CONTENT = ("messages", "input")
+
+#: Content parts refused outright: serialized tensors, decoded with torch deserialization as
+#: `prompt_embeds` is, and a PIL image, which only an in-process caller can mean. vLLM takes
+#: them only from an engine started to, and none is; this does not depend on that staying so.
+REFUSED_PARTS = frozenset({"image_embeds", "audio_embeds", "video_embeds", "prompt_embeds",
+                           "image_pil"})
+
 #: Connection-level headers, which describe one hop and are not forwarded across it.
 #: Content length is recomputed by whoever frames the next hop.
 HOP_BY_HOP = frozenset({
@@ -641,7 +650,37 @@ def scrub(body: bytes) -> tuple[dict, list[str]]:
         for k in SCRUBBED_TEMPLATE_KWARGS & kwargs.keys():
             del kwargs[k]
             removed.append(f"chat_template_kwargs.{k}")
+    # Every one scrubbed, so not `any` over a generator, which would stop at the first.
+    if [k for k in CONTENT if k in doc and _scrub_parts(doc[k])]:
+        removed.append("content.uuid")
     return doc, removed
+
+
+def _scrub_parts(value) -> bool:
+    """Remove every `uuid` from a request's content, anywhere in it, and refuse the part
+    types no client may send; whether a uuid was removed.
+
+    A media part's `uuid` is its identity in vLLM's processor, encoder and prefix caches *in
+    place of* its content's hash, and with one given the part need carry no media at all --
+    so a client naming another request's uuid is served that request's image, or overrides
+    what it means. Anywhere, not only at a part's top level: nothing in these APIs' content
+    is called `uuid` otherwise, and a parser that looks one level further down is then no
+    way round this.
+    """
+    found = False
+    if isinstance(value, dict):
+        # By type, and by key: vLLM reads a part by its keys alone when it has no type.
+        refused = sorted(REFUSED_PARTS & ({value.get("type")} | value.keys()))
+        if refused:
+            raise ValueError(f"{refused[0]} content parts are not accepted from clients")
+        found = "uuid" in value
+        value.pop("uuid", None)
+        for v in value.values():
+            found = _scrub_parts(v) or found
+    elif isinstance(value, list):
+        for v in value:
+            found = _scrub_parts(v) or found
+    return found
 
 
 class _Relayed(Response):

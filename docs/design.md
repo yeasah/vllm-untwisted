@@ -54,3 +54,8 @@ ones made for a reason survive contact with the first refactor.
   - Choosing a quant by quality
 - [The guider](design/guider.md)
   - The guider as panes
+- [Inputs beyond text and images: audio, video, documents](design/inputs.md)
+  - One budget, set by the largest item of any modality
+  - Audio; video, and the media store
+  - Documents: the converter, in a container of its own
+  - Prefix-stable request transformation
