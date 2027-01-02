@@ -35,7 +35,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from vllm_untwisted.engine.config import EngineConfig
-from vllm_untwisted.requirements import Requirements
+from vllm_untwisted.requirements import LEGACY_KV, Requirements
 from vllm_untwisted.requirements import check as check_requirements
 from vllm_untwisted.store import ids
 from vllm_untwisted.engine.session import Recorded
@@ -563,7 +563,24 @@ class Store:
             " WHERE kind = 'mode' AND origin = 'hub'"
             " AND json_extract(doc, '$.chat_template') IS NOT NULL"
             " AND json_extract(doc, '$.template_opt_in') IS NULL")
+        self._rename_kv(LEGACY_KV)
         self.db.commit()
+
+    #: Where a KV type is named by what someone chose or a fit found: a kept configuration,
+    #: an intent, a fit's points and attempts, and what was learned of a type. A run's record
+    #: stays as it ran.
+    KV_NAMED = (("configs", "doc"), ("configs", "description"), ("intents", "doc"),
+                ("fits", "doc"), ("observations", "value"))
+
+    def _rename_kv(self, names: dict[str, str]) -> None:
+        """A KV type renamed (GigaKV, ManifoldKV once -- `requirements.LEGACY_KV`), read under
+        its new name wherever it was stored under the old. By whole dtype name, so a module
+        path or an environment variable that shares a prefix is left alone; idempotent."""
+        for table, column in self.KV_NAMED:
+            for old, new in names.items():
+                self.db.execute(
+                    f"UPDATE {table} SET {column} = replace({column}, ?, ?)"
+                    f" WHERE {column} LIKE ?", (old, new, f"%{old}%"))
 
     def _has_meta(self) -> bool:
         return self.db.execute(

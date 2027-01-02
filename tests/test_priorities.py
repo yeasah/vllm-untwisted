@@ -223,12 +223,12 @@ def test_kv_types_of_one_precision_tie_and_the_next_item_decides():
     asking for one is not "more" than the other."""
     from vllm_untwisted.choose import best_by
     items = (Priority("kv_precision"), Priority("context"))
-    pts = [pt("fp8", 65536), pt("manifold_4b4b", 131072), pt("turboquant_4bit_nc", 262144)]
-    assert best_by(pts, items).kv_cache_dtype == "manifold_4b4b"
-    pts = [pt("fp8", 131072), pt("manifold_4b4b", 65536)]
+    pts = [pt("fp8", 65536), pt("giga_4b4b", 131072), pt("turboquant_4bit_nc", 262144)]
+    assert best_by(pts, items).kv_cache_dtype == "giga_4b4b"
+    pts = [pt("fp8", 131072), pt("giga_4b4b", 65536)]
     assert best_by(pts, items).kv_cache_dtype == "fp8"
     # 16-bit still above both.
-    assert best_by([pt("auto", 16384), pt("manifold_4b4b", 131072)], items).kv_cache_dtype == "auto"
-    said = P.lint((Priority("kv_precision", "fp8"), Priority("kv_precision", "manifold_4b4b"),
+    assert best_by([pt("auto", 16384), pt("giga_4b4b", 131072)], items).kv_cache_dtype == "auto"
+    said = P.lint((Priority("kv_precision", "fp8"), Priority("kv_precision", "giga_4b4b"),
                    Priority("context")))
     assert [s.split(" ")[1] for s in said] == ["2"]

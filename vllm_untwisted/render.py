@@ -141,13 +141,6 @@ def out_of_reach(candidates: Sequence[Candidate], what: str = "") -> str | None:
 #: KV types never rendered with a speculator: turboquant with one gave dramatically wrong
 #: output, a correctness fault, banned until it is understood (the user, 2026-12-23).
 SPECULATOR_BANNED_KV = ("turboquant_4bit_nc",)
-#: KV types rendered with a speculator of these methods only. GigaKV is correct under every
-#: speculator that starts, but only its model's own head keeps its capacity: a drafter's own
-#: cache needs another dtype and backend set apart (its backend refuses their non-causal
-#: attention), and beside a hybrid's state pages costs 3-4x the tokens whatever the drafter's
-#: dtype (docs/kv-formats.md, "GigaKV under speculation"; the user, 2027-01-01).
-SPECULATOR_KV_METHODS = {"manifold_5b5b_fp16": ("mtp",), "manifold_4b4b": ("mtp",),
-                         "manifold_2b2b": ("mtp",)}
 
 #: turboquant's skip layers with protection given up: the fork rebalances Q/K norms instead
 #: (`probe.QK_BALANCE`).
@@ -304,9 +297,6 @@ def render(name: str, req: Requirements, model: CatalogueEntry, quant: Catalogue
             continue   # ruled out by the intent, whatever it would win
         if req.speculator and dtype in SPECULATOR_BANNED_KV:
             continue   # wrong output, not slow (`SPECULATOR_BANNED_KV`)
-        if entry is not None and entry.get("method") not in \
-                SPECULATOR_KV_METHODS.get(dtype, (entry.get("method"),)):
-            continue   # not with this method (`SPECULATOR_KV_METHODS`)
         if PLUGIN_KV.get(dtype, "") not in ("", *plugins):
             continue   # its package is not in the engines' environment
         # The reserve as the promise takes it: with sliding layers, a window a request on

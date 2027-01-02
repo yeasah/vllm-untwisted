@@ -522,10 +522,10 @@ def test_a_point_is_charged_its_backend_s_scratch_at_its_own_context():
     from dataclasses import replace
     from vllm_untwisted import choose as C
     base = C.Base("auto", 32768, 1.0, 400_000, token_bytes=64 * 1024)
-    scratch = lambda d, ctx: (2.0 * ctx / 1048576) if d.startswith("manifold") else 0.0  # noqa: E731
-    plain = C.point(base, "manifold_4b4b", 32768, max_slowdown=1.0)
-    near = C.point(replace(base, scratch=scratch), "manifold_4b4b", 32768, max_slowdown=1.0)
-    far = C.point(replace(base, scratch=scratch), "manifold_4b4b", 262144, max_slowdown=1.0)
+    scratch = lambda d, ctx: (2.0 * ctx / 1048576) if d.startswith("giga") else 0.0  # noqa: E731
+    plain = C.point(base, "giga_4b4b", 32768, max_slowdown=1.0)
+    near = C.point(replace(base, scratch=scratch), "giga_4b4b", 32768, max_slowdown=1.0)
+    far = C.point(replace(base, scratch=scratch), "giga_4b4b", 262144, max_slowdown=1.0)
     assert near.kv_tokens < plain.kv_tokens and far.kv_tokens < near.kv_tokens
     # Half a GiB at 256K: that share of the base's pool, 400K tokens at 64 KB.
     pool = 400_000 * 64 * 1024

@@ -4308,10 +4308,10 @@ def test_a_backend_s_scratch_is_priced_apart_from_its_workspace():
     it is a bf16 scratch of the whole context (2026-12-30). The scratch taken out, what is
     left is the backend's own: a few hundredths."""
     def start(n, dtype, context, consumed, free):
-        return fit.Attempt(n, dtype, 0.0, context=context, backend="MANIFOLD_4B4B" if dtype.startswith("manifold")
+        return fit.Attempt(n, dtype, 0.0, context=context, backend="GIGA_4B4B" if dtype.startswith("giga")
                            else "FLASH_ATTN", memory={"consumed_memory_gib": consumed, "peak_activation_gib": 0.26,
                                                        "cudagraph_memory_gib": 0.09, "warmup_free_gib": free})
-    starts = [start(1, "auto", 24576, 2.27, 12.68), start(2, "manifold_4b4b", 1048576, 2.78, 10.14)]
-    assert fit.backend_costs(starts)["manifold_4b4b"] == pytest.approx(2.03)
-    scratch = lambda d, ctx: (2.0 * ctx / 1048576) if d.startswith("manifold") else 0.0  # noqa: E731
-    assert fit.backend_costs(starts, scratch=scratch)["manifold_4b4b"] == pytest.approx(0.03, abs=0.01)
+    starts = [start(1, "auto", 24576, 2.27, 12.68), start(2, "giga_4b4b", 1048576, 2.78, 10.14)]
+    assert fit.backend_costs(starts)["giga_4b4b"] == pytest.approx(2.03)
+    scratch = lambda d, ctx: (2.0 * ctx / 1048576) if d.startswith("giga") else 0.0  # noqa: E731
+    assert fit.backend_costs(starts, scratch=scratch)["giga_4b4b"] == pytest.approx(0.03, abs=0.01)

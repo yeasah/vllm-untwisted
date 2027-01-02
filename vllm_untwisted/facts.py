@@ -35,10 +35,10 @@ KV_DTYPE_BYTES = {"auto": 2.0, "bfloat16": 2.0, "fp8": 1.0, "fp8_e4m3": 1.0,
                   "fp8_e5m2": 1.0, "turboquant_4bit_nc": 0.525, "nvfp4": 0.5625,
                   # GigaKV 4b4b: 140 bytes a head a token, K and V, at head_dim 128 (276 at
                   # 256); 3.66x 16-bit's tokens a GiB of cache, measured.
-                  "manifold_4b4b": 0.547,
+                  "giga_4b4b": 0.547,
                   # 172 and 76 bytes a head a token at head_dim 128; int8 a byte an element and
                   # a scale a head a token (1.94x 16-bit's tokens a GiB, measured).
-                  "manifold_5b5b_fp16": 0.672, "manifold_2b2b": 0.297,
+                  "giga_5b5b": 0.672, "giga_2b2b": 0.297,
                   "int8_per_token_head": 1.031}
 
 #: Layers turboquant keeps 16-bit at each end of a dense model -- none on a hybrid, the fork's
@@ -54,8 +54,8 @@ TQ_BOUNDARY = 2
 #: (docs/kv-formats.md, "Speed").
 #: Its 5b5b 1.09, 2b2b 1.03, and int8 1.05 at 32K on Qwen3-4B (int8's real cost is prefill,
 #: Triton's: 0.58x 16-bit's at 32K, not priced here).
-KV_DECODE_TIME = {"turboquant_4bit_nc": 1.25, "manifold_4b4b": 1.05, "manifold_5b5b_fp16": 1.09,
-                  "manifold_2b2b": 1.03, "int8_per_token_head": 1.05}
+KV_DECODE_TIME = {"turboquant_4bit_nc": 1.25, "giga_4b4b": 1.05, "giga_5b5b": 1.09,
+                  "giga_2b2b": 1.03, "int8_per_token_head": 1.05}
 
 
 def kv_decode_time(dtype: str) -> float:
@@ -178,8 +178,8 @@ def layer_bytes(facts: dict, dtype: str = "auto") -> tuple[float, float]:
 
 
 #: KV types whose backend keeps a bf16 scratch beside its cache, for a continuation's cached
-#: context: GigaKV's (`gigakv`'s `_reserve_workspace`).
-SCRATCH_KV_PREFIXES = ("manifold_",)
+#: context: GigaKV's (`gigakv`'s `_reserve_workspace`), by either of its names.
+SCRATCH_KV_PREFIXES = ("giga_", "manifold_")
 #: Its size, a rank: one flat slab, its default cap, reserved during the profile run so the
 #: cache is sized after it -- whatever the context (manifold-kv 764632b on).
 #: Until then it was a bf16 K and V of the whole context, 2 GiB on Laguna-S at 1M; on a00f55d

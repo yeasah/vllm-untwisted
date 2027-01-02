@@ -21,11 +21,11 @@ export const ATTRIBUTE_LABELS: Record<Attribute, string> = {
 };
 const ATTRIBUTES = Object.keys(ATTRIBUTE_LABELS) as Attribute[];
 /** KV types, most precise first (`requirements.KV_DTYPES`). */
-export const KV_LADDER = ["auto", "manifold_5b5b_fp16", "fp8", "int8_per_token_head", "manifold_4b4b",
-  "turboquant_4bit_nc", "nvfp4", "manifold_2b2b"] as const;
+export const KV_LADDER = ["auto", "giga_5b5b", "fp8", "int8_per_token_head", "giga_4b4b",
+  "turboquant_4bit_nc", "nvfp4", "giga_2b2b"] as const;
 const KV_NAMES: Record<string, string> = {
-  auto: "16-bit", manifold_5b5b_fp16: "GigaKV 5-bit", fp8: "fp8", int8_per_token_head: "int8",
-  manifold_4b4b: "GigaKV 4-bit", manifold_2b2b: "GigaKV 2-bit", turboquant_4bit_nc: "turboquant 4-bit",
+  auto: "16-bit", giga_5b5b: "GigaKV 5-bit", fp8: "fp8", int8_per_token_head: "int8",
+  giga_4b4b: "GigaKV 4-bit", giga_2b2b: "GigaKV 2-bit", turboquant_4bit_nc: "turboquant 4-bit",
   nvfp4: "nvfp4",
 };
 /** Quality's measures, and which run lower-is-better. */

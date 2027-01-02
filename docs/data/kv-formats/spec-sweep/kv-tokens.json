@@ -287,6 +287,80 @@
   "dflash-z-lab-gemma4-12B-it-DFlash": 65795,
   "none": 201565
  },
+ "g2__LFM3-1.7B__giga_4b4b__all": {
+  "dspark-rasyosef-LFM3-1.7B-DSpark": 647655,
+  "none": 875821
+ },
+ "g2__MiniCPM5-2B__giga_4b4b__all": {
+  "dspark-openbmb-MiniCPM5-2B-DSpark": 352000,
+  "none": 479296
+ },
+ "g2__Ornith-1.5-9B__giga_2b2b__all": {
+  "dflash-ornith-ai-Ornith-1.5-9B-DFlash": 100124,
+  "mtp-its-own-head-": 400339,
+  "none": 775899
+ },
+ "g2__Ornith-1.5-9B__giga_4b4b__all": {
+  "dflash-ornith-ai-Ornith-1.5-9B-DFlash": 93168,
+  "mtp-its-own-head-": 343433,
+  "none": 595285
+ },
+ "g2__Ornith-1.5-9B__giga_5b5b__all": {
+  "dflash-ornith-ai-Ornith-1.5-9B-DFlash": 87771,
+  "mtp-its-own-head-": 318317,
+  "none": 539852
+ },
+ "g2__Qwen3.5-2B__giga_2b2b__all": {
+  "dflash-rasyosef-Qwen3.5-2B-DFlash2": 238861,
+  "dspark-rasyosef-Qwen3.5-2B-DSpark-v2": 257348,
+  "mtp-its-own-head-": 482971,
+  "none": 1004105
+ },
+ "g2__Qwen3.5-2B__giga_4b4b__all": {
+  "dflash-rasyosef-Qwen3.5-2B-DFlash2": 216112,
+  "dspark-rasyosef-Qwen3.5-2B-DSpark-v2": 227919,
+  "mtp-its-own-head-": 427244,
+  "none": 783701
+ },
+ "g2__Qwen3.5-2B__giga_5b5b__all": {
+  "dflash-rasyosef-Qwen3.5-2B-DFlash2": 200977,
+  "dspark-rasyosef-Qwen3.5-2B-DSpark-v2": 220842,
+  "mtp-its-own-head-": 397897,
+  "none": 710246
+ },
+ "g2__Qwen3.8-27B__giga_2b2b__mtp": {
+  "mtp-its-own-head-": 97523,
+  "none": 177703
+ },
+ "g2__Qwen3.8-27B__giga_4b4b__all": {
+  "dflash-z-lab-Qwen3.8-27B-DFlash2": 22118,
+  "mtp-its-own-head-": 85333,
+  "none": 154009
+ },
+ "g2__Qwen3.8-27B__giga_5b5b__mtp": {
+  "mtp-its-own-head-": 81920,
+  "none": 146432
+ },
+ "g2__gemma-4-12B__giga_2b2b__all": {
+  "dflash-z-lab-gemma4-12B-it-DFlash": 216251,
+  "draft-google-gemma-4-12B-it-assistant": 313477,
+  "none": 358762
+ },
+ "g2__gemma-4-12B__giga_4b4b__all": {
+  "dflash-z-lab-gemma4-12B-it-DFlash": 115961,
+  "draft-google-gemma-4-12B-it-assistant": 168103,
+  "none": 201937
+ },
+ "g2__gemma-4-12B__giga_5b5b__all": {
+  "dflash-z-lab-gemma4-12B-it-DFlash": 93339,
+  "draft-google-gemma-4-12B-it-assistant": 135558,
+  "none": 159750
+ },
+ "g2__gemma-4-26B__giga_4b4b__all": {
+  "dflash-z-lab-gemma-4-26B-A4B-it-DFlash": 112745,
+  "draft-google-gemma-4-26B-A4B-it-assistant": 164038,
+  "none": 214082
+ },
  "gemma-4-12B__fp8__all": {
   "dflash-z-lab-gemma4-12B-it-DFlash": 92392,
   "draft-google-gemma-4-12B-it-assistant": 136661,

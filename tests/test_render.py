@@ -434,15 +434,15 @@ def test_turboquant_is_never_rendered_with_a_speculator():
     assert "turboquant_4bit_nc" not in dtypes(speculator={"method": "mtp"})
 
 
-def test_gigakv_is_rendered_with_a_model_s_own_head_only():
-    """Correct under every speculator, but a drafter's own cache needs another dtype beside it
-    and costs a hybrid its capacity: MTP only (the user, 2027-01-01)."""
+def test_gigakv_is_rendered_with_any_speculator():
+    """Its own head or a drafter alike: on 111e179 each drafter starts as rendered, beside the
+    target's cache and 1.2-2.5x fp8's tokens (docs/kv-formats.md, "GigaKV"; the user,
+    2027-01-01)."""
     dtypes = lambda **kw: [c.config.option("kv_cache_dtype") or "auto" for c in  # noqa: E731
                            R.render("n", req(**kw), SPECULATING, QUANT, facts(), CARD, TWO,
                                     plugins=("gigakv",))]
-    assert "manifold_4b4b" in dtypes(speculator={"method": "mtp"})
-    eagle = dtypes(speculator={"method": "eagle", "model": "org/s-eagle"})
-    assert not any(d.startswith("manifold_") for d in eagle) and "fp8" in eagle
+    assert "giga_4b4b" in dtypes(speculator={"method": "mtp"})
+    assert "giga_4b4b" in dtypes(speculator={"method": "eagle", "model": "org/s-eagle"})
 
 
 def test_a_speculator_the_catalogue_no_longer_lists_is_unrenderable():
@@ -613,7 +613,7 @@ def test_a_plugin_s_kv_type_is_offered_only_where_its_plugin_is():
     engines have `gigakv`, not elsewhere -- a start would only be refused."""
     def kvs(**kw):
         return set(_by_kv(R.render("n", req(), MODEL, QUANT, facts(), CARD, TWO, **kw)))
-    assert "manifold_4b4b" in kvs(plugins=("gigakv",))
-    assert "manifold_4b4b" not in kvs()
+    assert "giga_4b4b" in kvs(plugins=("gigakv",))
+    assert "giga_4b4b" not in kvs()
     c = _by_kv(R.render("n", req(), MODEL, QUANT, facts(), CARD, TWO, plugins=("gigakv",)))
-    assert c["manifold_4b4b"].config.option("kv_cache_dtype_skip_layers") is None
+    assert c["giga_4b4b"].config.option("kv_cache_dtype_skip_layers") is None

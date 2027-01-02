@@ -106,6 +106,22 @@ def test_it_survives_being_closed(tmp_path):
         assert entry.config.option("max_num_seqs") == 1
 
 
+def test_a_renamed_kv_type_is_read_under_its_new_name(tmp_path):
+    """ManifoldKV became GigaKV (2027-01-01): a configuration kept, and what was learned, under
+    the old dtype names read under the new when the store opens -- and a module path that
+    shares the prefix is left as it was."""
+    path = tmp_path / "store.db"
+    with Store(path) as s:
+        s.add(cfg("kept", args=["--kv-cache-dtype", "manifold_4b4b"]))
+        s.observe("costs", {"manifold_5b5b_fp16": 0.1, "manifold_s4d_2b2b": 0.2,
+                            "why": "manifold_kv.vllm_attn_backend refused it"})
+    with Store(path) as s:
+        assert s.get("kept").config.option("kv_cache_dtype") == "giga_4b4b"
+        seen = {k: v for k, v in s.observation("costs").items() if k != "observed_at"}
+        assert seen == {"giga_5b5b": 0.1, "manifold_s4d_2b2b": 0.2,
+                        "why": "manifold_kv.vllm_attn_backend refused it"}
+
+
 def test_the_invocation_round_trips(store):
     # The cases the shell scripts contain: JSON with quotes, multi-valued flags, env.
     original = cfg("round-trip",

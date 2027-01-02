@@ -279,8 +279,8 @@ async def cmd_catalogue(client: httpx.AsyncClient, args) -> int:
 
 
 #: KV types in a column's width.
-KV_SHORT = {"turboquant_4bit_nc": "tq4", "manifold_4b4b": "gkv4", "manifold_5b5b_fp16": "gkv5",
-            "manifold_2b2b": "gkv2", "int8_per_token_head": "int8", "nvfp4": "nvfp4", "fp8": "fp8",
+KV_SHORT = {"turboquant_4bit_nc": "tq4", "giga_4b4b": "gkv4", "giga_5b5b": "gkv5",
+            "giga_2b2b": "gkv2", "int8_per_token_head": "int8", "nvfp4": "nvfp4", "fp8": "fp8",
             "auto": "16-bit"}
 
 
@@ -1757,8 +1757,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="experts offloaded: the most decode may be slower than resident (0.30)")
     p.add_argument("--context", type=int, default=32768, help="tokens of context (32768)")
     p.add_argument("--min-kv", default="turboquant_4bit_nc",
-                   choices=("manifold_2b2b", "turboquant_4bit_nc", "manifold_4b4b", "nvfp4",
-                            "manifold_5b5b_fp16", "fp8", "int8_per_token_head", "auto"),
+                   choices=("giga_2b2b", "turboquant_4bit_nc", "giga_4b4b", "nvfp4",
+                            "giga_5b5b", "fp8", "int8_per_token_head", "auto"),
                    help="the smallest KV type allowed (turboquant_4bit_nc); KV types a model's "
                         "engines refused are left out besides")
     p.add_argument("--derate", type=float, default=0.0,

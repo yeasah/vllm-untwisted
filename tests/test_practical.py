@@ -149,6 +149,6 @@ def test_a_plugin_s_kv_type_is_priced_only_where_its_plugin_is():
     qk = {**facts(weights=12.0), "qk_norm": True}
     def kv(**params):
         return P.work_out("d", 16, [("4.0bpw", qk)], None, None, LINK,
-                          P.Params(min_kv="manifold_4b4b", **params)).kv
-    assert kv(plugins=("gigakv",)) == "manifold_4b4b"
+                          P.Params(min_kv="giga_4b4b", **params)).kv
+    assert kv(plugins=("gigakv",)) == "giga_4b4b"
     assert kv() == "nvfp4"

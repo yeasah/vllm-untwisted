@@ -416,6 +416,7 @@ def test_gigakv_s_scratch_is_one_flat_slab_at_any_context():
     laguna = {"config": {"num_hidden_layers": 40, "num_key_value_heads": 8, "head_dim": 128,
                          "layer_types": ["full_attention"] * 10 + ["sliding_attention"] * 30,
                          "sliding_window": 512}}
-    assert facts.kv_scratch_bytes(laguna, "manifold_4b4b", 1048576, degree=2) == 16 * 2**20
-    assert facts.kv_scratch_bytes(laguna, "manifold_2b2b", 1000) == 16 * 2**20
+    assert facts.kv_scratch_bytes(laguna, "giga_4b4b", 1048576, degree=2) == 16 * 2**20
+    assert facts.kv_scratch_bytes(laguna, "giga_2b2b", 1000) == 16 * 2**20
+    assert facts.kv_scratch_bytes(laguna, "manifold_4b4b", 1000) == 16 * 2**20   # its old name
     assert facts.kv_scratch_bytes(laguna, "turboquant_4bit_nc", 1048576) == 0.0

@@ -872,13 +872,11 @@ prices (`facts.KV_DTYPE_BYTES`, `facts.kv_decode_time`) are measurements rather 
 plugin's older quality-only grid, and a bump that breaks one says which.
 
 It keeps the ladder honest across bumps, and covers the cards and stacks not yet measured:
-sm_75, whose kernels differ, and GigaKV (ManifoldKV once) beside a separate drafter (MTP only today).
+sm_75, whose kernels differ.
 
 Approach: `gate` as the bump check, asserting each rung's measured ratios against the
 constants within a tolerance -- the candidate because the constants are what the ladder
-actually assumes; a `turing` plan for sm_75; and GigaKV's separate drafters re-swept
-when they beat fp8's capacity beside a drafter -- on GDN hybrids they now match it, no more
-(d2d4f61) -- rendering the drafter's own dtype and backend if they then pay. Evidence: [docs/kv-formats.md](docs/kv-formats.md).
+actually assumes; and a `turing` plan for sm_75. Evidence: [docs/kv-formats.md](docs/kv-formats.md).
 
 ## `kv-outliers` -- A model's K outlier as an input to its KV ladder
 
